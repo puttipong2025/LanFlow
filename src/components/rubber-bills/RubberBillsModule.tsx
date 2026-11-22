@@ -64,7 +64,6 @@ export function RubberBillsModule({
   profile,
   initialSearch,
   onInitialSearchHandled,
-  onOpenEvidence,
   ocrQueue,
   requestBranchCreate,
 }: {
@@ -72,7 +71,6 @@ export function RubberBillsModule({
   profile: Profile;
   initialSearch?: string | null;
   onInitialSearchHandled?: () => void;
-  onOpenEvidence: (billId: string) => void;
   ocrQueue: ReturnType<typeof useRubberBillOcrQueue>;
   requestBranchCreate: RequestBranchCreate;
 }) {
@@ -631,7 +629,6 @@ export function RubberBillsModule({
           pageSize={pageSize}
           onPageChange={handlePageChange}
           onView={openView}
-          onEvidence={(bill) => onOpenEvidence(bill.id)}
           onEdit={openEdit}
           onDelete={confirmDelete}
           deletingBillId={deletingBillId}
@@ -644,8 +641,6 @@ export function RubberBillsModule({
           onOpenOcrSourceImage={(bill) => void openOcrSourceImage(bill)}
           retryDisabled={!isOnline || isRetrying}
           discardDisabled={!isOnline}
-          evidenceOnline={isOnline}
-          evidenceStatesByBillId={list.evidenceStatesByBillId}
           hasMore={list.hasMore}
           isLoadingMore={list.isFetchingNextPage || pendingTargetPage !== null}
         />

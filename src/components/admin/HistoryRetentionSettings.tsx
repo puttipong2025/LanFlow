@@ -11,6 +11,7 @@ import type { HistoryCleanupStatus, HistoryRetentionOverview } from "@/types/his
 const RETENTION_URL = "/api/lanflow/admin/history-retention?counts=nullable";
 
 const GROUP_LABELS: Record<string, { label: string; detail: string }> = {
+  abandoned_cash_count_rounds: { label: "รอบนับเงินที่ล้มเลิก", detail: "เฉพาะรอบยกเลิกหรือหมดเวลาที่ไม่เคยสร้างใบนับจริง ข้ามรอบที่ยังมีหลักฐานค้าง" },
   sync_queue_history: { label: "ประวัติคิวซิงก์", detail: "ล้างรายละเอียดเฉพาะงานที่จบแล้ว เก็บผลยืนยันเพื่อป้องกันคำสั่งซ้ำ ไม่ลบงานค้างหรือคำขอรออนุมัติ" },
   dashboard_money_events: { label: "ประวัติรายการเงินล่าสุด", detail: "เหตุการณ์เพิ่ม แก้ไข และลบบน Dashboard" },
   time_tracking_audit_logs: { label: "ประวัติเวลาและเงินเดือน", detail: "Audit การจัดการเวลา การลา ค่าแรง และช่วงทำงาน" },

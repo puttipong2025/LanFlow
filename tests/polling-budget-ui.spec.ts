@@ -19,7 +19,6 @@ test("real queue routes preserve the local database response contracts", async (
   for (const url of [
     "/api/lanflow/admin/browser-approvals",
     `/api/lanflow/cash-branch-transfers?locationId=${locationId}&view=pending`,
-    `/api/lanflow/evidence/feed?locationId=${locationId}&view=history&limit=1`,
   ]) {
     const response = await request.get(url);
     expect(response.status(), url).toBe(200);
@@ -113,39 +112,6 @@ test("browser approval has a single timer across admin observers", async ({ page
   await expect.poll(() => requests).toBe(before + 4);
 });
 
-test("evidence history stops its feed timer and offers keyboard refresh", async ({ page }, testInfo) => {
-  let historyRequests = 0;
-  let pendingRequests = 0;
-  await page.route("**/api/lanflow/evidence/feed?**", async (route) => {
-    if (new URL(route.request().url()).searchParams.get("view") === "history") historyRequests++;
-    else pendingRequests++;
-    await route.fulfill({ json: { rows: [], nextCursor: null, hasMore: false } });
-  });
-  await page.goto("/");
-  await page.getByRole("button", { name: /^ตรวจหลักฐาน/ }).click();
-  await expect.poll(() => pendingRequests).toBeGreaterThan(0);
-  await page.getByRole("button", { name: "ประวัติการตรวจ", exact: true }).click();
-  await expect.poll(() => historyRequests).toBeGreaterThan(0);
-  const before = historyRequests;
-  await page.clock.runFor(121_000);
-  expect(historyRequests).toBe(before);
-  const refresh = page.getByRole("button", { name: "รีเฟรชหลักฐาน", exact: true });
-  await refresh.focus();
-  await page.keyboard.press("Enter");
-  await expect.poll(() => historyRequests).toBe(before + 1);
-  await expect(refresh).toBeEnabled();
-  await page.getByRole("button", { name: "รอตรวจ", exact: true }).click();
-  const pendingBefore = pendingRequests;
-  await page.clock.runFor(61_000);
-  await expect.poll(() => pendingRequests).toBeGreaterThan(pendingBefore);
-  const historyBefore = historyRequests;
-  await page.getByRole("button", { name: "ประวัติการตรวจ", exact: true }).click();
-  await expect.poll(() => historyRequests).toBe(historyBefore + 1);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await refresh.scrollIntoViewIfNeeded();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await page.screenshot({ path: testInfo.outputPath("evidence-refresh-mobile.png") });
-});
 
 test("policy refreshes fresh cache on visibility and remount without replacing drafts", async ({ page }) => {
   const response = await page.request.get("/api/lanflow/rubber-bills/approval-groups");
@@ -184,34 +150,4 @@ test("policy refreshes fresh cache on visibility and remount without replacing d
   await page.getByRole("button", { name: /ตั้งค่าและอนุมัติบิลยาง/ }).click();
   await expect.poll(() => requests).toBe(before + 2);
   await expect(input).toHaveAttribute("placeholder", "43.21");
-});
-
-test("history refresh preserves two loaded pages without periodic refetches", async ({ page }) => {
-  const ids = Array.from({ length: 6 }, () => crypto.randomUUID());
-  const rows = ids.map((id, index) => ({ id, revision_no: 1, bill_no: `POLL-${index}`, bill_date: "2026-10-27", bill_type: "weighing", customer_name: "Polling fixture", created_at: new Date().toISOString(), client_created_at: new Date().toISOString(), items: [], evidence_state: {} }));
-  let historyRequests = 0;
-  await page.route("**/api/lanflow/evidence/feed?**", async (route) => {
-    const params = new URL(route.request().url()).searchParams;
-    if (params.get("view") !== "history") return route.fulfill({ json: { rows: [], hasMore: false, nextCursor: null } });
-    historyRequests++;
-    const more = !params.has("cursor");
-    await route.fulfill({ json: { rows: more ? rows.slice(0, 5) : rows.slice(5), hasMore: more, nextCursor: more ? "next-page" : null } });
-  });
-  await page.route("**/api/lanflow/evidence/bills/*/revisions/*/detail", async (route) => {
-    const id = route.request().url().match(/bills\/([^/]+)/)![1];
-    await route.fulfill({ json: { bill: { id, revisionNo: 1, billNo: "POLL", customerName: "Fixture", clientCreatedAt: new Date().toISOString(), manualCorrectionCount: 0 }, rows: [] } });
-  });
-  await page.goto("/");
-  await page.getByRole("button", { name: /^ตรวจหลักฐาน/ }).click();
-  await page.getByRole("button", { name: "ประวัติการตรวจ", exact: true }).click();
-  await expect(page.locator("[data-testid^='evidence-card-']")).toHaveCount(5);
-  await page.getByRole("button", { name: "หน้าถัดไป", exact: true }).click();
-  await expect(page.getByTestId(`evidence-card-${ids[5]}`)).toBeVisible();
-  expect(historyRequests).toBe(2);
-  await page.clock.runFor(121_000);
-  expect(historyRequests).toBe(2);
-  await page.getByRole("button", { name: "รีเฟรชหลักฐาน", exact: true }).click();
-  await expect.poll(() => historyRequests).toBe(4);
-  await expect(page.locator("[data-testid^='evidence-card-']")).toHaveCount(1);
-  await expect(page.getByTestId(`evidence-card-${ids[5]}`)).toBeVisible();
 });

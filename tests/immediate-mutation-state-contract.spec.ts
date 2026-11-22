@@ -320,24 +320,22 @@ test.describe("immediate mutation state contract", () => {
     const anotherOwnerKey = ["rubberBillOperationalFeed", "owner-2", "location-1", "latest", "any", ""];
     const deletedBill = { id: "server-bill-1", clientTempId: "client-bill-1" };
     const retainedBill = { id: "server-bill-2", clientTempId: "client-bill-2" };
-    const deletedEvidence = { billId: deletedBill.id };
-    const retainedEvidence = { billId: retainedBill.id };
 
     queryClient.setQueryData(latestKey, {
       pages: [{
         bills: [deletedBill, retainedBill],
-        evidenceStates: [deletedEvidence, retainedEvidence],
+
         nextCursor: null,
         hasMore: false,
       }],
       pageParams: [null],
     });
     queryClient.setQueryData(anotherLocationKey, {
-      pages: [{ bills: [deletedBill], evidenceStates: [], nextCursor: null, hasMore: false }],
+      pages: [{ bills: [deletedBill], nextCursor: null, hasMore: false }],
       pageParams: [null],
     });
     queryClient.setQueryData(anotherOwnerKey, {
-      pages: [{ bills: [deletedBill], evidenceStates: [deletedEvidence], nextCursor: null, hasMore: false }],
+      pages: [{ bills: [deletedBill], nextCursor: null, hasMore: false }],
       pageParams: [null],
     });
 
@@ -348,13 +346,13 @@ test.describe("immediate mutation state contract", () => {
     );
 
     expect(queryClient.getQueryData(latestKey)).toMatchObject({
-      pages: [{ bills: [retainedBill], evidenceStates: [retainedEvidence] }],
+      pages: [{ bills: [retainedBill], }],
     });
     expect(queryClient.getQueryData(anotherLocationKey)).toMatchObject({
       pages: [{ bills: [deletedBill] }],
     });
     expect(queryClient.getQueryData(anotherOwnerKey)).toMatchObject({
-      pages: [{ bills: [deletedBill], evidenceStates: [deletedEvidence] }],
+      pages: [{ bills: [deletedBill], }],
     });
   });
 
@@ -366,7 +364,7 @@ test.describe("immediate mutation state contract", () => {
     queryClient.setQueryData(latestKey, {
       pages: [{
         bills: [deletedBill, retainedBill],
-        evidenceStates: [{ billId: deletedBill.id }, { billId: retainedBill.id }],
+
         nextCursor: null,
         hasMore: false,
       }],
@@ -382,7 +380,7 @@ test.describe("immediate mutation state contract", () => {
     expect(queryClient.getQueryData(latestKey)).toMatchObject({
       pages: [{
         bills: [retainedBill],
-        evidenceStates: [{ billId: retainedBill.id }],
+
       }],
     });
   });
@@ -397,7 +395,7 @@ test.describe("immediate mutation state contract", () => {
       approvalRequestId: "request-1",
     };
     const page = {
-      pages: [{ bills: [pendingBill], evidenceStates: [], nextCursor: null, hasMore: false }],
+      pages: [{ bills: [pendingBill], nextCursor: null, hasMore: false }],
       pageParams: [null],
     };
     queryClient.setQueryData(pendingKey, page);

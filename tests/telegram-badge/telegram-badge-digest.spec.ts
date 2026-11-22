@@ -4,7 +4,6 @@ import { createClient } from "@supabase/supabase-js";
 import {
   formatDashboardAlertDigest,
   formatTelegramBadgeDigest,
-  formatWeightEvidenceReviewDigest,
   TELEGRAM_BADGE_KEYS,
   type DashboardTelegramAlert,
   type TelegramBadgeCount,
@@ -59,8 +58,6 @@ async function saveConfig(
       startTime: "00:01",
       endTime: "23:59",
       intervalMinutes: 60,
-      evidenceEnabled: false,
-      evidenceIntervalMinutes: 60,
       enabledBadgeKeys: TELEGRAM_BADGE_KEYS,
       ...overrides,
     },
@@ -153,36 +150,6 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
     expect(messages[0]).not.toContain("รับ–จ่ายสุทธิสะสม");
   });
 
-  test("review Evidence formatter sends daily counts plus unresolved backlog only", () => {
-    const messages = formatWeightEvidenceReviewDigest([
-      {
-        locationId: "branch-a",
-        locationName: "สาขา ก",
-        normalToday: 8,
-        pendingToday: 2,
-        passToday: 5,
-        improveToday: 1,
-        pendingBeforeToday: 3,
-      },
-      {
-        locationId: "branch-b",
-        locationName: "สาขา ข",
-        normalToday: 10,
-        pendingToday: 0,
-        passToday: 10,
-        improveToday: 0,
-        pendingBeforeToday: 0,
-      },
-    ], new Date("2026-08-18T03:00:00.000Z"));
-
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("📍 สาขา ก");
-    expect(messages[0]).toContain("รอตรวจวันนี้ 2");
-    expect(messages[0]).toContain("ผ่านวันนี้ 5");
-    expect(messages[0]).toContain("ควรปรับปรุงวันนี้ 1");
-    expect(messages[0]).toContain("งานรอตรวจค้างก่อนวันนี้ 3");
-    expect(messages[0]).not.toContain("สาขา ข");
-  });
 
   test("config API is manager-only and never returns the Bot Token", async ({
     browser,
@@ -210,12 +177,6 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
       });
       expect(invalidWindow.status()).toBe(400);
 
-      expect((await saveConfig(manager, {
-        evidenceIntervalMinutes: 29,
-      })).status()).toBe(400);
-      expect((await saveConfig(manager, {
-        evidenceIntervalMinutes: 1441,
-      })).status()).toBe(400);
 
       const saved = await saveConfig(manager, {
         botToken: "test-token-never-returned",
@@ -226,10 +187,6 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
       expect(savedBody.enabledBadgeKeys).toEqual(
         expect.arrayContaining([...TELEGRAM_BADGE_KEYS]),
       );
-      expect(savedBody).toMatchObject({
-        evidenceEnabled: false,
-        evidenceIntervalMinutes: 60,
-      });
       expect(JSON.stringify(savedBody)).not.toContain(
         "test-token-never-returned",
       );
@@ -240,27 +197,9 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
       const loadedBody = await loaded.json();
       expect(loaded.ok(), JSON.stringify(loadedBody)).toBeTruthy();
       expect(loadedBody.catalog).toHaveLength(TELEGRAM_BADGE_KEYS.length);
-      expect(loadedBody.evidenceAllLocations).toBe(true);
-      expect(Array.isArray(loadedBody.evidenceLocations)).toBe(true);
       expect(JSON.stringify(loadedBody)).not.toContain(
         "test-token-never-returned",
       );
-
-      const firstLocationId = loadedBody.evidenceLocations[0]?.id as string;
-      expect(firstLocationId).toBeTruthy();
-      const selectedBranch = await saveConfig(manager, {
-        evidenceAllLocations: false,
-        evidenceLocationIds: [firstLocationId],
-      });
-      expect(selectedBranch.ok()).toBeTruthy();
-      expect(await selectedBranch.json()).toMatchObject({
-        evidenceAllLocations: false,
-        evidenceLocationIds: [firstLocationId],
-      });
-      expect((await saveConfig(manager, {
-        evidenceAllLocations: true,
-        evidenceLocationIds: [],
-      })).ok()).toBeTruthy();
 
       const db = service();
       const { data: credentials, error } = await db.rpc(
@@ -362,9 +301,8 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
       await expect(
         managerPage.getByText("Badge ที่ต้องการส่ง"),
       ).toBeVisible();
-      await expect(managerPage.getByText("ส่งสรุปตรวจหลักฐาน")).toBeVisible();
-      await expect(managerPage.getByText("ระยะห่างสรุปหลักฐาน (นาที)")).toBeVisible();
-      await expect(managerPage.getByRole("button", { name: /จัดการสาขาที่แจ้งเตือน/ })).toBeVisible();
+      await expect(managerPage.getByText("ส่งสรุปตรวจหลักฐาน")).toHaveCount(0);
+      await expect(managerPage.getByText("ระยะห่างสรุปหลักฐาน (นาที)")).toHaveCount(0);
     } finally {
       await Promise.all([user.close(), manager.close()]);
     }
@@ -622,80 +560,6 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
     }
   });
 
-  test("Evidence uses an independent interval and reclaims a stale claim without Badge retry state", async ({
-    browser,
-  }) => {
-    const manager = await authContext(browser, "super_admin");
-    const db = service();
-    try {
-      const enabled = await saveConfig(manager, {
-        enabled: true,
-        evidenceEnabled: true,
-        evidenceIntervalMinutes: 30,
-      });
-      expect(enabled.ok(), await enabled.text()).toBeTruthy();
-
-      const early = await db.rpc("claim_telegram_evidence_dispatch");
-      expect(early.error).toBeNull();
-      expect(early.data).toMatchObject({ claimed: false, reason: "not_due" });
-
-      await db.from("telegram_badge_settings").update({
-        evidence_last_attempted_slot_at: new Date(
-          Date.now() - 31 * 60 * 1000,
-        ).toISOString(),
-      }).eq("id", true);
-      const first = await db.rpc("claim_telegram_evidence_dispatch");
-      expect(first.error).toBeNull();
-      expect(first.data.claimed).toBe(true);
-      expect(new Date(first.data.slotAt).getTime()).toBeGreaterThan(
-        Date.now() - 31 * 60 * 1000,
-      );
-
-      const duplicate = await db.rpc("claim_telegram_evidence_dispatch");
-      expect(duplicate.data).toMatchObject({
-        claimed: false,
-        reason: "already_claimed",
-      });
-
-      await db.from("telegram_badge_settings").update({
-        evidence_claimed_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(),
-      }).eq("id", true);
-      const reclaimed = await db.rpc("claim_telegram_evidence_dispatch");
-      expect(reclaimed.error).toBeNull();
-      expect(reclaimed.data.claimed).toBe(true);
-      expect(reclaimed.data.claimToken).not.toBe(first.data.claimToken);
-      expect(reclaimed.data.slotAt).toBe(first.data.slotAt);
-
-      expect((await db.rpc("complete_telegram_evidence_dispatch", {
-        p_claim_token: reclaimed.data.claimToken,
-      })).error).toBeNull();
-      const completed = await db.rpc("claim_telegram_evidence_dispatch");
-      expect(completed.data).toMatchObject({ claimed: false, reason: "not_due" });
-
-      const disabled = await saveConfig(manager, {
-        enabled: true,
-        evidenceEnabled: false,
-        evidenceIntervalMinutes: 30,
-      });
-      expect(disabled.ok(), await disabled.text()).toBeTruthy();
-      const { data: state } = await db.from("telegram_badge_settings")
-        .select("evidence_enabled, evidence_claim_token, evidence_claimed_at, retry_at")
-        .eq("id", true)
-        .single();
-      expect(state).toMatchObject({
-        evidence_enabled: false,
-        evidence_claim_token: null,
-        evidence_claimed_at: null,
-      });
-    } finally {
-      await saveConfig(manager, {
-        enabled: false,
-        evidenceEnabled: false,
-        evidenceIntervalMinutes: 60,
-      });
-      await manager.close();
-    }
-  });
 
   test("live Telegram test uses saved Vault credentials when explicitly enabled", async ({
     browser,

@@ -6,11 +6,11 @@
 
 `npm run build` สร้าง `public/offline-assets.json` จากรายการ precache ของ generated worker ไฟล์นี้เป็น artifact สาธารณะที่มีเฉพาะ URL/revision ไม่รวมข้อมูลบัญชี ห้ามเขียนด้วยมือ และไม่ precache ตัวเองเพราะสร้างหลัง Next build ชุดทดสอบ PWA ต้องเรียก generator เช่นเดียวกัน
 
-ตรวจหลักฐานเป็น online-only: ปุ่มนำทาง disabled ขณะออฟไลน์ การเปิดจากบิลและลิงก์ตรงต้องผ่าน connectivity guard และหากหลุดขณะเปิดหน้านี้จะกลับหน้าบิลยางตาม policy กลาง
+โมดูลตรวจหลักฐานถูกนำออกแล้ว; บิลยางและรับ-จ่ายยังคงใช้กติกาออฟไลน์เดิม
 
 หลักฐาน local: isolated readiness/policy 7/7 และ full isolated 717 passed / 2 existing live-provider skips; lint/typecheck/source-size/import-direction ผ่าน การตรวจบน Android จริงและการ deploy แยกจากหลักฐาน local
 
-Production-mode Chromium จำลอง Pixel 7 ผ่าน offline reload, browser cold restart, แสดง 100% และลดต่ำกว่า 100% เมื่อไฟล์ precache หาย รวมถึง disabled ตรวจหลักฐานและ mobile viewport ไม่มี overflow; ไม่มี pageerror หรือ script failure Production build, Service Worker และ bundle budget ผ่าน หลักฐานภาพอยู่ `output/pwa-readiness/` (ignored) คำสั่งทดสอบซ้ำ: `node --env-file=.env.local scripts/diagnostics/reproduce-pwa-offline.mjs --missing-file` และ `--cold` โดยเปิด local production server พอร์ต 3001 ก่อน
+Production-mode Chromium จำลอง Pixel 7 ผ่าน offline reload, browser cold restart, แสดง 100% และลดต่ำกว่า 100% เมื่อไฟล์ precache หาย รวมถึง mobile viewport ไม่มี overflow; ไม่มี pageerror หรือ script failure Production build, Service Worker และ bundle budget ผ่าน หลักฐานภาพอยู่ `output/pwa-readiness/` (ignored) คำสั่งทดสอบซ้ำ: `node --env-file=.env.local scripts/diagnostics/reproduce-pwa-offline.mjs --missing-file` และ `--cold` โดยเปิด local production server พอร์ต 3001 ก่อน
 
 ## Scrutiny follow-up 2026-10-28
 

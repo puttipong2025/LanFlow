@@ -22,10 +22,6 @@ test("offline sync coordinator periodically retries pending work while connectiv
   expect(coordinator).toContain('event.status === "pending"');
 });
 
-test("Evidence owns its scoped Rubber Bill feed", () => {
-  const evidence = source("src/components/rubber-evidence/RubberEvidenceModule.tsx");
-  expect(evidence).toContain("useRubberEvidenceFeed");
-});
 
 test("Rubber lock reads do not load Money Transfer history", () => {
   const rubber = source("src/components/rubber-bills/RubberBillsModule.tsx");
@@ -34,7 +30,7 @@ test("Rubber lock reads do not load Money Transfer history", () => {
   expect(rubber).not.toContain("useMoneyTransfers");
 });
 
-test("Rubber operational list uses a scoped cursor feed and page-scoped evidence", () => {
+test("Rubber operational list uses a scoped cursor feed without review dependencies", () => {
   const module = source("src/components/rubber-bills/RubberBillsModule.tsx");
   const hook = source("src/hooks/useRubberBillList.ts");
   const mutations = source("src/hooks/useRubberBills.ts");
@@ -48,8 +44,7 @@ test("Rubber operational list uses a scoped cursor feed and page-scoped evidence
   expect(mutations).not.toContain("createSupabaseBrowserClient");
   expect(mutations).not.toContain("moneyFlowQueryKeys.rubberBills(");
   expect(route).toContain("CURSOR_SCOPE_MISMATCH");
-  expect(route).toContain("get_rubber_bill_evidence_states_for_bills");
-  expect(route).toContain('if (mode !== "pending_approval")');
+  expect(route).not.toContain("get_rubber_bill_evidence_states_for_bills");
   const receiptCachePath = hook.match(
     /const serverBills = \(payload\.rows[\s\S]*?const merged =/
   )?.[0] ?? "";

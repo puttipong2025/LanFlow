@@ -1,4 +1,4 @@
-import { Link2, WifiOff } from "lucide-react";
+import { WifiOff } from "lucide-react";
 import { type Tab, tabs } from "@/components/lanflow/tabs";
 import type { Profile } from "@/types";
 import type { ModuleBadgeCounts } from "@/hooks/useActionableBadges";
@@ -34,9 +34,6 @@ export function NavigationTabs({
         const badgeCount = online ? (moduleBadgeCounts[tab.id] ?? 0) : 0;
         const offlineBlockMessage = online ? null : getOfflineTabBlockMessage(tab.id);
         const isOfflineBlocked = Boolean(offlineBlockMessage);
-        const isRubberPair = tab.id === "rubber" || tab.id === "rubber-evidence";
-        const relationTitle = tab.id === "rubber" ? "เชื่อมกับโมดูลตรวจหลักฐาน"
-          : tab.id === "rubber-evidence" ? "เชื่อมกับโมดูลบิลยาง" : null;
 
         return (
           <button
@@ -44,7 +41,7 @@ export function NavigationTabs({
             type="button"
             onClick={() => onTabChange(tab.id)}
             disabled={isOfflineBlocked}
-            title={offlineBlockMessage ?? (relationTitle ? `${tab.label} · ${relationTitle}` : tab.label)}
+            title={offlineBlockMessage ?? tab.label}
             aria-label={badgeCount > 0 ? `${tab.label} มีงานที่จัดการได้ ${badgeCount} รายการ` : tab.label}
             aria-pressed={active}
             className={`focus-ring relative flex h-10 shrink-0 items-center gap-2 rounded-lg border px-3 text-sm font-semibold shadow-sm ${
@@ -52,20 +49,11 @@ export function NavigationTabs({
                 ? "cursor-not-allowed border-black/5 bg-field text-ink/40 shadow-none"
                 : active
                   ? "border-leaf bg-leaf text-white"
-                  : isRubberPair
-                    ? "border-leaf/25 bg-mint/30 text-ink/80 hover:border-leaf/40 hover:bg-mint/50 hover:text-leaf"
-                    : "border-mint bg-white text-ink/75 hover:border-leaf/30 hover:bg-mint/40 hover:text-ink"
+                  : "border-mint bg-white text-ink/75 hover:border-leaf/30 hover:bg-mint/40 hover:text-ink"
             }`}
           >
             <Icon size={17} />
             {tab.label}
-            {(isRubberPair) && (
-              <Link2
-                size={12}
-                aria-hidden="true"
-                className={active ? "text-white/80" : "text-leaf/65"}
-              />
-            )}
             {isOfflineBlocked && <WifiOff size={13} />}
             {badgeCount > 0 && (
               <span

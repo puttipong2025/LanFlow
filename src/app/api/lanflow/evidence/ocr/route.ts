@@ -32,7 +32,7 @@ export async function POST(request: Request) {
   const bytes = Buffer.from(await image.arrayBuffer());
   const upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",

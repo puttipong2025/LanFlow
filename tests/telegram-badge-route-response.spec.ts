@@ -3,8 +3,6 @@ import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 
 const diagnostic = 'relation "private.telegram_secret" does not exist';
-const activeLocationId = "91000000-0000-4000-8000-000000000001";
-const inactiveLocationId = "91000000-0000-4000-8000-000000000002";
 
 function validConfigBody() {
   return {
@@ -13,10 +11,6 @@ function validConfigBody() {
     startTime: "08:00",
     endTime: "20:00",
     intervalMinutes: 60,
-    evidenceEnabled: false,
-    evidenceIntervalMinutes: 60,
-    evidenceAllLocations: true,
-    evidenceLocationIds: [],
     enabledBadgeKeys: ["rubber_bill_approval_pending"],
     botToken: "",
   };
@@ -30,11 +24,6 @@ function validConfigResponse(enabledBadgeKeys = ["rubber_bill_approval_pending"]
     endTime: "20:00",
     intervalMinutes: 60,
     enabledBadgeKeys,
-    evidenceEnabled: false,
-    evidenceIntervalMinutes: 60,
-    evidenceAllLocations: true,
-    evidenceLocationIds: [],
-    evidenceLocations: [],
     tokenConfigured: true,
     catalog: enabledBadgeKeys.map((key, index) => ({
       key,
@@ -226,7 +215,6 @@ test("Telegram config rejects numeric strings instead of coercing the request co
     body: JSON.stringify({
       ...validConfigBody(),
       intervalMinutes: "60",
-      evidenceIntervalMinutes: "60",
     }),
   }) as never);
 
@@ -351,28 +339,6 @@ test("Telegram config read rejects a malformed successful RPC payload", async ()
   });
 });
 
-test("Telegram config read removes inactive evidence location selections", async () => {
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/config/route")>(
-    "src/app/api/lanflow/telegram-badge/config/route.ts",
-    configDependencies(async (name) => ({
-      data: name === "get_telegram_badge_config"
-        ? validConfigResponse()
-        : {
-            allLocations: false,
-            locationIds: [activeLocationId, inactiveLocationId],
-            locations: [{ id: activeLocationId, name: "สาขาที่ยังใช้งาน" }],
-          },
-      error: null,
-    })),
-  );
-
-  const response = await route.GET(
-    new Request("http://local/api/lanflow/telegram-badge/config") as never,
-  );
-
-  expect(response.status).toBe(200);
-  expect((await response.json()).evidenceLocationIds).toEqual([activeLocationId]);
-});
 
 test("Telegram config read removes enabled keys that no longer exist in the catalog", async () => {
   const config = validConfigResponse([
@@ -400,71 +366,7 @@ test("Telegram config read removes enabled keys that no longer exist in the cata
   ]);
 });
 
-test("Telegram config ignores retained branch ids when evidence targets every branch", async () => {
-  let savedLocationIds: unknown;
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/config/route")>(
-    "src/app/api/lanflow/telegram-badge/config/route.ts",
-    configDependencies(async (_name, args) => {
-      savedLocationIds = (args as { p_location_ids?: unknown }).p_location_ids;
-      return { data: validConfigResponse(), error: null };
-    }),
-  );
-  const body = {
-    ...validConfigBody(),
-    evidenceAllLocations: true,
-    evidenceLocationIds: [inactiveLocationId],
-  };
 
-  const response = await route.PUT(new Request("http://local/api/lanflow/telegram-badge/config", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  }) as never);
-
-  expect(response.status).toBe(200);
-  expect(savedLocationIds).toEqual([]);
-});
-
-test("Telegram config partial update does not replay inactive evidence locations", async () => {
-  let savedLocationIds: unknown;
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/config/route")>(
-    "src/app/api/lanflow/telegram-badge/config/route.ts",
-    configDependencies(async (name, args) => {
-      if (name === "get_telegram_evidence_location_config") {
-        return {
-          data: {
-            allLocations: false,
-            locationIds: [activeLocationId, inactiveLocationId],
-            locations: [{ id: activeLocationId, name: "สาขาที่ยังใช้งาน" }],
-          },
-          error: null,
-        };
-      }
-      savedLocationIds = (args as { p_location_ids?: unknown }).p_location_ids;
-      return {
-        data: {
-          ...validConfigResponse(),
-          evidenceAllLocations: false,
-          evidenceLocationIds: [activeLocationId],
-          evidenceLocations: [{ id: activeLocationId, name: "สาขาที่ยังใช้งาน" }],
-        },
-        error: null,
-      };
-    }),
-  );
-  const body = validConfigBody();
-  delete (body as Partial<typeof body>).evidenceAllLocations;
-  delete (body as Partial<typeof body>).evidenceLocationIds;
-
-  const response = await route.PUT(new Request("http://local/api/lanflow/telegram-badge/config", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  }) as never);
-
-  expect(response.status).toBe(200);
-  expect(savedLocationIds).toEqual([activeLocationId]);
-});
 
 test("Telegram test contains credential RPC failures inside the route boundary", async () => {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/test/route")>(

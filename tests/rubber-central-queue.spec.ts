@@ -54,9 +54,9 @@ test("pending rows keep edits locked and allow deletion only before a new bill s
       const confirmed = { ...draft, id: server, serverBillNo: "S-1", syncStatus: "synced" as const, serverSubmissionAttempted: false };
       const [projected] = mergeRubberBillLocalEvents(operation === "create" ? [] : [confirmed], [pendingEvent], owner);
       const render = (bill: typeof draft) => nodes(RubberBillsTable({ bills: [bill], page: 1, pageSize: 50,
-        onPageChange: noop, onView: noop, onEvidence: noop, onEdit: edit, onDelete: remove,
+        onPageChange: noop, onView: noop, onEdit: edit, onDelete: remove,
         onPrint: noop, onRetry: noop, onDiscardLocal: noop, onOpenOcrSourceImage: noop,
-        retryDisabled: false, discardDisabled: false, evidenceStatesByBillId: new Map(), evidenceOnline: true,
+        retryDisabled: false, discardDisabled: false,
         getActionBlockReason: getPendingServerActionBlockReason }));
       const pendingNodes = render(projected);
       const pending = pendingNodes.filter(node => node.props.onClick && node.props.children === "แก้");
@@ -78,9 +78,9 @@ test("a numbered pending row displays its base once without a second local refer
     "src/components/rubber-bills/RubberBillsTable.tsx", {});
   const noop = () => {};
   const tree = RubberBillsTable({ bills: [rubberBillFromSyncEvent(event, owner)!], page: 1, pageSize: 50,
-    onPageChange: noop, onView: noop, onEvidence: noop, onEdit: noop, onDelete: noop, onPrint: noop,
+    onPageChange: noop, onView: noop, onEdit: noop, onDelete: noop, onPrint: noop,
     onRetry: noop, onDiscardLocal: noop, onOpenOcrSourceImage: noop, retryDisabled: false, discardDisabled: false,
-    evidenceStatesByBillId: new Map(), evidenceOnline: true, getActionBlockReason: getPendingServerActionBlockReason });
+    getActionBlockReason: getPendingServerActionBlockReason });
   function textNodes(value: unknown): string[] {
     if (typeof value === "string") return [value];
     if (Array.isArray(value)) return value.flatMap(textNodes);
@@ -397,9 +397,9 @@ test("central correction displays a disabled discard action while legacy failure
   for (const central of [false, true]) {
     event.payload.centralQueue = central;
     const tree = RubberBillsTable({ bills: [rubberBillFromSyncEvent(event, owner)!], page: 1, pageSize: 50,
-      onPageChange: () => {}, onView: () => {}, onEvidence: () => {}, onEdit: () => {}, onDelete: () => {},
+      onPageChange: () => {}, onView: () => {}, onEdit: () => {}, onDelete: () => {},
       onPrint: () => {}, onRetry: () => {}, onDiscardLocal: () => {}, onOpenOcrSourceImage: () => {},
-      retryDisabled: false, discardDisabled: false, evidenceStatesByBillId: new Map(), evidenceOnline: true });
+      retryDisabled: false, discardDisabled: false });
     const label = central ? "กรุณาแก้ไขร่างจากคิวซิงก์กลาง" : "ทิ้งรายการค้างในเครื่อง";
     const discard = nodes(tree).find(node => node.props["aria-label"] === label);
     expect(discard).toBeDefined();

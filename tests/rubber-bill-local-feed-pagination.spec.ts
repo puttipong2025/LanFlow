@@ -87,7 +87,7 @@ test("approval handoff preserves proposed values and action lock before the loca
   const event = syncEvent("update", "pending"); event.payload.background = true;
   event.payload.customerName = "Pending proposal";
   const key = ["rubberBillOperationalFeed", ownerUserId, locationId, "latest"];
-  const data = { pages: [{ bills: [serverBill()], evidenceStates: [], hasMore: false, nextCursor: null }], pageParams: [null] };
+  const data = { pages: [{ bills: [serverBill()], hasMore: false, nextCursor: null }], pageParams: [null] };
   client.setQueryData(key, data);
   const otherKey = ["rubberBillOperationalFeed", "other-owner", locationId, "latest"];
   client.setQueryData(otherKey, data);
@@ -119,7 +119,7 @@ test("late approval receipt cannot overwrite a newer authoritative revision or a
     { ...serverBill(), approvalPending: true, approvalRequestId: "new-request" },
   ]) {
     const key = ["rubberBillOperationalFeed", ownerUserId, locationId, "latest"];
-    const data = { pages: [{ bills: [current], evidenceStates: [], hasMore: false, nextCursor: null }], pageParams: [null] };
+    const data = { pages: [{ bills: [current], hasMore: false, nextCursor: null }], pageParams: [null] };
     client.setQueryData(key, data);
     await preserveRubberApprovalInCache(client, event, "old-request");
     expect(client.getQueryData(key)).toEqual(data);
@@ -131,7 +131,7 @@ test("create approval handoff never inserts rows into unrelated cached pages", a
   const client = new QueryClient();
   const event = syncEvent("create", "pending"); event.payload.background = true;
   const key = ["rubberBillOperationalFeed", ownerUserId, locationId, "latest", "any", "other-customer"];
-  const data = { pages: [{ bills: [], evidenceStates: [], hasMore: false, nextCursor: null }], pageParams: [null] };
+  const data = { pages: [{ bills: [], hasMore: false, nextCursor: null }], pageParams: [null] };
   client.setQueryData(key, data);
   await preserveRubberApprovalInCache(client, event, "request-1");
   expect(client.getQueryData(key)).toEqual(data);

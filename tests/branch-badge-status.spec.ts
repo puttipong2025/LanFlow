@@ -12,13 +12,13 @@ const textContent = (html: string) => html.replace(/<[^>]*>/g, "");
 
 test("two groups use the existing module snapshot without duplicating transfers or browser requests", () => {
   const counts = {
-    "money-transfer": 6, rubber: 5, cash: 4, "rubber-evidence": 2,
+    "money-transfer": 6, rubber: 5, cash: 4,
     "rubber-export": 3, "acid-stock": 1, "time-tracking": 7,
   };
   const entries = branchBadgeStatusEntries(counts, 2);
   expect(entries).toEqual([
     { status: "transfer", label: "รอโอน", count: 6 },
-    { status: "other", label: "รอจัดการ", count: 24 },
+    { status: "other", label: "รอจัดการ", count: 22 },
   ]);
   expect(entries?.reduce((sum, entry) => sum + entry.count, 0))
     .toBe(Object.values(counts).reduce((sum, count) => sum + count, 0) + 2);

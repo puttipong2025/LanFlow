@@ -9,7 +9,6 @@ import {
 import {
   isIsoTimestamp,
   isJsonObject,
-  isNonNegativePostgresInteger,
   isUuid,
 } from "@/lib/server/management-route-error";
 
@@ -249,40 +248,6 @@ function isFeedPayload(
     && lastRow.work_identity === value.nextWorkIdentity;
 }
 
-function isNonNegativeSafeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isEvidenceState(
-  value: unknown,
-  expectedLocationId: string,
-  expectedBillIds: Set<string>,
-): value is Record<string, unknown> {
-  if (!isJsonObject(value)
-      || value.location_id !== expectedLocationId
-      || !isUuid(value.bill_id)
-      || !expectedBillIds.has(value.bill_id)
-      || !isNonNegativePostgresInteger(value.revision_no)
-      || (value.client_created_at !== null && !isIsoTimestamp(value.client_created_at))
-      || (value.review_period_id !== null && !isUuid(value.review_period_id))
-      || typeof value.review_status !== "string"
-      || !["outside", "normal", "pending", "pass", "improve"].includes(value.review_status)
-      || typeof value.missing_rubber !== "boolean"
-      || typeof value.missing_display_in !== "boolean"
-      || typeof value.has_manual_correction !== "boolean"
-      || typeof value.is_unpriced !== "boolean"
-      || typeof value.has_any_evidence !== "boolean"
-      || !isNonNegativeSafeInteger(value.required_role_count)
-      || !isNonNegativeSafeInteger(value.present_required_role_count)
-      || value.present_required_role_count > value.required_role_count
-      || (value.decision !== null && value.decision !== "pass" && value.decision !== "improve")
-      || (value.reviewed_by_name !== null && typeof value.reviewed_by_name !== "string")
-      || (value.reviewed_at !== null && !isIsoTimestamp(value.reviewed_at))) {
-    return false;
-  }
-  return value.decision === null || value.review_status === value.decision;
-}
-
 function isWorkIdentity(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const [kind, id, extra] = value.split(":");
@@ -387,35 +352,6 @@ async function getFeed(request: NextRequest) {
   }
   const payload = data;
   const rows = payload.rows;
-  let evidenceStates: Array<Record<string, unknown>> = [];
-  if (mode !== "pending_approval") {
-    const billIds = rows
-      .filter((row) => row.row_kind === "bill")
-      .map((row) => String(row.id));
-    if (billIds.length > 0) {
-      const evidenceResult = await result.supabase.rpc("get_rubber_bill_evidence_states_for_bills", {
-        p_location_id: locationId,
-        p_bill_ids: billIds,
-      });
-      if (evidenceResult.error) {
-        console.error("Rubber Bill page evidence error", evidenceResult.error.message);
-        return NextResponse.json({ error: "โหลดสถานะหลักฐานไม่สำเร็จ" }, { status: 500 });
-      }
-      const evidenceData = evidenceResult.data ?? [];
-      const expectedBillIds = new Set(billIds);
-      if (!Array.isArray(evidenceData)
-          || !evidenceData.every((state) => isEvidenceState(state, locationId, expectedBillIds))
-          || evidenceData.length !== expectedBillIds.size
-          || new Set(evidenceData.map((state) => state.bill_id)).size !== evidenceData.length) {
-        return NextResponse.json(
-          { error: "ระบบไม่ตอบกลับสถานะหลักฐานตามรูปแบบที่กำหนด" },
-          { status: 500 },
-        );
-      }
-      evidenceStates = evidenceData;
-    }
-  }
-
   const nextCursor = payload.hasMore && payload.nextSortAt && payload.nextWorkIdentity
     ? encodeCursor({
       version: 2,
@@ -429,5 +365,5 @@ async function getFeed(request: NextRequest) {
     })
     : null;
 
-  return NextResponse.json({ rows, evidenceStates, hasMore: payload.hasMore, nextCursor });
+  return NextResponse.json({ rows, hasMore: payload.hasMore, nextCursor });
 }

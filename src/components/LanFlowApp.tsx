@@ -105,10 +105,6 @@ const RubberBillsModule = dynamic(
   () => import("@/components/rubber-bills/RubberBillsModule").then((module) => module.RubberBillsModule),
   { loading: ModuleLoadingState },
 );
-const RubberEvidenceModule = dynamic(
-  () => import("@/components/rubber-evidence/RubberEvidenceModule").then((module) => module.RubberEvidenceModule),
-  { loading: ModuleLoadingState },
-);
 const IncomeExpenseModule = dynamic(
   () => import("@/components/income-expense/IncomeExpenseModule").then((module) => module.IncomeExpenseModule),
   { loading: ModuleLoadingState },
@@ -285,7 +281,6 @@ function BusinessLanFlowApp() {
     exportId: string;
     locationId: string;
   } | null>(null);
-  const [pendingEvidenceBillId, setPendingEvidenceBillId] = useState<string | null>(null);
   const [ocrUploadItems, setOcrUploadItems] = useState<RubberBillOcrQueueItem[]>([]);
   const online = useOnlineStatus();
   const rubberBillOcrQueue = useRubberBillOcrQueue({
@@ -486,12 +481,6 @@ function BusinessLanFlowApp() {
   const selectedLock = cashLocks.states.find((s) => s.locationId === selectedLocationId);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") !== "rubber-evidence" || !isDeviceOnline()) return;
-    setActiveTab("rubber-evidence");
-    setPendingEvidenceBillId(params.get("bill"));
-  }, []);
-  useEffect(() => {
     if (ocrUploadItems.length === 0) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
@@ -623,20 +612,6 @@ function BusinessLanFlowApp() {
     setActiveTab("money-transfer");
   }
 
-  function openRubberEvidence(billId: string) {
-    if (!isDeviceOnline()) { toast.error("ตรวจหลักฐานใช้ได้เมื่อออนไลน์เท่านั้น"); return; }
-    const url = new URL(window.location.href);
-    url.searchParams.set("tab", "rubber-evidence");
-    url.searchParams.set("bill", billId);
-    window.history.replaceState(null, "", url);
-    setPendingEvidenceBillId(billId);
-    setActiveTab("rubber-evidence");
-  }
-
-  function handleEvidenceTargetHandled() {
-    setPendingEvidenceBillId(null);
-  }
-
   function openRubberBillSource(locationId: string, billDate?: string) {
     if (!canOpenSourceLocation(locationId)) return;
     if (!changeSelectedLocation(locationId)) return;
@@ -678,7 +653,7 @@ function BusinessLanFlowApp() {
       </section>
 
       {badgeError && <div role="status" className="mx-auto max-w-7xl px-4 pt-3 text-sm text-clay"><p className="text-pretty">โหลดจำนวนงานล่าสุดไม่ได้ <button type="button" onClick={() => void refreshBadges()} className="focus-ring underline">ลองโหลดใหม่</button></p></div>}
-      <section className={`landscape-compact-content mx-auto w-full px-3 py-5 sm:px-4 sm:py-6 ${activeTab === "rubber" || activeTab === "rubber-evidence" || activeTab === "rubber-export" ? "max-w-[1800px]" : "max-w-7xl"}`}>
+      <section className={`landscape-compact-content mx-auto w-full px-3 py-5 sm:px-4 sm:py-6 ${activeTab === "rubber" || activeTab === "rubber-export" ? "max-w-[1800px]" : "max-w-7xl"}`}>
         {selectedLock && <CashCountLockNotice state={selectedLock} offset={cashLocks.offset} working={cashLocks.working === selectedLock.locationId} onUnlock={() => void cashLocks.unlock(selectedLock.locationId)} onOpen={() => { setLockAlertOpen(true); void rubberWeightAlert.checkNow(); }} />}
         {cashLocks.error && <div role="alert" className="my-2 space-y-2 text-sm text-clay"><p className="text-pretty">{cashLocks.error}</p><button type="button" onClick={() => void cashLocks.refresh()} className="focus-ring min-h-11 rounded-md bg-river px-3 font-semibold text-white">ลองโหลดสถานะล็อกใหม่</button></div>}
         {activeTab === "dashboard" && (
@@ -701,18 +676,8 @@ function BusinessLanFlowApp() {
                 : null
             }
             onInitialSearchHandled={() => setPendingRubberBillSource(null)}
-            onOpenEvidence={openRubberEvidence}
             ocrQueue={rubberBillOcrQueue}
             requestBranchCreate={requestBranchCreate}
-          />
-        )}
-        {activeTab === "rubber-evidence" && (
-          <RubberEvidenceModule
-            selectedLocation={selectedLocation}
-            profile={profile}
-            online={online}
-            initialBillId={pendingEvidenceBillId}
-            onInitialBillHandled={handleEvidenceTargetHandled}
           />
         )}
         {activeTab === "rubber-export" && canAccessReports && (

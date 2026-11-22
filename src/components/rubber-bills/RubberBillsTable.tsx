@@ -1,4 +1,4 @@
-import { Eye, FileImage, Images, Trash2 } from "lucide-react";
+import { Eye, FileImage, Trash2 } from "lucide-react";
 import { formatNumber } from "@/lib/format";
 import type { RubberBill } from "@/types";
 import { formatBillTimestamp, getDisplayBillNo } from "./bill-display";
@@ -7,7 +7,6 @@ import { TablePagination } from "@/components/shared/TablePagination";
 import { cn } from "@/lib/cn";
 import { getRubberBillSyncActionBlockReason } from "@/lib/record-action-locks";
 import { formatRubberAge } from "@/lib/rubber-exports/rubber-export-presentation";
-import type { EvidenceReviewState } from "@/hooks/useRubberBillEvidenceReview";
 
 export type RubberBillsTableProps = {
   bills: RubberBill[];
@@ -15,7 +14,6 @@ export type RubberBillsTableProps = {
   pageSize: number;
   onPageChange: (page: number) => void;
   onView: (bill: RubberBill) => void;
-  onEvidence: (bill: RubberBill) => void;
   onEdit: (bill: RubberBill) => void;
   onDelete: (bill: RubberBill) => void;
   onPrint: (bill: RubberBill) => void;
@@ -28,27 +26,9 @@ export type RubberBillsTableProps = {
   deletingBillId?: string | null;
   getActionBlockReason?: (bill: RubberBill, action?: "edit" | "delete") => string | null;
   getPrintBlockReason?: (bill: RubberBill) => string | null;
-  evidenceStatesByBillId: Map<string, EvidenceReviewState>;
-  evidenceOnline: boolean;
   hasMore?: boolean;
   isLoadingMore?: boolean;
 };
-
-const evidenceStatusLabel = {
-  outside: "นอกช่วงตรวจ",
-  normal: "หลักฐานครบ",
-  pending: "รอตรวจหลักฐาน",
-  pass: "ผ่าน",
-  improve: "ควรปรับปรุง",
-} as const;
-
-const evidenceStatusClass = {
-  outside: "bg-slate-100 text-slate-600",
-  normal: "bg-mint text-ink",
-  pending: "bg-amber-100 text-amber-800",
-  pass: "bg-green-100 text-green-800",
-  improve: "bg-red-100 text-red-800",
-} as const;
 
 export function RubberBillsTable({
   bills,
@@ -56,7 +36,6 @@ export function RubberBillsTable({
   pageSize,
   onPageChange,
   onView,
-  onEvidence,
   onEdit,
   onDelete,
   onPrint,
@@ -69,8 +48,6 @@ export function RubberBillsTable({
   deletingBillId,
   getActionBlockReason,
   getPrintBlockReason,
-  evidenceStatesByBillId,
-  evidenceOnline,
   hasMore = false,
   isLoadingMore = false,
 }: RubberBillsTableProps) {
@@ -97,7 +74,6 @@ export function RubberBillsTable({
               <th>ราคาเฉลี่ย</th>
               <th>ยอดหักเงิน</th>
               <th>ยอดที่ต้องจ่ายลูกค้า</th>
-              <th>สถานะหลักฐาน</th>
             </tr>
           </thead>
           <tbody>
@@ -124,22 +100,6 @@ export function RubberBillsTable({
                   ? "ดูร่างที่ยังไม่ซิงก์"
                   : "ดูรายละเอียด";
               const printBlockReason = getPrintBlockReason?.(bill) ?? null;
-              const evidenceState = evidenceStatesByBillId.get(bill.id);
-              const evidenceDisabled = !evidenceOnline
-                || bill.syncStatus !== "synced"
-                || bill.id.startsWith("approval:")
-                || !evidenceState
-                || evidenceState.reviewStatus === "outside";
-              const evidenceButtonLabel = evidenceState?.reviewStatus === "pass"
-                ? "ดูหลักฐาน · ผ่าน"
-                : evidenceState?.reviewStatus === "improve"
-                  ? "ดูหลักฐาน · ควรปรับปรุง"
-                  : "เปิดหลักฐาน";
-              const evidenceDisabledLabel = !evidenceOnline
-                ? "เปิดหลักฐานได้เมื่อออนไลน์เท่านั้น"
-                : bill.syncStatus !== "synced"
-                  ? "รอซิงก์บิลก่อนเปิดหลักฐาน"
-                  : "บิลนี้อยู่นอกขอบเขตรอบตรวจ";
 
               return (
               <tr key={bill.id} className="whitespace-nowrap border-b border-black/10 hover:bg-field/50">
@@ -154,19 +114,6 @@ export function RubberBillsTable({
                         className={cn("focus-ring inline-flex size-10 items-center justify-center rounded-md bg-river text-white shadow-sm hover:bg-river/90", viewDisabled && "cursor-not-allowed opacity-45")}
                     >
                        <Eye size={17} />
-                    </button>}
-                    {!bill.id.startsWith("approval:") && <button
-                      type="button"
-                      title={evidenceDisabled ? evidenceDisabledLabel : evidenceButtonLabel}
-                      aria-label={evidenceDisabled ? evidenceDisabledLabel : "เปิดหลักฐานน้ำหนัก"}
-                      disabled={evidenceDisabled}
-                      onClick={() => onEvidence(bill)}
-                      className={cn(
-                        "focus-ring inline-flex size-10 shrink-0 items-center justify-center rounded-md bg-settings text-white shadow-sm hover:bg-settings/90",
-                        evidenceDisabled && "cursor-not-allowed opacity-45",
-                      )}
-                    >
-                      <Images size={16} />
                     </button>}
                     {bill.hasOcrSourceImage && !bill.id.startsWith("approval:") && (
                       <button type="button" title="เปิดรูปต้นฉบับจาก OCR" aria-label="เปิดรูปต้นฉบับจาก OCR" onClick={() => onOpenOcrSourceImage(bill)} className="focus-ring inline-flex size-10 shrink-0 items-center justify-center rounded-md bg-river text-white shadow-sm hover:bg-river/90">
@@ -290,23 +237,12 @@ export function RubberBillsTable({
                 <td className="tabular-nums">{formatNumber(proposal?.averagePrice ?? bill.price)}</td>
                 <td className="tabular-nums">{formatNumber(proposal?.deductionTotal ?? bill.deductionTotal)}</td>
                 <td className="tabular-nums">{formatNumber(proposal?.netTotal ?? bill.netTotal)}</td>
-                <td>
-                  {evidenceState ? (
-                    <span className={cn("rounded-full px-2 py-1 text-xs font-bold", evidenceStatusClass[evidenceState.reviewStatus])}>
-                      {evidenceStatusLabel[evidenceState.reviewStatus]}
-                    </span>
-                  ) : (
-                    <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-600">
-                      {bill.id.startsWith("approval:") ? "รออนุมัติ" : bill.syncStatus === "synced" ? "กำลังตรวจสถานะ" : "รอซิงก์"}
-                    </span>
-                  )}
-                </td>
               </tr>
               );
             })}
             {visibleBills.length === 0 && (
               <tr>
-                <td colSpan={14} className="py-8 text-center text-ink/50">
+                <td colSpan={13} className="py-8 text-center text-ink/50">
                   ยังไม่มีบิลในสาขานี้
                 </td>
               </tr>

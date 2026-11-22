@@ -48,7 +48,7 @@ select extensions.is(
   'an unavailable scheduler count stays unknown rather than zero');
 select extensions.is(public.get_history_retention_overview()->'totalEligible', 'null'::jsonb,
   'an incomplete preview must not advertise a complete total');
-select extensions.is(jsonb_array_length(public.get_history_retention_overview()->'groups'),12,
+select extensions.is(jsonb_array_length(public.get_history_retention_overview()->'groups'),13,
   'all temporary history groups stay visible when one count is unavailable');
 reset role;
 select setval('pg_temp.retention_preview_calls'::regclass, 1, false);

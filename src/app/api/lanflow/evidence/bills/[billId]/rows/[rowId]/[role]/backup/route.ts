@@ -1,5 +1,6 @@
 import { uploadEvidenceImageToDrive } from "@/lib/server/google-drive";
 import { requireAuth } from "@/lib/server/auth";
+import { isJsonObject } from "@/lib/validation/primitives";
 import {
   canAccessEvidenceLocation,
   evidenceError,
@@ -8,6 +9,7 @@ import {
   parseBackupIdentityHeaders,
   UUID_PATTERN,
   WEIGHT_EVIDENCE_MAX_BACKUP_IMAGE_BYTES,
+  withEvidenceErrors,
 } from "@/lib/server/weight-evidence";
 
 export const dynamic = "force-dynamic";
@@ -22,10 +24,15 @@ type BackupContext = {
   evidenceKey: string;
 };
 
-async function validateBackupRequest(request: Request, context: RouteContext) {
+async function validateBackupRequest(request: Request, context: RouteContext): Promise<
+  { response: Response } | { result: BackupContext & { sequenceNo: number } }
+> {
   const authResult = await requireAuth(request);
   if (!authResult.ok) return { response: authResult.response } as const;
-  const { billId, rowId, role } = await context.params;
+  const params = await context.params;
+  const billId = params.billId.toLowerCase();
+  const rowId = params.rowId.toLowerCase();
+  const role = params.role;
   const identity = parseBackupIdentityHeaders(request.headers);
   if (!UUID_PATTERN.test(billId) || !UUID_PATTERN.test(rowId) || !isWeightEvidenceBackupRole(role) || !identity) {
     return { response: evidenceError(400, "INVALID_REQUEST", "ข้อมูลสำรองหลักฐานไม่ถูกต้อง") } as const;
@@ -74,7 +81,9 @@ async function validateBackupRequest(request: Request, context: RouteContext) {
   return { result } as const;
 }
 
-async function findExisting(context: BackupContext) {
+async function findExisting(context: BackupContext): Promise<
+  { response: Response } | { state: "pending" } | { state: "uploaded"; fileId: string; webViewUrl: string }
+> {
   const { data, error } = await context.authResult.supabase
     .from("rubber_bill_item_evidence_files")
     .select("evidence_key, drive_file_id, web_view_url")
@@ -94,6 +103,10 @@ async function findExisting(context: BackupContext) {
 }
 
 export async function GET(request: Request, routeContext: RouteContext) {
+  return withEvidenceErrors(() => getBackup(request, routeContext));
+}
+
+async function getBackup(request: Request, routeContext: RouteContext) {
   const validation = await validateBackupRequest(request, routeContext);
   if ("response" in validation) return validation.response;
   const existing = await findExisting(validation.result);
@@ -102,6 +115,10 @@ export async function GET(request: Request, routeContext: RouteContext) {
 }
 
 export async function POST(request: Request, routeContext: RouteContext) {
+  return withEvidenceErrors(() => postBackup(request, routeContext));
+}
+
+async function postBackup(request: Request, routeContext: RouteContext) {
   const validation = await validateBackupRequest(request, routeContext);
   if ("response" in validation) return validation.response;
   const context = validation.result;
@@ -143,10 +160,12 @@ export async function POST(request: Request, routeContext: RouteContext) {
     p_web_view_url: driveFile.webViewLink,
   });
   if (error) return evidenceError(503, "BACKUP_RECORD_FAILED", "บันทึกลิงก์สำรองไม่สำเร็จ", true);
-  const state = typeof data === "object" && data !== null && "state" in data
-    ? String((data as { state: unknown }).state)
-    : "invalid";
-  if (state === "stored") return noStoreJson(data);
+  if (isJsonObject(data) && data.state === "stored"
+    && typeof data.fileId === "string" && data.fileId.trim()
+    && typeof data.webViewUrl === "string" && data.webViewUrl.trim()) {
+    return noStoreJson({ state: "stored", fileId: data.fileId, webViewUrl: data.webViewUrl });
+  }
+  const state = isJsonObject(data) && typeof data.state === "string" ? data.state : "invalid";
   if (["inactive", "stale", "not_owner", "invalid_row", "conflict"].includes(state)) {
     return evidenceError(409, `BACKUP_${state.toUpperCase()}`, "สถานะบิลเปลี่ยนก่อนบันทึกสำรอง");
   }

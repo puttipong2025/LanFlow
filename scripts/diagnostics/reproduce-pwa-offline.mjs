@@ -91,7 +91,7 @@ try {
   assert.deepEqual(errors, [], 'Offline reload must not cause a client-side exception');
   assert.equal(await page.getByRole('button', { name: 'เพิ่มบิลยาง', exact: true }).isVisible(), true);
   await page.getByText('พร้อมใช้งานออฟไลน์ 100%', { exact: true }).waitFor({ timeout: 15000 });
-  assert.equal(await page.getByRole('button', { name: 'ตรวจหลักฐาน', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'ตรวจหลักฐาน', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'รับ-จ่าย', exact: true }).click();
   await page.getByRole('button', { name: 'เพิ่มรายรับ', exact: true }).waitFor();
   await page.getByRole('button', { name: 'บิลยาง', exact: true }).click();

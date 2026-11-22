@@ -53,11 +53,8 @@ export async function preserveRubberApprovalInCache(queryClient: QueryClient, ev
   } : cached);
 }
 
-type RubberBillEvidenceState = { billId: string };
-
 type RubberBillOperationalFeedPage = {
   bills: RubberBill[];
-  evidenceStates: RubberBillEvidenceState[];
   nextCursor: string | null;
   hasMore: boolean;
 };
@@ -82,15 +79,9 @@ async function removeMatchingRubberBillFromOperationalFeedCache(
       return {
         ...cached,
         pages: cached.pages.map((page) => {
-          const removedBillIds = new Set(
-            page.bills
-              .filter(matches)
-              .map((bill) => bill.id),
-          );
           return {
             ...page,
             bills: page.bills.filter((bill) => !matches(bill)),
-            evidenceStates: page.evidenceStates.filter((state) => !removedBillIds.has(state.billId)),
           };
         }),
       };

@@ -33,11 +33,6 @@ export type TelegramBadgeConfig = {
   endTime: string;
   intervalMinutes: number;
   enabledBadgeKeys: TelegramBadgeKey[];
-  evidenceEnabled: boolean;
-  evidenceIntervalMinutes: number;
-  evidenceAllLocations: boolean;
-  evidenceLocationIds: string[];
-  evidenceLocations: Array<{ id: string; name: string }>;
   tokenConfigured: boolean;
   catalog: TelegramBadgeCatalogItem[];
   lastAttemptAt: string | null;
@@ -47,15 +42,6 @@ export type TelegramBadgeConfig = {
   updatedByName: string | null;
 };
 
-export type WeightEvidenceReviewDigest = {
-  locationId: string;
-  locationName: string;
-  normalToday: number;
-  pendingToday: number;
-  passToday: number;
-  improveToday: number;
-  pendingBeforeToday: number;
-};
 
 export type DashboardTelegramAlert = {
   locationId: string;
@@ -187,53 +173,6 @@ export function formatDashboardAlertDigest(
   messages.push(current);
   if (messages.some((message) => message.length > TELEGRAM_TEXT_LIMIT)) {
     throw new Error("Dashboard alert summary contains an oversized line");
-  }
-  return messages;
-}
-
-export function formatWeightEvidenceReviewDigest(
-  rows: WeightEvidenceReviewDigest[],
-  generatedAt = new Date(),
-) {
-  const visible = rows
-    .filter((row) => [
-      row.normalToday,
-      row.pendingToday,
-      row.passToday,
-      row.improveToday,
-      row.pendingBeforeToday,
-    ].every((value) => Number.isInteger(value) && value >= 0))
-    .filter((row) => row.pendingToday > 0 || row.improveToday > 0 || row.pendingBeforeToday > 0)
-    .sort((left, right) => (
-      left.locationName.localeCompare(right.locationName, "th")
-      || left.locationId.localeCompare(right.locationId)
-    ));
-  if (visible.length === 0) return [];
-
-  const header = `⚖️ LanFlow · สรุปตรวจหลักฐานน้ำหนัก\n${generatedAtLabel(generatedAt)}`;
-  const sections = visible.map((row) => [
-    `📍 ${row.locationName}`,
-    `• รอตรวจวันนี้ ${row.pendingToday.toLocaleString("th-TH")}`,
-    `• ผ่านวันนี้ ${row.passToday.toLocaleString("th-TH")}`,
-    `• ควรปรับปรุงวันนี้ ${row.improveToday.toLocaleString("th-TH")}`,
-    ...(row.pendingBeforeToday > 0
-      ? [`• งานรอตรวจค้างก่อนวันนี้ ${row.pendingBeforeToday.toLocaleString("th-TH")}`]
-      : []),
-  ].join("\n"));
-
-  const messages: string[] = [];
-  let current = header;
-  for (const section of sections) {
-    const candidate = `${current}\n\n${section}`;
-    if (candidate.length <= MESSAGE_TARGET_LENGTH) current = candidate;
-    else {
-      messages.push(current);
-      current = `${header}\n\n${section}`;
-    }
-  }
-  messages.push(current);
-  if (messages.some((message) => message.length > TELEGRAM_TEXT_LIMIT)) {
-    throw new Error("Weight evidence review summary contains an oversized line");
   }
   return messages;
 }

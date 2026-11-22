@@ -2803,7 +2803,7 @@ CREATE OR REPLACE FUNCTION private.cleanup_history_retention(p_batch_size intege
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- set search_path = ''
+ SET search_path TO ''
  SET lock_timeout TO '2s'
 AS $function$
 declare
@@ -2946,6 +2946,8 @@ begin
     v_counts := v_counts || jsonb_build_object('cleanup_run_history', v_count);
 
     perform set_config('app.history_retention_cleanup', coalesce(v_previous_cleanup_flag, ''), true);
+    v_count := private.cleanup_abandoned_cash_count_rounds(v_days,p_batch_size);
+    v_counts := v_counts || jsonb_build_object('abandoned_cash_count_rounds',v_count);
     v_count := private.compact_rubber_queue_history(v_days,p_batch_size);
     v_counts := v_counts || jsonb_build_object('sync_queue_history',v_count);
     v_has_more := private.history_retention_has_work(v_days);
@@ -2972,7 +2974,6 @@ begin
   end;
 end
 $function$;
-
 
 ALTER FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer) OWNER TO "postgres";
 
@@ -3001,7 +3002,6 @@ begin
     delete from public.rubber_bill_item_evidence_files f
     using public.rubber_bill_items i
     where f.bill_item_id = i.id and i.bill_id = old.id;
-    delete from public.rubber_bill_evidence_reviews where bill_id = old.id;
     new.evidence_completion_id := null;
     new.evidence_manual_correction_count := 0;
   end if;
@@ -6233,9 +6233,9 @@ AS $function$
     or exists (select 1 from private.rubber_queue_jobs j,bounds
       where j.state='done' and j.history_purged_at is null and j.completed_at < cutoff_at
         and private.rubber_queue_history_finished_at(j) < cutoff_at)
+    or private.cash_count_retention_has_work(p_days)
     or exists (select 1 from public.admin_account_audit_logs where status = 'pending' and created_at < now() - interval '24 hours')
 $function$;
-
 
 ALTER FUNCTION "private"."history_retention_has_work"("p_days" integer) OWNER TO "postgres";
 
@@ -6325,12 +6325,16 @@ AS $function$
     from private.rubber_queue_jobs j,bounds
     where j.state='done' and j.history_purged_at is null and j.completed_at < cutoff_at
       and private.rubber_queue_history_finished_at(j) < cutoff_at
+
+    union all
+    select 'abandoned_cash_count_rounds', (r.finished_at at time zone 'Asia/Bangkok')::date
+    from private.abandoned_cash_count_rounds r, bounds where r.finished_at < cutoff_at
   ), keys(group_key) as (values
     ('dashboard_money_events'), ('time_tracking_audit_logs'),
     ('admin_account_audit_logs'), ('income_expense_approval_requests'),
     ('cash_transfer_delete_requests'), ('branch_transfer_delete_requests'), ('rubber_bill_approval_requests'),
     ('stock_entry_approval_requests'), ('stock_product_approval_requests'),
-    ('scheduler_run_history'), ('cleanup_run_history'), ('sync_queue_history')
+    ('scheduler_run_history'), ('cleanup_run_history'), ('sync_queue_history'), ('abandoned_cash_count_rounds')
   )
   select keys.group_key,
     case when keys.group_key = 'scheduler_run_history' then (select eligible_count from scheduler)
@@ -6341,7 +6345,6 @@ AS $function$
   group by keys.group_key
   order by keys.group_key
 $function$;
-
 
 ALTER FUNCTION "private"."history_retention_preview_rows"("p_days" integer) OWNER TO "postgres";
 
@@ -8903,26 +8906,6 @@ $$;
 ALTER FUNCTION "private"."rebuild_open_withdrawal_deductions"("p_profile_id" "uuid", "p_actor" "uuid", "p_withdrawal_id" "uuid", "p_adjustment_id" "uuid") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "private"."rebuild_rubber_bill_evidence_projection"("p_location_id" "uuid") RETURNS bigint
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare v_count bigint;
-begin
-  delete from private.rubber_bill_evidence_projection where location_id = p_location_id;
-  perform private.refresh_rubber_bill_evidence_projection(array(
-    select b.id from public.rubber_bills b
-    where b.location_id = p_location_id and b.record_status = 'active'
-  ));
-  select count(*) into v_count from private.rubber_bill_evidence_projection where location_id = p_location_id;
-  return v_count;
-end;
-$$;
-
-
-ALTER FUNCTION "private"."rebuild_rubber_bill_evidence_projection"("p_location_id" "uuid") OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "private"."reconcile_dashboard_money_source"("p_source_type" "text", "p_source_id" "uuid", "p_actor_user_id" "uuid" DEFAULT NULL::"uuid", "p_actor_name" "text" DEFAULT NULL::"text", "p_emit_events" boolean DEFAULT true) RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -8994,135 +8977,6 @@ $$;
 
 
 ALTER FUNCTION "private"."reconcile_dashboard_money_source"("p_source_type" "text", "p_source_id" "uuid", "p_actor_user_id" "uuid", "p_actor_name" "text", "p_emit_events" boolean) OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."refresh_rubber_bill_evidence_projection"("p_bill_ids" "uuid"[]) RETURNS "void"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_bill_ids uuid[] := array(select distinct id from unnest(coalesce(p_bill_ids, array[]::uuid[])) id where id is not null);
-begin
-  if cardinality(v_bill_ids) = 0 then return; end if;
-
-  delete from private.rubber_bill_evidence_projection p
-  where p.bill_id = any(v_bill_ids)
-    and not exists (
-      select 1 from public.rubber_bills b
-      where b.id = p.bill_id and b.record_status = 'active'
-    );
-
-  insert into private.rubber_bill_evidence_projection (
-    bill_id, location_id, revision_no, client_created_at, review_period_id,
-    review_status, missing_rubber, missing_display_in, has_manual_correction,
-    is_unpriced, has_any_evidence, required_role_count, present_required_role_count,
-    decision, reviewed_by_name, reviewed_at, refreshed_at
-  )
-  select s.bill_id, s.location_id, s.revision_no, s.client_created_at, s.review_period_id,
-    s.review_status, s.missing_rubber, s.missing_display_in, s.has_manual_correction,
-    s.is_unpriced, s.has_any_evidence, s.required_role_count, s.present_required_role_count,
-    s.decision, s.reviewed_by_name, s.reviewed_at, now()
-  from public.rubber_bills b
-  cross join lateral private.rubber_bill_evidence_review_states_for_bills(b.location_id, array[b.id]) s
-  where b.id = any(v_bill_ids) and b.record_status = 'active'
-  on conflict (bill_id) do update set
-    location_id = excluded.location_id,
-    revision_no = excluded.revision_no,
-    client_created_at = excluded.client_created_at,
-    review_period_id = excluded.review_period_id,
-    review_status = excluded.review_status,
-    missing_rubber = excluded.missing_rubber,
-    missing_display_in = excluded.missing_display_in,
-    has_manual_correction = excluded.has_manual_correction,
-    is_unpriced = excluded.is_unpriced,
-    has_any_evidence = excluded.has_any_evidence,
-    required_role_count = excluded.required_role_count,
-    present_required_role_count = excluded.present_required_role_count,
-    decision = excluded.decision,
-    reviewed_by_name = excluded.reviewed_by_name,
-    reviewed_at = excluded.reviewed_at,
-    refreshed_at = excluded.refreshed_at;
-end;
-$$;
-
-
-ALTER FUNCTION "private"."refresh_rubber_bill_evidence_projection"("p_bill_ids" "uuid"[]) OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."refresh_rubber_evidence_from_bills"() RETURNS "trigger"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  perform private.refresh_rubber_bill_evidence_projection(array[coalesce(new.id, old.id)]);
-  return coalesce(new, old);
-end; $$;
-
-
-ALTER FUNCTION "private"."refresh_rubber_evidence_from_bills"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."refresh_rubber_evidence_from_files"() RETURNS "trigger"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare v_bill_id uuid;
-begin
-  select i.bill_id into v_bill_id from public.rubber_bill_items i
-  where i.id = coalesce(new.bill_item_id, old.bill_item_id);
-  perform private.refresh_rubber_bill_evidence_projection(array[v_bill_id]);
-  return coalesce(new, old);
-end; $$;
-
-
-ALTER FUNCTION "private"."refresh_rubber_evidence_from_files"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."refresh_rubber_evidence_from_items"() RETURNS "trigger"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  perform private.refresh_rubber_bill_evidence_projection(array[coalesce(new.bill_id, old.bill_id)]);
-  return coalesce(new, old);
-end; $$;
-
-
-ALTER FUNCTION "private"."refresh_rubber_evidence_from_items"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."refresh_rubber_evidence_from_periods"() RETURNS "trigger"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare v_location_id uuid := coalesce(new.location_id, old.location_id);
-declare v_opened_at timestamptz := least(coalesce(new.opened_at, 'infinity'), coalesce(old.opened_at, 'infinity'));
-declare v_closed_at timestamptz := greatest(coalesce(new.closed_at, 'infinity'), coalesce(old.closed_at, 'infinity'));
-begin
-  perform private.refresh_rubber_bill_evidence_projection(array(
-    select b.id from public.rubber_bills b
-    where b.location_id = v_location_id and b.record_status = 'active'
-      and b.client_created_at >= v_opened_at
-      and b.client_created_at < v_closed_at
-  ));
-  return coalesce(new, old);
-end; $$;
-
-
-ALTER FUNCTION "private"."refresh_rubber_evidence_from_periods"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."refresh_rubber_evidence_from_reviews"() RETURNS "trigger"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  perform private.refresh_rubber_bill_evidence_projection(array[coalesce(new.bill_id, old.bill_id)]);
-  return coalesce(new, old);
-end; $$;
-
-
-ALTER FUNCTION "private"."refresh_rubber_evidence_from_reviews"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."reject_expired_approval_request_replay"() RETURNS "trigger"
@@ -9775,24 +9629,6 @@ $$;
 ALTER FUNCTION "private"."require_atomic_money_transfer_delete"() OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "private"."require_rubber_bill_evidence_review_manager"("p_location_id" "uuid") RETURNS "void"
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  if not private.is_active_user()
-    or not private.can_access_super_admin_features()
-    or not private.can_access_location(p_location_id)
-  then
-    raise exception 'RUBBER_EVIDENCE_REVIEW_ACCESS_DENIED';
-  end if;
-end;
-$$;
-
-
-ALTER FUNCTION "private"."require_rubber_bill_evidence_review_manager"("p_location_id" "uuid") OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "private"."reserve_rubber_bill_ocr_source"("p_payload" "jsonb") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -10117,215 +9953,6 @@ $$;
 
 
 ALTER FUNCTION "private"."rubber_bill_current_work_items"("p_location_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."rubber_bill_evidence_pending_snapshot"("p_location_id" "uuid") RETURNS TABLE("item_count" bigint, "item_fingerprint" "text")
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  select
-    count(*)::bigint,
-    md5(coalesce(string_agg(
-      concat(s.bill_id::text, ':', s.revision_no::text),
-      ',' order by s.bill_id, s.revision_no
-    ), ''))
-  from private.rubber_bill_evidence_review_states(p_location_id) s
-  where s.review_status = 'pending'
-$$;
-
-
-ALTER FUNCTION "private"."rubber_bill_evidence_pending_snapshot"("p_location_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."rubber_bill_evidence_projection_drift"("p_location_id" "uuid") RETURNS TABLE("bill_id" "uuid", "drift_kind" "text")
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  with canonical as (
-    select * from private.rubber_bill_evidence_review_states(p_location_id)
-  ), projected as (
-    select * from private.rubber_bill_evidence_projection p where p.location_id = p_location_id
-  )
-  select coalesce(c.bill_id, p.bill_id),
-    case when c.bill_id is null then 'projection_only'
-      when p.bill_id is null then 'canonical_only'
-      else 'mismatch' end
-  from canonical c
-  full join projected p using (bill_id)
-  where c.bill_id is null or p.bill_id is null
-    or row(c.location_id, c.revision_no, c.client_created_at, c.review_period_id,
-      c.review_status, c.missing_rubber, c.missing_display_in, c.has_manual_correction,
-      c.is_unpriced, c.has_any_evidence, c.required_role_count,
-      c.present_required_role_count, c.decision, c.reviewed_by_name, c.reviewed_at)
-      is distinct from
-      row(p.location_id, p.revision_no, p.client_created_at, p.review_period_id,
-      p.review_status, p.missing_rubber, p.missing_display_in, p.has_manual_correction,
-      p.is_unpriced, p.has_any_evidence, p.required_role_count,
-      p.present_required_role_count, p.decision, p.reviewed_by_name, p.reviewed_at);
-$$;
-
-
-ALTER FUNCTION "private"."rubber_bill_evidence_projection_drift"("p_location_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."rubber_bill_evidence_review_states"("p_location_id" "uuid") RETURNS TABLE("location_id" "uuid", "bill_id" "uuid", "revision_no" integer, "client_created_at" timestamp with time zone, "review_period_id" "uuid", "review_status" "text", "missing_rubber" boolean, "missing_display_in" boolean, "has_manual_correction" boolean, "is_unpriced" boolean, "has_any_evidence" boolean, "required_role_count" bigint, "present_required_role_count" bigint, "decision" "text", "reviewed_by_name" "text", "reviewed_at" timestamp with time zone)
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  with bill_rows as (
-    select
-      b.id bill_id,
-      b.location_id,
-      b.revision_no,
-      b.client_created_at,
-      b.bill_type,
-      b.source_rubber_export_id,
-      b.evidence_manual_correction_count,
-      count(distinct i.id) filter (where i.item_type = 'weigh')::bigint weigh_row_count,
-      bool_or(coalesce(i.price, 0) <= 0) filter (where i.item_type = 'weigh') is_unpriced,
-      count(f.bill_item_id) filter (
-        where i.item_type = 'weigh' and f.role in ('rubber', 'displayIn')
-      )::bigint present_required_role_count,
-      count(f.bill_item_id) filter (
-        where i.item_type = 'weigh' and f.role = 'rubber'
-      )::bigint present_rubber_count,
-      count(f.bill_item_id) filter (
-        where i.item_type = 'weigh' and f.role = 'displayIn'
-      )::bigint present_display_in_count,
-      bool_or(f.bill_item_id is not null) has_any_evidence
-    from public.rubber_bills b
-    left join public.rubber_bill_items i on i.bill_id = b.id
-    left join public.rubber_bill_item_evidence_files f
-      on f.bill_item_id = i.id
-     and f.revision_no = b.revision_no
-    where b.location_id = p_location_id
-      and b.record_status = 'active'
-    group by b.id
-  ), scoped as (
-    select
-      b.*,
-      p.id review_period_id,
-      r.decision,
-      r.reviewed_by_name,
-      r.reviewed_at,
-      (b.weigh_row_count * 2)::bigint required_role_count
-    from bill_rows b
-    left join lateral (
-      select period.id
-      from public.rubber_bill_evidence_review_periods period
-      where period.location_id = b.location_id
-        and b.client_created_at is not null
-        and b.client_created_at >= period.opened_at
-        and (period.closed_at is null or b.client_created_at < period.closed_at)
-      order by period.opened_at desc
-      limit 1
-    ) p on true
-    left join public.rubber_bill_evidence_reviews r
-      on r.bill_id = b.bill_id and r.revision_no = b.revision_no
-  )
-  select
-    s.location_id,
-    s.bill_id,
-    s.revision_no,
-    s.client_created_at,
-    case
-      when s.bill_type in ('weighing', 'บิลเครื่องชั่งเล็ก')
-       and s.source_rubber_export_id is null
-       and s.weigh_row_count > 0
-      then s.review_period_id
-      else null
-    end,
-    case
-      when s.bill_type not in ('weighing', 'บิลเครื่องชั่งเล็ก')
-        or s.source_rubber_export_id is not null
-        or s.weigh_row_count = 0
-        or s.client_created_at is null
-        or s.review_period_id is null then 'outside'
-      when s.decision is not null then s.decision
-      when s.present_required_role_count < s.required_role_count
-        or s.evidence_manual_correction_count > 0 then 'pending'
-      else 'normal'
-    end,
-    s.weigh_row_count > s.present_rubber_count,
-    s.weigh_row_count > s.present_display_in_count,
-    s.evidence_manual_correction_count > 0,
-    coalesce(s.is_unpriced, false),
-    coalesce(s.has_any_evidence, false),
-    s.required_role_count,
-    s.present_required_role_count,
-    s.decision,
-    s.reviewed_by_name,
-    s.reviewed_at
-  from scoped s
-$$;
-
-
-ALTER FUNCTION "private"."rubber_bill_evidence_review_states"("p_location_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."rubber_bill_evidence_review_states_for_bills"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) RETURNS TABLE("location_id" "uuid", "bill_id" "uuid", "revision_no" integer, "client_created_at" timestamp with time zone, "review_period_id" "uuid", "review_status" "text", "missing_rubber" boolean, "missing_display_in" boolean, "has_manual_correction" boolean, "is_unpriced" boolean, "has_any_evidence" boolean, "required_role_count" bigint, "present_required_role_count" bigint, "decision" "text", "reviewed_by_name" "text", "reviewed_at" timestamp with time zone)
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  with bill_rows as (
-    select
-      b.id bill_id, b.location_id, b.revision_no, b.client_created_at, b.bill_type,
-      b.source_rubber_export_id, b.evidence_manual_correction_count,
-      count(distinct i.id) filter (where i.item_type = 'weigh')::bigint weigh_row_count,
-      bool_or(coalesce(i.price, 0) <= 0) filter (where i.item_type = 'weigh') is_unpriced,
-      count(f.bill_item_id) filter (where i.item_type = 'weigh' and f.role in ('rubber', 'displayIn'))::bigint present_required_role_count,
-      count(f.bill_item_id) filter (where i.item_type = 'weigh' and f.role = 'rubber')::bigint present_rubber_count,
-      count(f.bill_item_id) filter (where i.item_type = 'weigh' and f.role = 'displayIn')::bigint present_display_in_count,
-      bool_or(f.bill_item_id is not null) has_any_evidence
-    from public.rubber_bills b
-    left join public.rubber_bill_items i on i.bill_id = b.id
-    left join public.rubber_bill_item_evidence_files f
-      on f.bill_item_id = i.id and f.revision_no = b.revision_no
-    where b.location_id = p_location_id
-      and b.record_status = 'active'
-      and b.id = any(coalesce(p_bill_ids, array[]::uuid[]))
-    group by b.id
-  ), scoped as (
-    select b.*, p.id review_period_id, r.decision, r.reviewed_by_name, r.reviewed_at,
-      (b.weigh_row_count * 2)::bigint required_role_count
-    from bill_rows b
-    left join lateral (
-      select period.id
-      from public.rubber_bill_evidence_review_periods period
-      where period.location_id = b.location_id
-        and b.client_created_at is not null
-        and b.client_created_at >= period.opened_at
-        and (period.closed_at is null or b.client_created_at < period.closed_at)
-      order by period.opened_at desc
-      limit 1
-    ) p on true
-    left join public.rubber_bill_evidence_reviews r
-      on r.bill_id = b.bill_id and r.revision_no = b.revision_no
-  )
-  select
-    s.location_id, s.bill_id, s.revision_no, s.client_created_at,
-    case when s.bill_type in ('weighing', 'บิลเครื่องชั่งเล็ก')
-      and s.source_rubber_export_id is null and s.weigh_row_count > 0 then s.review_period_id end,
-    case
-      when s.bill_type not in ('weighing', 'บิลเครื่องชั่งเล็ก')
-        or s.source_rubber_export_id is not null or s.weigh_row_count = 0
-        or s.client_created_at is null or s.review_period_id is null then 'outside'
-      when s.decision is not null then s.decision
-      when s.present_required_role_count < s.required_role_count
-        or s.evidence_manual_correction_count > 0 then 'pending'
-      else 'normal'
-    end,
-    s.weigh_row_count > s.present_rubber_count,
-    s.weigh_row_count > s.present_display_in_count,
-    s.evidence_manual_correction_count > 0,
-    coalesce(s.is_unpriced, false), coalesce(s.has_any_evidence, false),
-    s.required_role_count, s.present_required_role_count,
-    s.decision, s.reviewed_by_name, s.reviewed_at
-  from scoped s;
-$$;
-
-
-ALTER FUNCTION "private"."rubber_bill_evidence_review_states_for_bills"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."rubber_bill_has_active_transfer"("p_bill_id" "uuid") RETURNS boolean
@@ -13763,76 +13390,6 @@ $$;
 ALTER FUNCTION "public"."claim_telegram_badge_dispatch"() OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."claim_telegram_evidence_dispatch"() RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  settings public.telegram_badge_settings%rowtype;
-  now_at timestamptz := now();
-  latest_slot timestamptz;
-  claim_slot timestamptz;
-  next_claim_token uuid;
-begin
-  if auth.role() <> 'service_role' then raise exception 'service_role required'; end if;
-
-  select * into strict settings
-  from public.telegram_badge_settings
-  where id = true
-  for update;
-
-  if not settings.enabled or not settings.evidence_enabled then
-    return jsonb_build_object('claimed', false, 'reason', 'disabled');
-  end if;
-
-  latest_slot := private.telegram_badge_latest_slot(
-    now_at,
-    settings.start_time,
-    settings.end_time,
-    settings.evidence_interval_minutes
-  );
-  if latest_slot is null then
-    return jsonb_build_object('claimed', false, 'reason', 'outside_window');
-  end if;
-
-  if settings.evidence_claim_token is not null
-    and settings.evidence_claimed_at > now_at - interval '5 minutes'
-  then
-    return jsonb_build_object('claimed', false, 'reason', 'already_claimed');
-  end if;
-
-  if settings.evidence_claim_token is null
-    and settings.evidence_last_attempted_slot_at is not null
-    and latest_slot <= settings.evidence_last_attempted_slot_at
-  then
-    return jsonb_build_object('claimed', false, 'reason', 'not_due');
-  end if;
-
-  claim_slot := case
-    when settings.evidence_claim_token is not null
-      then settings.evidence_last_attempted_slot_at
-    else latest_slot
-  end;
-  next_claim_token := extensions.gen_random_uuid();
-  update public.telegram_badge_settings
-  set evidence_last_attempted_slot_at = claim_slot,
-      evidence_claim_token = next_claim_token,
-      evidence_claimed_at = now_at,
-      updated_at = now_at
-  where id = true;
-
-  return jsonb_build_object(
-    'claimed', true,
-    'claimToken', next_claim_token,
-    'slotAt', claim_slot
-  );
-end;
-$$;
-
-
-ALTER FUNCTION "public"."claim_telegram_evidence_dispatch"() OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") RETURNS "jsonb"
     LANGUAGE "sql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -13897,42 +13454,6 @@ $$;
 
 
 ALTER FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_manual_correction_count" integer) OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."close_rubber_bill_evidence_review_period"("p_location_id" "uuid") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_actor public.profiles%rowtype;
-  v_period_id uuid;
-  v_count bigint;
-  v_fingerprint text;
-begin
-  perform private.require_rubber_bill_evidence_review_manager(p_location_id);
-  perform pg_advisory_xact_lock(hashtextextended(p_location_id::text, 0));
-  select id into v_period_id
-  from public.rubber_bill_evidence_review_periods
-  where location_id = p_location_id and closed_at is null
-  for update;
-  if v_period_id is null then return jsonb_build_object('state', 'already_closed'); end if;
-  select item_count, item_fingerprint into v_count, v_fingerprint
-  from private.rubber_bill_evidence_pending_snapshot(p_location_id);
-  if v_count > 0 then
-    return jsonb_build_object(
-      'state', 'blocked', 'pendingCount', v_count, 'pendingFingerprint', v_fingerprint
-    );
-  end if;
-  select * into strict v_actor from public.profiles where id = auth.uid() and is_active = true;
-  update public.rubber_bill_evidence_review_periods
-  set closed_at = now(), closed_by_user_id = auth.uid(), closed_by_name = v_actor.name
-  where id = v_period_id;
-  return jsonb_build_object('state', 'closed', 'periodId', v_period_id);
-end;
-$$;
-
-
-ALTER FUNCTION "public"."close_rubber_bill_evidence_review_period"("p_location_id" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."commit_time_tracking_wage_recalculation"("p_profile_id" "uuid", "p_daily_wage" numeric, "p_expected_digest" "text") RETURNS "jsonb"
@@ -14177,27 +13698,6 @@ $$;
 
 
 ALTER FUNCTION "public"."complete_telegram_badge_dispatch"("p_claim_token" "uuid", "p_outcome" "text", "p_error" "text") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."complete_telegram_evidence_dispatch"("p_claim_token" "uuid") RETURNS "void"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  if auth.role() <> 'service_role' then raise exception 'service_role required'; end if;
-
-  update public.telegram_badge_settings
-  set evidence_claim_token = null,
-      evidence_claimed_at = null,
-      updated_at = now()
-  where id = true and evidence_claim_token = p_claim_token;
-
-  if not found then raise exception 'claim ไม่ตรงหรือหมดอายุ'; end if;
-end;
-$$;
-
-
-ALTER FUNCTION "public"."complete_telegram_evidence_dispatch"("p_claim_token" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."configure_telegram_badge_dispatcher"("p_edge_url" "text") RETURNS "void"
@@ -16631,52 +16131,6 @@ $$;
 ALTER FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."decide_rubber_bill_evidence_review"("p_location_id" "uuid", "p_bill_id" "uuid", "p_revision_no" integer, "p_expected_status" "text", "p_decision" "text") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_actor public.profiles%rowtype;
-  v_bill public.rubber_bills%rowtype;
-  v_state record;
-begin
-  perform private.require_rubber_bill_evidence_review_manager(p_location_id);
-  if p_expected_status not in ('pending', 'pass', 'improve')
-    or p_decision not in ('pass', 'improve') then
-    raise exception 'RUBBER_EVIDENCE_REVIEW_INVALID_INPUT';
-  end if;
-  perform pg_advisory_xact_lock(hashtextextended(p_location_id::text, 0));
-  select * into v_bill from public.rubber_bills
-  where id = p_bill_id and location_id = p_location_id for update;
-  if not found or v_bill.revision_no <> p_revision_no then
-    return jsonb_build_object('state', 'stale');
-  end if;
-  select * into v_state
-  from private.rubber_bill_evidence_review_states(p_location_id) s
-  where s.bill_id = p_bill_id;
-  if not found or v_state.review_status <> p_expected_status then
-    return jsonb_build_object('state', 'stale', 'currentStatus', v_state.review_status);
-  end if;
-  select * into strict v_actor from public.profiles where id = auth.uid() and is_active = true;
-  insert into public.rubber_bill_evidence_reviews (
-    bill_id, revision_no, decision, reviewed_by_user_id, reviewed_by_name, reviewed_at
-  ) values (
-    p_bill_id, p_revision_no, p_decision, auth.uid(), v_actor.name, now()
-  )
-  on conflict (bill_id) do update
-  set revision_no = excluded.revision_no,
-      decision = excluded.decision,
-      reviewed_by_user_id = excluded.reviewed_by_user_id,
-      reviewed_by_name = excluded.reviewed_by_name,
-      reviewed_at = excluded.reviewed_at;
-  return jsonb_build_object('state', 'updated', 'status', p_decision);
-end;
-$$;
-
-
-ALTER FUNCTION "public"."decide_rubber_bill_evidence_review"("p_location_id" "uuid", "p_bill_id" "uuid", "p_revision_no" integer, "p_expected_status" "text", "p_decision" "text") OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "public"."decide_stock_entry_delete_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO 'public'
@@ -18891,13 +18345,6 @@ begin
     from accessible_locations al
     cross join lateral private.rubber_bill_current_work_items(al.location_id) w
     where w.work_kind = 'unpriced' or (v_can_manage_system and w.work_kind = 'pending_approval')
-    group by al.location_id
-
-    union all
-    select al.location_id, 'rubber-evidence'::text, count(*)::bigint
-    from accessible_locations al
-    join private.rubber_bill_evidence_projection p on p.location_id = al.location_id
-    where p.review_status = 'pending'
     group by al.location_id
 
     union all
@@ -23024,172 +22471,6 @@ end $$;
 ALTER FUNCTION "public"."get_rubber_bill_context_before_queue"("p_location_id" "uuid", "p_client_temp_id" "text") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."get_rubber_bill_evidence_feed"("p_location_id" "uuid", "p_view" "text" DEFAULT 'pending'::"text", "p_search" "text" DEFAULT ''::"text", "p_bill_id" "uuid" DEFAULT NULL::"uuid", "p_cursor_sort_at" timestamp with time zone DEFAULT NULL::timestamp with time zone, "p_cursor_bill_id" "uuid" DEFAULT NULL::"uuid", "p_page_size" integer DEFAULT 75) RETURNS "jsonb"
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_search text := lower(trim(coalesce(p_search, '')));
-  v_ascending boolean := p_view = 'pending' and p_bill_id is null;
-  v_result jsonb;
-begin
-  if not private.is_active_user() or not private.can_access_location(p_location_id) then
-    raise exception 'RUBBER_EVIDENCE_REVIEW_ACCESS_DENIED';
-  end if;
-  if p_view not in ('pending', 'history') then raise exception 'RUBBER_EVIDENCE_INVALID_VIEW'; end if;
-  if p_page_size < 1 or p_page_size > 75 then raise exception 'RUBBER_EVIDENCE_INVALID_PAGE_SIZE'; end if;
-  if (p_cursor_sort_at is null) <> (p_cursor_bill_id is null) then raise exception 'RUBBER_EVIDENCE_CURSOR_INCOMPLETE'; end if;
-
-  with candidates as (
-    select b.*,
-      p.review_period_id, p.review_status, p.missing_rubber, p.missing_display_in,
-      p.has_manual_correction, p.is_unpriced, p.has_any_evidence,
-      p.required_role_count, p.present_required_role_count, p.decision,
-      p.reviewed_by_name, p.reviewed_at,
-      b.id cursor_bill_id,
-      case when p_view = 'pending' then p.client_created_at
-        else coalesce(p.reviewed_at, p.client_created_at) end feed_sort_at
-    from private.rubber_bill_evidence_projection p
-    join public.rubber_bills b on b.id = p.bill_id and b.record_status = 'active'
-    where p.location_id = p_location_id
-      and (
-        (p_bill_id is not null and p.bill_id = p_bill_id)
-        or (p_bill_id is null and v_search <> '' and position(v_search in lower(concat_ws(' ',
-          b.bill_no, b.local_bill_no, b.server_bill_no, b.customer_name, b.bill_date::text
-        ))) > 0)
-        or (p_bill_id is null and v_search = '' and p_view = 'pending' and p.review_status = 'pending')
-        or (p_bill_id is null and v_search = '' and p_view = 'history' and p.review_status in ('pass', 'improve'))
-      )
-  ), scoped as (
-    select c.* from candidates c
-    where p_cursor_sort_at is null
-      or (v_ascending and (c.feed_sort_at, c.cursor_bill_id) > (p_cursor_sort_at, p_cursor_bill_id))
-      or (not v_ascending and (c.feed_sort_at, c.cursor_bill_id) < (p_cursor_sort_at, p_cursor_bill_id))
-    order by case when v_ascending then feed_sort_at end asc,
-      case when not v_ascending then feed_sort_at end desc,
-      case when v_ascending then cursor_bill_id end asc,
-      case when not v_ascending then cursor_bill_id end desc
-    limit p_page_size + 1
-  ), visible as (
-    select * from scoped
-    order by case when v_ascending then feed_sort_at end asc,
-      case when not v_ascending then feed_sort_at end desc,
-      case when v_ascending then cursor_bill_id end asc,
-      case when not v_ascending then cursor_bill_id end desc
-    limit p_page_size
-  ), serialized as (
-    select v.feed_sort_at, v.cursor_bill_id bill_id,
-      to_jsonb(v) - 'feed_sort_at' - 'cursor_bill_id' - 'review_period_id'
-        - 'review_status' - 'missing_rubber' - 'missing_display_in'
-        - 'has_manual_correction' - 'is_unpriced' - 'has_any_evidence'
-        - 'required_role_count' - 'present_required_role_count' - 'decision'
-        - 'reviewed_by_name' - 'reviewed_at'
-        || jsonb_build_object(
-          'items', coalesce((select jsonb_agg(to_jsonb(i) order by i.sequence_no, i.id)
-            from public.rubber_bill_items i where i.bill_id = v.cursor_bill_id), '[]'::jsonb),
-          'evidence_state', jsonb_build_object(
-            'location_id', v.location_id, 'bill_id', v.cursor_bill_id, 'revision_no', v.revision_no,
-            'client_created_at', v.client_created_at, 'review_period_id', v.review_period_id,
-            'review_status', v.review_status, 'missing_rubber', v.missing_rubber,
-            'missing_display_in', v.missing_display_in, 'has_manual_correction', v.has_manual_correction,
-            'is_unpriced', v.is_unpriced, 'has_any_evidence', v.has_any_evidence,
-            'required_role_count', v.required_role_count,
-            'present_required_role_count', v.present_required_role_count,
-            'decision', v.decision, 'reviewed_by_name', v.reviewed_by_name, 'reviewed_at', v.reviewed_at
-          )
-        ) row_json
-    from visible v
-  )
-  select jsonb_build_object(
-    'rows', coalesce((select jsonb_agg(row_json order by
-      case when v_ascending then feed_sort_at end asc,
-      case when not v_ascending then feed_sort_at end desc,
-      case when v_ascending then bill_id end asc,
-      case when not v_ascending then bill_id end desc) from serialized), '[]'::jsonb),
-    'hasMore', (select count(*) > p_page_size from scoped),
-    'nextSortAt', (select feed_sort_at from serialized order by
-      case when v_ascending then feed_sort_at end desc,
-      case when not v_ascending then feed_sort_at end asc,
-      case when v_ascending then bill_id end desc,
-      case when not v_ascending then bill_id end asc limit 1),
-    'nextBillId', (select bill_id from serialized order by
-      case when v_ascending then feed_sort_at end desc,
-      case when not v_ascending then feed_sort_at end asc,
-      case when v_ascending then bill_id end desc,
-      case when not v_ascending then bill_id end asc limit 1)
-  ) into v_result;
-  return v_result;
-end;
-$$;
-
-
-ALTER FUNCTION "public"."get_rubber_bill_evidence_feed"("p_location_id" "uuid", "p_view" "text", "p_search" "text", "p_bill_id" "uuid", "p_cursor_sort_at" timestamp with time zone, "p_cursor_bill_id" "uuid", "p_page_size" integer) OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."get_rubber_bill_evidence_review_overview"("p_location_id" "uuid") RETURNS "jsonb"
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare v_period public.rubber_bill_evidence_review_periods%rowtype; v_count bigint; v_fingerprint text;
-begin
-  if not private.is_active_user() or not private.can_access_location(p_location_id) then
-    raise exception 'RUBBER_EVIDENCE_REVIEW_ACCESS_DENIED';
-  end if;
-  select * into v_period from public.rubber_bill_evidence_review_periods
-    where location_id = p_location_id and closed_at is null order by opened_at desc limit 1;
-  select count(*), md5(coalesce(string_agg(concat(p.bill_id::text, ':', p.revision_no::text), ',' order by p.bill_id, p.revision_no), ''))
-  into v_count, v_fingerprint from private.rubber_bill_evidence_projection p
-  where p.location_id = p_location_id and p.review_status = 'pending';
-  return jsonb_build_object('isOpen', v_period.id is not null, 'periodId', v_period.id,
-    'openedAt', v_period.opened_at, 'openedByName', v_period.opened_by_name,
-    'pendingCount', coalesce(v_count, 0), 'pendingFingerprint', coalesce(v_fingerprint, md5('')));
-end; $$;
-
-
-ALTER FUNCTION "public"."get_rubber_bill_evidence_review_overview"("p_location_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."get_rubber_bill_evidence_review_states"("p_location_id" "uuid") RETURNS TABLE("location_id" "uuid", "bill_id" "uuid", "revision_no" integer, "client_created_at" timestamp with time zone, "review_period_id" "uuid", "review_status" "text", "missing_rubber" boolean, "missing_display_in" boolean, "has_manual_correction" boolean, "is_unpriced" boolean, "has_any_evidence" boolean, "required_role_count" bigint, "present_required_role_count" bigint, "decision" "text", "reviewed_by_name" "text", "reviewed_at" timestamp with time zone)
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  if not private.is_active_user() or not private.can_access_location(p_location_id) then
-    raise exception 'RUBBER_EVIDENCE_REVIEW_ACCESS_DENIED';
-  end if;
-  return query select p.location_id, p.bill_id, p.revision_no, p.client_created_at,
-    p.review_period_id, p.review_status, p.missing_rubber, p.missing_display_in,
-    p.has_manual_correction, p.is_unpriced, p.has_any_evidence,
-    p.required_role_count, p.present_required_role_count, p.decision,
-    p.reviewed_by_name, p.reviewed_at
-  from private.rubber_bill_evidence_projection p where p.location_id = p_location_id;
-end; $$;
-
-
-ALTER FUNCTION "public"."get_rubber_bill_evidence_review_states"("p_location_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."get_rubber_bill_evidence_states_for_bills"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) RETURNS TABLE("location_id" "uuid", "bill_id" "uuid", "revision_no" integer, "client_created_at" timestamp with time zone, "review_period_id" "uuid", "review_status" "text", "missing_rubber" boolean, "missing_display_in" boolean, "has_manual_correction" boolean, "is_unpriced" boolean, "has_any_evidence" boolean, "required_role_count" bigint, "present_required_role_count" bigint, "decision" "text", "reviewed_by_name" "text", "reviewed_at" timestamp with time zone)
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  if not private.is_active_user() or not private.can_access_location(p_location_id) then
-    raise exception 'RUBBER_EVIDENCE_REVIEW_ACCESS_DENIED';
-  end if;
-  return query select p.location_id, p.bill_id, p.revision_no, p.client_created_at,
-    p.review_period_id, p.review_status, p.missing_rubber, p.missing_display_in,
-    p.has_manual_correction, p.is_unpriced, p.has_any_evidence,
-    p.required_role_count, p.present_required_role_count, p.decision,
-    p.reviewed_by_name, p.reviewed_at
-  from private.rubber_bill_evidence_projection p
-  where p.location_id = p_location_id and p.bill_id = any(coalesce(p_bill_ids, array[]::uuid[]));
-end; $$;
-
-
-ALTER FUNCTION "public"."get_rubber_bill_evidence_states_for_bills"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "public"."get_rubber_bill_operational_feed_v2"("p_location_id" "uuid", "p_mode" "text" DEFAULT 'latest'::"text", "p_document_status" "text" DEFAULT 'any'::"text", "p_search" "text" DEFAULT ''::"text", "p_cursor_sort_at" timestamp with time zone DEFAULT NULL::timestamp with time zone, "p_cursor_work_identity" "text" DEFAULT NULL::"text", "p_page_size" integer DEFAULT 100) RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -24086,8 +23367,6 @@ begin
     'endTime', to_char(settings.end_time, 'HH24:MI'),
     'intervalMinutes', settings.interval_minutes,
     'enabledBadgeKeys', to_jsonb(settings.enabled_badge_keys),
-    'evidenceEnabled', settings.evidence_enabled,
-    'evidenceIntervalMinutes', settings.evidence_interval_minutes,
     'tokenConfigured', settings.bot_token_secret_id is not null,
     'catalog', catalog,
     'lastAttemptAt', settings.last_attempt_at,
@@ -24307,37 +23586,6 @@ $$;
 
 
 ALTER FUNCTION "public"."get_telegram_badge_delivery_credentials"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."get_telegram_evidence_location_config"() RETURNS "jsonb"
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_settings public.telegram_badge_settings%rowtype;
-  v_locations jsonb;
-begin
-  perform private.telegram_badge_require_manager();
-  select * into strict v_settings from public.telegram_badge_settings where id = true;
-  select coalesce(jsonb_agg(
-    jsonb_build_object(
-      'id', l.id,
-      'name', l.name
-    ) order by l.name, l.id
-  ), '[]'::jsonb)
-  into v_locations
-  from public.locations l
-  where l.is_active = true;
-  return jsonb_build_object(
-    'allLocations', v_settings.evidence_all_locations,
-    'locationIds', to_jsonb(v_settings.evidence_location_ids),
-    'locations', v_locations
-  );
-end;
-$$;
-
-
-ALTER FUNCTION "public"."get_telegram_evidence_location_config"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_time_payroll_attendance_month"("p_profile_id" "uuid", "p_month" "text") RETURNS "jsonb"
@@ -24612,36 +23860,6 @@ $_$;
 ALTER FUNCTION "public"."get_time_payroll_user_totals"("p_profile_id" "uuid", "p_month" "text") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."get_weight_evidence_review_digest"() RETURNS TABLE("location_id" "uuid", "branch_name" "text", "normal_today" bigint, "pending_today" bigint, "pass_today" bigint, "improve_today" bigint, "pending_before_today" bigint)
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  if auth.role() <> 'service_role' then raise exception 'service_role required'; end if;
-  return query
-  with settings as (
-    select evidence_all_locations, evidence_location_ids from public.telegram_badge_settings where id = true
-  ), selected_locations as (
-    select l.id, l.name from public.locations l cross join settings cfg
-    where l.is_active = true and (cfg.evidence_all_locations or l.id = any(cfg.evidence_location_ids))
-  )
-  select l.id, l.name,
-    count(*) filter (where p.review_status = 'normal' and (p.client_created_at at time zone 'Asia/Bangkok')::date = (now() at time zone 'Asia/Bangkok')::date)::bigint,
-    count(*) filter (where p.review_status = 'pending' and (p.client_created_at at time zone 'Asia/Bangkok')::date = (now() at time zone 'Asia/Bangkok')::date)::bigint,
-    count(*) filter (where p.review_status = 'pass' and (p.client_created_at at time zone 'Asia/Bangkok')::date = (now() at time zone 'Asia/Bangkok')::date)::bigint,
-    count(*) filter (where p.review_status = 'improve' and (p.client_created_at at time zone 'Asia/Bangkok')::date = (now() at time zone 'Asia/Bangkok')::date)::bigint,
-    count(*) filter (where p.review_status = 'pending' and (p.client_created_at at time zone 'Asia/Bangkok')::date < (now() at time zone 'Asia/Bangkok')::date)::bigint
-  from selected_locations l join private.rubber_bill_evidence_projection p on p.location_id = l.id
-  where p.review_status <> 'outside'
-  group by l.id, l.name
-  having count(*) filter (where p.review_status = 'pending' or p.review_status = 'improve') > 0
-  order by l.name, l.id;
-end; $$;
-
-
-ALTER FUNCTION "public"."get_weight_evidence_review_digest"() OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "public"."get_withdrawal_adjustment_summaries"("p_profile_id" "uuid") RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -24744,23 +23962,6 @@ $$;
 
 
 ALTER FUNCTION "public"."is_super_admin"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."is_telegram_evidence_dispatch_enabled"() RETURNS boolean
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  select case
-    when auth.role() <> 'service_role' then false
-    else coalesce((
-      select enabled and evidence_enabled
-      from public.telegram_badge_settings where id = true
-    ), false)
-  end
-$$;
-
-
-ALTER FUNCTION "public"."is_telegram_evidence_dispatch_enabled"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."list_branch_bonuses"("p_location" "uuid", "p_before" timestamp with time zone DEFAULT NULL::timestamp with time zone, "p_before_id" "uuid" DEFAULT NULL::"uuid") RETURNS "jsonb"
@@ -25124,88 +24325,6 @@ end $$;
 
 
 ALTER FUNCTION "public"."manage_rubber_queue"("p_command_id" "uuid", "p_version" bigint, "p_action" "text") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."open_rubber_bill_evidence_review_period"("p_location_id" "uuid") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_actor public.profiles%rowtype;
-  v_period_id uuid;
-  v_count bigint;
-  v_fingerprint text;
-begin
-  perform private.require_rubber_bill_evidence_review_manager(p_location_id);
-  perform pg_advisory_xact_lock(hashtextextended(p_location_id::text, 0));
-  if exists (
-    select 1 from public.rubber_bill_evidence_review_periods
-    where location_id = p_location_id and closed_at is null
-  ) then
-    return jsonb_build_object('state', 'already_open');
-  end if;
-  select item_count, item_fingerprint into v_count, v_fingerprint
-  from private.rubber_bill_evidence_pending_snapshot(p_location_id);
-  if v_count > 0 then
-    return jsonb_build_object(
-      'state', 'blocked', 'pendingCount', v_count, 'pendingFingerprint', v_fingerprint
-    );
-  end if;
-  select * into strict v_actor from public.profiles where id = auth.uid() and is_active = true;
-  insert into public.rubber_bill_evidence_review_periods (
-    location_id, opened_by_user_id, opened_by_name
-  ) values (p_location_id, auth.uid(), v_actor.name)
-  returning id into v_period_id;
-  return jsonb_build_object('state', 'opened', 'periodId', v_period_id);
-end;
-$$;
-
-
-ALTER FUNCTION "public"."open_rubber_bill_evidence_review_period"("p_location_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."pass_all_pending_rubber_bill_evidence_reviews"("p_location_id" "uuid", "p_expected_pending_count" bigint, "p_expected_pending_fingerprint" "text") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_actor public.profiles%rowtype;
-  v_count bigint;
-  v_fingerprint text;
-  v_updated bigint;
-begin
-  perform private.require_rubber_bill_evidence_review_manager(p_location_id);
-  if p_expected_pending_count < 0 or p_expected_pending_fingerprint is null then
-    raise exception 'RUBBER_EVIDENCE_REVIEW_INVALID_INPUT';
-  end if;
-  perform pg_advisory_xact_lock(hashtextextended(p_location_id::text, 0));
-  select item_count, item_fingerprint into v_count, v_fingerprint
-  from private.rubber_bill_evidence_pending_snapshot(p_location_id);
-  if v_count <> p_expected_pending_count or v_fingerprint <> p_expected_pending_fingerprint then
-    return jsonb_build_object(
-      'state', 'stale', 'pendingCount', v_count, 'pendingFingerprint', v_fingerprint
-    );
-  end if;
-  select * into strict v_actor from public.profiles where id = auth.uid() and is_active = true;
-  insert into public.rubber_bill_evidence_reviews (
-    bill_id, revision_no, decision, reviewed_by_user_id, reviewed_by_name, reviewed_at
-  )
-  select s.bill_id, s.revision_no, 'pass', auth.uid(), v_actor.name, now()
-  from private.rubber_bill_evidence_review_states(p_location_id) s
-  where s.review_status = 'pending'
-  on conflict (bill_id) do update
-  set revision_no = excluded.revision_no,
-      decision = excluded.decision,
-      reviewed_by_user_id = excluded.reviewed_by_user_id,
-      reviewed_by_name = excluded.reviewed_by_name,
-      reviewed_at = excluded.reviewed_at;
-  get diagnostics v_updated = row_count;
-  return jsonb_build_object('state', 'updated', 'updatedCount', v_updated, 'skippedCount', 0);
-end;
-$$;
-
-
-ALTER FUNCTION "public"."pass_all_pending_rubber_bill_evidence_reviews"("p_location_id" "uuid", "p_expected_pending_count" bigint, "p_expected_pending_fingerprint" "text") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."prepare_sms_phone_change"("p_actor" "uuid", "p_target" "uuid", "p_phone" "text") RETURNS "void"
@@ -25962,25 +25081,6 @@ $$;
 
 
 ALTER FUNCTION "public"."release_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."repair_rubber_bill_evidence_projection"("p_location_id" "uuid") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare v_before bigint; v_after bigint; v_rows bigint;
-begin
-  perform private.require_rubber_bill_evidence_review_manager(p_location_id);
-  perform pg_advisory_xact_lock(hashtextextended(p_location_id::text, 0));
-  select count(*) into v_before from private.rubber_bill_evidence_projection_drift(p_location_id);
-  select private.rebuild_rubber_bill_evidence_projection(p_location_id) into v_rows;
-  select count(*) into v_after from private.rubber_bill_evidence_projection_drift(p_location_id);
-  return jsonb_build_object('driftBefore', v_before, 'driftAfter', v_after, 'rowCount', v_rows);
-end;
-$$;
-
-
-ALTER FUNCTION "public"."repair_rubber_bill_evidence_projection"("p_location_id" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."replace_rubber_export_items"("p_export_id" "uuid", "p_selected_report_item_ids" "uuid"[]) RETURNS "jsonb"
@@ -29166,14 +28266,11 @@ declare
   next_end_time time;
   next_interval integer;
   next_keys text[];
-  next_evidence_enabled boolean;
-  next_evidence_interval integer;
   token_value text;
   actor_name text;
   actor_phone text;
   unknown_keys text[];
   schedule_changed boolean;
-  evidence_schedule_changed boolean;
 begin
   perform private.telegram_badge_require_manager();
 
@@ -29187,8 +28284,6 @@ begin
   next_start_time := coalesce(nullif(payload->>'startTime', '')::time, current_settings.start_time);
   next_end_time := coalesce(nullif(payload->>'endTime', '')::time, current_settings.end_time);
   next_interval := coalesce((payload->>'intervalMinutes')::integer, current_settings.interval_minutes);
-  next_evidence_enabled := coalesce((payload->>'evidenceEnabled')::boolean, current_settings.evidence_enabled);
-  next_evidence_interval := coalesce((payload->>'evidenceIntervalMinutes')::integer, current_settings.evidence_interval_minutes);
   token_value := nullif(btrim(payload->>'botToken'), '');
 
   if jsonb_typeof(payload->'enabledBadgeKeys') = 'array' then
@@ -29210,7 +28305,6 @@ begin
   if unknown_keys is not null then raise exception 'ประเภท Badge ไม่ถูกต้อง'; end if;
   if next_start_time >= next_end_time then raise exception 'เวลาเริ่มต้องน้อยกว่าเวลาสิ้นสุด'; end if;
   if next_interval not between 10 and 240 then raise exception 'ระยะห่างต้องอยู่ระหว่าง 10 ถึง 240 นาที'; end if;
-  if next_evidence_interval not between 30 and 1440 then raise exception 'ระยะห่าง Evidence ต้องอยู่ระหว่าง 30 ถึง 1440 นาที'; end if;
   if next_enabled and next_chat_id is null then raise exception 'กรุณาระบุ Chat ID'; end if;
   if next_enabled and current_settings.bot_token_secret_id is null and token_value is null then
     raise exception 'กรุณาระบุ Bot Token';
@@ -29220,11 +28314,6 @@ begin
     next_start_time is distinct from current_settings.start_time
     or next_end_time is distinct from current_settings.end_time
     or next_interval is distinct from current_settings.interval_minutes;
-  evidence_schedule_changed :=
-    next_start_time is distinct from current_settings.start_time
-    or next_end_time is distinct from current_settings.end_time
-    or next_evidence_interval is distinct from current_settings.evidence_interval_minutes;
-
   if token_value is not null then
     if current_settings.bot_token_secret_id is null then
       current_settings.bot_token_secret_id := vault.create_secret(
@@ -29252,8 +28341,6 @@ begin
       end_time = next_end_time,
       interval_minutes = next_interval,
       enabled_badge_keys = next_keys,
-      evidence_enabled = next_evidence_enabled,
-      evidence_interval_minutes = next_evidence_interval,
       bot_token_secret_id = current_settings.bot_token_secret_id,
       initial_attempt_at = case
         when next_enabled and not current_settings.enabled then now() + interval '10 minutes'
@@ -29271,28 +28358,6 @@ begin
         else last_completed_slot_at
       end,
       last_error = case when not next_enabled then null else last_error end,
-      evidence_last_attempted_slot_at = case
-        when next_evidence_enabled and (
-          not current_settings.evidence_enabled or evidence_schedule_changed
-        ) then private.telegram_badge_latest_slot(
-          now(), next_start_time, next_end_time, next_evidence_interval
-        )
-        else evidence_last_attempted_slot_at
-      end,
-      evidence_claim_token = case
-        when not next_evidence_enabled
-          or not next_enabled
-          or evidence_schedule_changed
-          or next_evidence_enabled is distinct from current_settings.evidence_enabled
-        then null else evidence_claim_token
-      end,
-      evidence_claimed_at = case
-        when not next_evidence_enabled
-          or not next_enabled
-          or evidence_schedule_changed
-          or next_evidence_enabled is distinct from current_settings.evidence_enabled
-        then null else evidence_claimed_at
-      end,
       updated_by_user_id = auth.uid(),
       updated_by_name = actor_name,
       updated_by_phone = actor_phone,
@@ -29305,68 +28370,6 @@ $$;
 
 
 ALTER FUNCTION "public"."save_telegram_badge_config"("payload" "jsonb") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."save_telegram_badge_config_with_evidence_locations"("payload" "jsonb", "p_all_locations" boolean, "p_location_ids" "uuid"[]) RETURNS "jsonb"
-    LANGUAGE "plpgsql"
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_config jsonb;
-  v_locations jsonb;
-begin
-  v_config := public.save_telegram_badge_config(payload);
-  v_locations := public.save_telegram_evidence_location_config(
-    p_all_locations,
-    p_location_ids
-  );
-  return v_config || jsonb_build_object(
-    'evidenceAllLocations', v_locations->'allLocations',
-    'evidenceLocationIds', v_locations->'locationIds',
-    'evidenceLocations', v_locations->'locations'
-  );
-end;
-$$;
-
-
-ALTER FUNCTION "public"."save_telegram_badge_config_with_evidence_locations"("payload" "jsonb", "p_all_locations" boolean, "p_location_ids" "uuid"[]) OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."save_telegram_evidence_location_config"("p_all_locations" boolean, "p_location_ids" "uuid"[]) RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare
-  v_ids uuid[];
-begin
-  perform private.telegram_badge_require_manager();
-  if p_all_locations is null or p_location_ids is null then
-    raise exception 'TELEGRAM_EVIDENCE_LOCATION_INVALID_INPUT';
-  end if;
-  select coalesce(array_agg(id order by id), array[]::uuid[])
-  into v_ids
-  from (select distinct unnest(p_location_ids) id) selected;
-  if not p_all_locations and cardinality(v_ids) = 0 then
-    raise exception 'กรุณาเลือกอย่างน้อยหนึ่งสาขา';
-  end if;
-  if exists (
-    select 1 from unnest(v_ids) id
-    where not exists (select 1 from public.locations l where l.id = id and l.is_active = true)
-  ) then
-    raise exception 'สาขาที่เลือกไม่ถูกต้องหรือปิดใช้งานแล้ว';
-  end if;
-  update public.telegram_badge_settings
-  set evidence_all_locations = p_all_locations,
-      evidence_location_ids = case when p_all_locations then array[]::uuid[] else v_ids end,
-      updated_by_user_id = auth.uid(),
-      updated_at = now()
-  where id = true;
-  return public.get_telegram_evidence_location_config();
-end;
-$$;
-
-
-ALTER FUNCTION "public"."save_telegram_evidence_location_config"("p_all_locations" boolean, "p_location_ids" "uuid"[]) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."save_transport_staff_master_data"("payload" "jsonb") RETURNS "jsonb"
@@ -33467,32 +32470,6 @@ CREATE TABLE IF NOT EXISTS "private"."money_transfer_delete_context" (
 ALTER TABLE "private"."money_transfer_delete_context" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS "private"."rubber_bill_evidence_projection" (
-    "bill_id" "uuid" NOT NULL,
-    "location_id" "uuid" NOT NULL,
-    "revision_no" integer NOT NULL,
-    "client_created_at" timestamp with time zone,
-    "review_period_id" "uuid",
-    "review_status" "text" NOT NULL,
-    "missing_rubber" boolean NOT NULL,
-    "missing_display_in" boolean NOT NULL,
-    "has_manual_correction" boolean NOT NULL,
-    "is_unpriced" boolean NOT NULL,
-    "has_any_evidence" boolean NOT NULL,
-    "required_role_count" bigint NOT NULL,
-    "present_required_role_count" bigint NOT NULL,
-    "decision" "text",
-    "reviewed_by_name" "text",
-    "reviewed_at" timestamp with time zone,
-    "refreshed_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    CONSTRAINT "rubber_bill_evidence_projection_decision_check" CHECK ((("decision" IS NULL) OR ("decision" = ANY (ARRAY['pass'::"text", 'improve'::"text"])))),
-    CONSTRAINT "rubber_bill_evidence_projection_review_status_check" CHECK (("review_status" = ANY (ARRAY['outside'::"text", 'normal'::"text", 'pending'::"text", 'pass'::"text", 'improve'::"text"])))
-);
-
-
-ALTER TABLE "private"."rubber_bill_evidence_projection" OWNER TO "postgres";
-
-
 CREATE TABLE IF NOT EXISTS "private"."rubber_bill_issuer_counters" (
     "location_id" "uuid" NOT NULL,
     "last_code" bigint NOT NULL
@@ -34827,38 +33804,6 @@ CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_settings" (
 ALTER TABLE "public"."rubber_bill_approval_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS "public"."rubber_bill_evidence_review_periods" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "location_id" "uuid" NOT NULL,
-    "opened_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "opened_by_user_id" "uuid" NOT NULL,
-    "opened_by_name" "text" NOT NULL,
-    "closed_at" timestamp with time zone,
-    "closed_by_user_id" "uuid",
-    "closed_by_name" "text",
-    CONSTRAINT "rubber_bill_evidence_review_periods_close_actor" CHECK (((("closed_at" IS NULL) AND ("closed_by_user_id" IS NULL) AND ("closed_by_name" IS NULL)) OR (("closed_at" IS NOT NULL) AND ("closed_by_user_id" IS NOT NULL) AND ("closed_by_name" IS NOT NULL)))),
-    CONSTRAINT "rubber_bill_evidence_review_periods_close_order" CHECK ((("closed_at" IS NULL) OR ("closed_at" >= "opened_at")))
-);
-
-
-ALTER TABLE "public"."rubber_bill_evidence_review_periods" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."rubber_bill_evidence_reviews" (
-    "bill_id" "uuid" NOT NULL,
-    "revision_no" integer NOT NULL,
-    "decision" "text" NOT NULL,
-    "reviewed_by_user_id" "uuid" NOT NULL,
-    "reviewed_by_name" "text" NOT NULL,
-    "reviewed_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    CONSTRAINT "rubber_bill_evidence_reviews_decision_check" CHECK (("decision" = ANY (ARRAY['pass'::"text", 'improve'::"text"]))),
-    CONSTRAINT "rubber_bill_evidence_reviews_revision_no_check" CHECK (("revision_no" >= 0))
-);
-
-
-ALTER TABLE "public"."rubber_bill_evidence_reviews" OWNER TO "postgres";
-
-
 CREATE TABLE IF NOT EXISTS "public"."rubber_bill_item_evidence_files" (
     "bill_item_id" "uuid" NOT NULL,
     "role" "text" NOT NULL,
@@ -35133,16 +34078,8 @@ CREATE TABLE IF NOT EXISTS "public"."telegram_badge_settings" (
     "updated_by_phone" "text",
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "evidence_enabled" boolean DEFAULT false NOT NULL,
-    "evidence_interval_minutes" integer DEFAULT 60 NOT NULL,
-    "evidence_last_attempted_slot_at" timestamp with time zone,
-    "evidence_claim_token" "uuid",
-    "evidence_claimed_at" timestamp with time zone,
-    "evidence_all_locations" boolean DEFAULT true NOT NULL,
-    "evidence_location_ids" "uuid"[] DEFAULT ARRAY[]::"uuid"[] NOT NULL,
     CONSTRAINT "telegram_badge_settings_chat_id_check" CHECK ((("chat_id" IS NULL) OR (NULLIF("btrim"("chat_id"), ''::"text") IS NOT NULL))),
     CONSTRAINT "telegram_badge_settings_check" CHECK (("start_time" < "end_time")),
-    CONSTRAINT "telegram_badge_settings_evidence_interval_check" CHECK ((("evidence_interval_minutes" >= 30) AND ("evidence_interval_minutes" <= 1440))),
     CONSTRAINT "telegram_badge_settings_id_check" CHECK (("id" = true)),
     CONSTRAINT "telegram_badge_settings_interval_minutes_check" CHECK ((("interval_minutes" >= 10) AND ("interval_minutes" <= 240)))
 );
@@ -35435,11 +34372,6 @@ ALTER TABLE ONLY "private"."legacy_bill_issuer_refs"
 
 ALTER TABLE ONLY "private"."money_transfer_delete_context"
     ADD CONSTRAINT "money_transfer_delete_context_pkey" PRIMARY KEY ("backend_pid", "transaction_id", "transfer_id");
-
-
-
-ALTER TABLE ONLY "private"."rubber_bill_evidence_projection"
-    ADD CONSTRAINT "rubber_bill_evidence_projection_pkey" PRIMARY KEY ("bill_id");
 
 
 
@@ -35948,16 +34880,6 @@ ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
 
 
 
-ALTER TABLE ONLY "public"."rubber_bill_evidence_review_periods"
-    ADD CONSTRAINT "rubber_bill_evidence_review_periods_pkey" PRIMARY KEY ("id");
-
-
-
-ALTER TABLE ONLY "public"."rubber_bill_evidence_reviews"
-    ADD CONSTRAINT "rubber_bill_evidence_reviews_pkey" PRIMARY KEY ("bill_id");
-
-
-
 ALTER TABLE ONLY "public"."rubber_bill_item_evidence_files"
     ADD CONSTRAINT "rubber_bill_item_evidence_files_evidence_key_key" UNIQUE ("evidence_key");
 
@@ -36204,14 +35126,6 @@ CREATE INDEX "browser_latest_approval" ON "private"."sms_security_audit" USING "
 
 
 CREATE INDEX "income_background_pending_request_idx" ON "private"."income_expense_background_commands" USING "btree" ((("result" ->> 'requestId'::"text"))) WHERE (("result" ->> 'outcome'::"text") = 'pending_approval'::"text");
-
-
-
-CREATE INDEX "rubber_bill_evidence_projection_history" ON "private"."rubber_bill_evidence_projection" USING "btree" ("location_id", "reviewed_at" DESC, "bill_id" DESC) WHERE ("review_status" = ANY (ARRAY['pass'::"text", 'improve'::"text"]));
-
-
-
-CREATE INDEX "rubber_bill_evidence_projection_queue" ON "private"."rubber_bill_evidence_projection" USING "btree" ("location_id", "review_status", "client_created_at", "bill_id");
 
 
 
@@ -36560,14 +35474,6 @@ CREATE INDEX "rubber_bill_approval_queue" ON "public"."rubber_bill_approval_requ
 
 
 CREATE INDEX "rubber_bill_approval_retention_idx" ON "public"."rubber_bill_approval_requests" USING "btree" (COALESCE("approved_at", "requested_at"), "id") WHERE ("request_status" <> 'pending'::"text");
-
-
-
-CREATE UNIQUE INDEX "rubber_bill_evidence_review_periods_one_open_per_location" ON "public"."rubber_bill_evidence_review_periods" USING "btree" ("location_id") WHERE ("closed_at" IS NULL);
-
-
-
-CREATE INDEX "rubber_bill_evidence_review_periods_scope_lookup" ON "public"."rubber_bill_evidence_review_periods" USING "btree" ("location_id", "opened_at", "closed_at");
 
 
 
@@ -37127,26 +36033,6 @@ CREATE OR REPLACE TRIGGER "prevent_hard_delete_of_linked_payroll_slip" BEFORE DE
 
 
 
-CREATE OR REPLACE TRIGGER "refresh_rubber_evidence_bill" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."refresh_rubber_evidence_from_bills"();
-
-
-
-CREATE OR REPLACE TRIGGER "refresh_rubber_evidence_file" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_item_evidence_files" FOR EACH ROW EXECUTE FUNCTION "private"."refresh_rubber_evidence_from_files"();
-
-
-
-CREATE OR REPLACE TRIGGER "refresh_rubber_evidence_item" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_items" FOR EACH ROW EXECUTE FUNCTION "private"."refresh_rubber_evidence_from_items"();
-
-
-
-CREATE OR REPLACE TRIGGER "refresh_rubber_evidence_period" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_evidence_review_periods" FOR EACH ROW EXECUTE FUNCTION "private"."refresh_rubber_evidence_from_periods"();
-
-
-
-CREATE OR REPLACE TRIGGER "refresh_rubber_evidence_review" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_evidence_reviews" FOR EACH ROW EXECUTE FUNCTION "private"."refresh_rubber_evidence_from_reviews"();
-
-
-
 CREATE OR REPLACE TRIGGER "reject_expired_approval_request_replay" BEFORE INSERT ON "public"."income_expense_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."reject_expired_approval_request_replay"();
 
 
@@ -37334,16 +36220,6 @@ ALTER TABLE ONLY "private"."browser_session_approvals"
 
 ALTER TABLE ONLY "private"."document_number_counters"
     ADD CONSTRAINT "document_number_counters_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-
-ALTER TABLE ONLY "private"."rubber_bill_evidence_projection"
-    ADD CONSTRAINT "rubber_bill_evidence_projection_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id") ON DELETE CASCADE;
-
-
-
-ALTER TABLE ONLY "private"."rubber_bill_evidence_projection"
-    ADD CONSTRAINT "rubber_bill_evidence_projection_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
 
 
@@ -38009,31 +36885,6 @@ ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
 
 ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
     ADD CONSTRAINT "rubber_bill_approval_settings_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-
-ALTER TABLE ONLY "public"."rubber_bill_evidence_review_periods"
-    ADD CONSTRAINT "rubber_bill_evidence_review_periods_closed_by_user_id_fkey" FOREIGN KEY ("closed_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-
-ALTER TABLE ONLY "public"."rubber_bill_evidence_review_periods"
-    ADD CONSTRAINT "rubber_bill_evidence_review_periods_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-
-ALTER TABLE ONLY "public"."rubber_bill_evidence_review_periods"
-    ADD CONSTRAINT "rubber_bill_evidence_review_periods_opened_by_user_id_fkey" FOREIGN KEY ("opened_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-
-ALTER TABLE ONLY "public"."rubber_bill_evidence_reviews"
-    ADD CONSTRAINT "rubber_bill_evidence_reviews_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id") ON DELETE CASCADE;
-
-
-
-ALTER TABLE ONLY "public"."rubber_bill_evidence_reviews"
-    ADD CONSTRAINT "rubber_bill_evidence_reviews_reviewed_by_user_id_fkey" FOREIGN KEY ("reviewed_by_user_id") REFERENCES "public"."profiles"("id");
 
 
 
@@ -38822,21 +37673,6 @@ ALTER TABLE "public"."rubber_bill_approval_requests" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."rubber_bill_approval_settings" ENABLE ROW LEVEL SECURITY;
 
 
-ALTER TABLE "public"."rubber_bill_evidence_review_periods" ENABLE ROW LEVEL SECURITY;
-
-
-CREATE POLICY "rubber_bill_evidence_review_periods_branch_read" ON "public"."rubber_bill_evidence_review_periods" FOR SELECT TO "authenticated" USING ("private"."can_access_location"("location_id"));
-
-
-
-ALTER TABLE "public"."rubber_bill_evidence_reviews" ENABLE ROW LEVEL SECURITY;
-
-
-CREATE POLICY "rubber_bill_evidence_reviews_branch_read" ON "public"."rubber_bill_evidence_reviews" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
-   FROM "public"."rubber_bills" "b"
-  WHERE (("b"."id" = "rubber_bill_evidence_reviews"."bill_id") AND "private"."can_access_location"("b"."location_id")))));
-
-
 
 ALTER TABLE "public"."rubber_bill_item_evidence_files" ENABLE ROW LEVEL SECURITY;
 
@@ -39069,14 +37905,6 @@ CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_approval_requests" AS 
 
 
 CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_approval_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
-
-
-
-CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_evidence_review_periods" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
-
-
-
-CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_evidence_reviews" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
 
@@ -40740,15 +39568,7 @@ REVOKE ALL ON FUNCTION "private"."rebuild_open_withdrawal_deductions"("p_profile
 
 
 
-REVOKE ALL ON FUNCTION "private"."rebuild_rubber_bill_evidence_projection"("p_location_id" "uuid") FROM PUBLIC;
-
-
-
 REVOKE ALL ON FUNCTION "private"."reconcile_dashboard_money_source"("p_source_type" "text", "p_source_id" "uuid", "p_actor_user_id" "uuid", "p_actor_name" "text", "p_emit_events" boolean) FROM PUBLIC;
-
-
-
-REVOKE ALL ON FUNCTION "private"."refresh_rubber_bill_evidence_projection"("p_bill_ids" "uuid"[]) FROM PUBLIC;
 
 
 
@@ -40785,10 +39605,6 @@ REVOKE ALL ON FUNCTION "private"."reportable_items_before_time_payroll_payment"(
 
 
 REVOKE ALL ON FUNCTION "private"."require_atomic_money_transfer_delete"() FROM PUBLIC;
-
-
-
-REVOKE ALL ON FUNCTION "private"."require_rubber_bill_evidence_review_manager"("p_location_id" "uuid") FROM PUBLIC;
 
 
 
@@ -40833,22 +39649,6 @@ REVOKE ALL ON FUNCTION "private"."rubber_actor_manager"() FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_bill_current_work_items"("p_location_id" "uuid") FROM PUBLIC;
-
-
-
-REVOKE ALL ON FUNCTION "private"."rubber_bill_evidence_pending_snapshot"("p_location_id" "uuid") FROM PUBLIC;
-
-
-
-REVOKE ALL ON FUNCTION "private"."rubber_bill_evidence_projection_drift"("p_location_id" "uuid") FROM PUBLIC;
-
-
-
-REVOKE ALL ON FUNCTION "private"."rubber_bill_evidence_review_states"("p_location_id" "uuid") FROM PUBLIC;
-
-
-
-REVOKE ALL ON FUNCTION "private"."rubber_bill_evidence_review_states_for_bills"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) FROM PUBLIC;
 
 
 
@@ -41126,11 +39926,6 @@ GRANT ALL ON FUNCTION "public"."claim_telegram_badge_dispatch"() TO "service_rol
 
 
 
-REVOKE ALL ON FUNCTION "public"."claim_telegram_evidence_dispatch"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."claim_telegram_evidence_dispatch"() TO "service_role";
-
-
-
 REVOKE ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") TO "authenticated";
 
@@ -41138,11 +39933,6 @@ GRANT ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "u
 
 REVOKE ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_manual_correction_count" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_manual_correction_count" integer) TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."close_rubber_bill_evidence_review_period"("p_location_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."close_rubber_bill_evidence_review_period"("p_location_id" "uuid") TO "authenticated";
 
 
 
@@ -41158,11 +39948,6 @@ GRANT ALL ON FUNCTION "public"."complete_admin_password_reset"("p_audit_id" "uui
 
 REVOKE ALL ON FUNCTION "public"."complete_telegram_badge_dispatch"("p_claim_token" "uuid", "p_outcome" "text", "p_error" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."complete_telegram_badge_dispatch"("p_claim_token" "uuid", "p_outcome" "text", "p_error" "text") TO "service_role";
-
-
-
-REVOKE ALL ON FUNCTION "public"."complete_telegram_evidence_dispatch"("p_claim_token" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."complete_telegram_evidence_dispatch"("p_claim_token" "uuid") TO "service_role";
 
 
 
@@ -41315,11 +40100,6 @@ GRANT ALL ON FUNCTION "public"."decide_cash_transfer_delete_request"("p_request_
 
 REVOKE ALL ON FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."decide_rubber_bill_evidence_review"("p_location_id" "uuid", "p_bill_id" "uuid", "p_revision_no" integer, "p_expected_status" "text", "p_decision" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."decide_rubber_bill_evidence_review"("p_location_id" "uuid", "p_bill_id" "uuid", "p_revision_no" integer, "p_expected_status" "text", "p_decision" "text") TO "authenticated";
 
 
 
@@ -41776,26 +40556,6 @@ REVOKE ALL ON FUNCTION "public"."get_rubber_bill_context_before_queue"("p_locati
 
 
 
-REVOKE ALL ON FUNCTION "public"."get_rubber_bill_evidence_feed"("p_location_id" "uuid", "p_view" "text", "p_search" "text", "p_bill_id" "uuid", "p_cursor_sort_at" timestamp with time zone, "p_cursor_bill_id" "uuid", "p_page_size" integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_rubber_bill_evidence_feed"("p_location_id" "uuid", "p_view" "text", "p_search" "text", "p_bill_id" "uuid", "p_cursor_sort_at" timestamp with time zone, "p_cursor_bill_id" "uuid", "p_page_size" integer) TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."get_rubber_bill_evidence_review_overview"("p_location_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_rubber_bill_evidence_review_overview"("p_location_id" "uuid") TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."get_rubber_bill_evidence_review_states"("p_location_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_rubber_bill_evidence_review_states"("p_location_id" "uuid") TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."get_rubber_bill_evidence_states_for_bills"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_rubber_bill_evidence_states_for_bills"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) TO "authenticated";
-
-
-
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_operational_feed_v2"("p_location_id" "uuid", "p_mode" "text", "p_document_status" "text", "p_search" "text", "p_cursor_sort_at" timestamp with time zone, "p_cursor_work_identity" "text", "p_page_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_operational_feed_v2"("p_location_id" "uuid", "p_mode" "text", "p_document_status" "text", "p_search" "text", "p_cursor_sort_at" timestamp with time zone, "p_cursor_work_identity" "text", "p_page_size" integer) TO "authenticated";
 
@@ -41904,11 +40664,6 @@ GRANT ALL ON FUNCTION "public"."get_telegram_badge_delivery_credentials"() TO "s
 
 
 
-REVOKE ALL ON FUNCTION "public"."get_telegram_evidence_location_config"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_telegram_evidence_location_config"() TO "authenticated";
-
-
-
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_attendance_month"("p_profile_id" "uuid", "p_month" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_time_payroll_attendance_month"("p_profile_id" "uuid", "p_month" "text") TO "authenticated";
 
@@ -41943,11 +40698,6 @@ GRANT ALL ON FUNCTION "public"."get_time_payroll_user_totals"("p_profile_id" "uu
 
 
 
-REVOKE ALL ON FUNCTION "public"."get_weight_evidence_review_digest"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_weight_evidence_review_digest"() TO "service_role";
-
-
-
 REVOKE ALL ON FUNCTION "public"."get_withdrawal_adjustment_summaries"("p_profile_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_withdrawal_adjustment_summaries"("p_profile_id" "uuid") TO "authenticated";
 
@@ -41965,11 +40715,6 @@ GRANT ALL ON FUNCTION "public"."is_current_auth_session_active"() TO "authentica
 
 REVOKE ALL ON FUNCTION "public"."is_super_admin"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."is_super_admin"() TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."is_telegram_evidence_dispatch_enabled"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."is_telegram_evidence_dispatch_enabled"() TO "service_role";
 
 
 
@@ -42021,16 +40766,6 @@ GRANT ALL ON FUNCTION "public"."manage_browser_approval"("p_actor" "uuid", "p_ta
 
 REVOKE ALL ON FUNCTION "public"."manage_rubber_queue"("p_command_id" "uuid", "p_version" bigint, "p_action" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."manage_rubber_queue"("p_command_id" "uuid", "p_version" bigint, "p_action" "text") TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."open_rubber_bill_evidence_review_period"("p_location_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."open_rubber_bill_evidence_review_period"("p_location_id" "uuid") TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."pass_all_pending_rubber_bill_evidence_reviews"("p_location_id" "uuid", "p_expected_pending_count" bigint, "p_expected_pending_fingerprint" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."pass_all_pending_rubber_bill_evidence_reviews"("p_location_id" "uuid", "p_expected_pending_count" bigint, "p_expected_pending_fingerprint" "text") TO "authenticated";
 
 
 
@@ -42121,11 +40856,6 @@ GRANT ALL ON FUNCTION "public"."register_rubber_bill_issuer"("p_location_id" "uu
 
 REVOKE ALL ON FUNCTION "public"."release_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."release_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."repair_rubber_bill_evidence_projection"("p_location_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."repair_rubber_bill_evidence_projection"("p_location_id" "uuid") TO "authenticated";
 
 
 
@@ -42614,16 +41344,6 @@ GRANT ALL ON FUNCTION "public"."save_source_owned_money_transfer_slips"("p_trans
 
 REVOKE ALL ON FUNCTION "public"."save_telegram_badge_config"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_telegram_badge_config"("payload" "jsonb") TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."save_telegram_badge_config_with_evidence_locations"("payload" "jsonb", "p_all_locations" boolean, "p_location_ids" "uuid"[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."save_telegram_badge_config_with_evidence_locations"("payload" "jsonb", "p_all_locations" boolean, "p_location_ids" "uuid"[]) TO "authenticated";
-
-
-
-REVOKE ALL ON FUNCTION "public"."save_telegram_evidence_location_config"("p_all_locations" boolean, "p_location_ids" "uuid"[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."save_telegram_evidence_location_config"("p_all_locations" boolean, "p_location_ids" "uuid"[]) TO "authenticated";
 
 
 
@@ -43203,16 +41923,6 @@ GRANT SELECT ON TABLE "public"."rubber_bill_approval_settings" TO "authenticated
 
 
 
-GRANT ALL ON TABLE "public"."rubber_bill_evidence_review_periods" TO "service_role";
-GRANT SELECT ON TABLE "public"."rubber_bill_evidence_review_periods" TO "authenticated";
-
-
-
-GRANT ALL ON TABLE "public"."rubber_bill_evidence_reviews" TO "service_role";
-GRANT SELECT ON TABLE "public"."rubber_bill_evidence_reviews" TO "authenticated";
-
-
-
 GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."rubber_bill_item_evidence_files" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_bill_item_evidence_files" TO "authenticated";
 
@@ -43350,3 +42060,169 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "service_role";
+
+
+--
+-- Name: cash_count_retention_has_work(integer); Type: FUNCTION; Schema: private; Owner: postgres
+--
+
+CREATE FUNCTION private.cash_count_retention_has_work(p_days integer) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  select exists (select 1 from private.abandoned_cash_count_rounds
+      where finished_at < private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok')
+    or exists (select 1 from public.cash_count_sessions s
+      where s.status = 'active' and s.expires_at <= now()
+        and not exists (select 1 from public.cash_counts c where c.session_id = s.id))
+$$;
+
+
+ALTER FUNCTION private.cash_count_retention_has_work(p_days integer) OWNER TO postgres;
+
+
+--
+-- Name: cleanup_abandoned_cash_count_rounds(integer, integer); Type: FUNCTION; Schema: private; Owner: postgres
+--
+
+CREATE FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) RETURNS bigint
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_after uuid;
+  v_last uuid;
+  v_cutoff timestamptz;
+  v_candidate record;
+  v_session public.cash_count_sessions%rowtype;
+  v_deleted bigint := 0;
+  v_count bigint;
+begin
+  if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
+  if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
+  v_cutoff := private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
+  -- The shared app-worker advisory/settings locks serialize this cursor.
+  select after_id into v_after from private.cash_count_retention_scan where singleton;
+  for v_candidate in
+    with candidates as not materialized (
+      select s.id, s.location_id from public.cash_count_sessions s
+      where s.status in ('active','cancelled','expired')
+        and not exists (select 1 from public.cash_counts c where c.session_id = s.id)
+        and ((s.status = 'active' and s.expires_at <= now())
+          or exists (select 1 from private.abandoned_cash_count_rounds r
+            where r.id = s.id and r.finished_at < v_cutoff))
+    ), scan_window as (
+      (select * from candidates where v_after is null or id > v_after order by id limit p_batch_size)
+      union all
+      (select * from candidates where id <= v_after order by id limit p_batch_size)
+    )
+    select * from scan_window
+    order by case when v_after is null or id > v_after then 0 else 1 end, id
+    limit p_batch_size
+  loop
+    v_last := v_candidate.id;
+    -- Same key/order as lock_report_locations: branch before session. A row
+    -- SKIP LOCKED cannot by itself skip a busy branch advisory lock.
+    if not pg_try_advisory_xact_lock(hashtextextended(v_candidate.location_id::text, 0)) then continue; end if;
+    select * into v_session from public.cash_count_sessions
+      where id = v_candidate.id for update skip locked;
+    if not found or v_session.status = 'submitted' then continue; end if;
+    if exists (select 1 from public.cash_counts where session_id = v_session.id) then continue; end if;
+    if v_session.status = 'active' and v_session.expires_at <= clock_timestamp() then
+      update public.cash_count_sessions set status = 'expired', ended_at = expires_at where id = v_session.id;
+    end if;
+    -- The parent row lock serializes FK inserts from late OCR/evidence writes.
+    -- Recheck dependencies after locking; never delete child evidence.
+    delete from public.cash_count_sessions s
+    where s.id = v_session.id and s.status in ('cancelled', 'expired')
+      and exists (select 1 from private.abandoned_cash_count_rounds r
+        where r.id = s.id and r.finished_at < v_cutoff);
+    get diagnostics v_count = row_count;
+    v_deleted := v_deleted + v_count;
+  end loop;
+  insert into private.cash_count_retention_scan(singleton, after_id) values(true, v_last)
+  on conflict(singleton) do update set after_id = excluded.after_id;
+  return v_deleted;
+end $$;
+
+
+ALTER FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) OWNER TO postgres;
+
+
+--
+-- Name: abandoned_cash_count_rounds; Type: VIEW; Schema: private; Owner: postgres
+--
+
+CREATE VIEW private.abandoned_cash_count_rounds WITH (security_invoker='true') AS
+ SELECT id,
+    location_id,
+        CASE
+            WHEN (status = 'cancelled'::text) THEN ended_at
+            ELSE expires_at
+        END AS finished_at
+   FROM public.cash_count_sessions s
+  WHERE ((status = ANY (ARRAY['active'::text, 'cancelled'::text, 'expired'::text])) AND (NOT (EXISTS ( SELECT 1
+           FROM public.cash_counts c
+          WHERE (c.session_id = s.id)))) AND (NOT (EXISTS ( SELECT 1
+           FROM public.cash_count_bank_evidence e
+          WHERE (e.session_id = s.id)))));
+
+
+ALTER VIEW private.abandoned_cash_count_rounds OWNER TO postgres;
+
+
+--
+-- Name: cash_count_retention_scan; Type: TABLE; Schema: private; Owner: postgres
+--
+
+CREATE TABLE private.cash_count_retention_scan (
+    singleton boolean DEFAULT true NOT NULL,
+    after_id uuid,
+    CONSTRAINT cash_count_retention_scan_singleton_check CHECK (singleton)
+);
+
+
+ALTER TABLE private.cash_count_retention_scan OWNER TO postgres;
+
+
+--
+-- Name: cash_count_retention_scan cash_count_retention_scan_pkey; Type: CONSTRAINT; Schema: private; Owner: postgres
+--
+
+ALTER TABLE ONLY private.cash_count_retention_scan
+    ADD CONSTRAINT cash_count_retention_scan_pkey PRIMARY KEY (singleton);
+
+
+
+--
+-- Name: cash_count_sessions_history_cleanup; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX cash_count_sessions_history_cleanup ON public.cash_count_sessions USING btree ((
+CASE
+    WHEN (status = 'cancelled'::text) THEN ended_at
+    ELSE expires_at
+END), id) WHERE (status = ANY (ARRAY['active'::text, 'cancelled'::text, 'expired'::text]));
+
+
+
+--
+-- Name: cash_count_retention_scan; Type: ROW SECURITY; Schema: private; Owner: postgres
+--
+
+ALTER TABLE private.cash_count_retention_scan ENABLE ROW LEVEL SECURITY;
+
+
+--
+-- Name: FUNCTION cash_count_retention_has_work(p_days integer); Type: ACL; Schema: private; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION private.cash_count_retention_has_work(p_days integer) FROM PUBLIC;
+
+
+
+--
+-- Name: FUNCTION cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer); Type: ACL; Schema: private; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) FROM PUBLIC;

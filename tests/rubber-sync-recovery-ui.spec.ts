@@ -16,7 +16,7 @@ test("problem rows expose the full cause and enable editing only for correctable
   };
   const bill = rubberBillFromSyncEvent(event, "owner")!;
   const noop = () => {};
-  const props = { bills: [bill], page: 1, pageSize: 10, onPageChange: noop, onView: noop, onEvidence: noop, onEdit: noop, onDelete: noop, onPrint: noop, onRetry: noop, onDiscardLocal: noop, onOpenOcrSourceImage: noop, retryDisabled: false, discardDisabled: false, evidenceStatesByBillId: new Map(), evidenceOnline: true };
+  const props = { bills: [bill], page: 1, pageSize: 10, onPageChange: noop, onView: noop, onEdit: noop, onDelete: noop, onPrint: noop, onRetry: noop, onDiscardLocal: noop, onOpenOcrSourceImage: noop, retryDisabled: false, discardDisabled: false };
   await page.setContent(renderToStaticMarkup(createElement(RubberBillsTable, props)));
   await expect(page.getByRole("button", { name: "แก้ไข", exact: true })).toBeEnabled();
   await expect(page.getByText(errorMessage, { exact: true })).toBeVisible();

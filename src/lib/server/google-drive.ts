@@ -1,5 +1,6 @@
 let cachedAccessToken = "";
 let tokenExpirationTime = 0;
+let tokenRefresh: Promise<string> | null = null;
 
 async function getAccessToken(): Promise<string> {
   // Return cached token if valid for at least another 5 minutes
@@ -7,6 +8,13 @@ async function getAccessToken(): Promise<string> {
     return cachedAccessToken;
   }
 
+  if (!tokenRefresh) {
+    tokenRefresh = refreshAccessToken().finally(() => { tokenRefresh = null; });
+  }
+  return tokenRefresh;
+}
+
+async function refreshAccessToken(): Promise<string> {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
   const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
@@ -26,16 +34,19 @@ async function getAccessToken(): Promise<string> {
 
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: params.toString(),
   });
 
-  if (!res.ok) {
-    const errorText = await res.text();
-    throw new Error(`Failed to refresh Google access token: ${errorText}`);
-  }
+  if (!res.ok) throw new Error("Drive OAuth refresh failed");
 
   const data = await res.json();
+  if (!data || typeof data.access_token !== "string" || !data.access_token.trim()
+    || typeof data.expires_in !== "number" || !Number.isFinite(data.expires_in) || data.expires_in <= 0
+    || !Number.isFinite(Date.now() + data.expires_in * 1000)) {
+    throw new Error("Drive OAuth returned an invalid token");
+  }
   cachedAccessToken = data.access_token;
   tokenExpirationTime = Date.now() + data.expires_in * 1000;
 
@@ -66,7 +77,7 @@ export async function uploadPrivateImageToDrive(
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",
     {
       method: "POST",
-      signal: reservedFileId ? AbortSignal.timeout(60_000) : undefined,
+      signal: AbortSignal.timeout(60_000),
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": `multipart/related; boundary=${boundary}`,
@@ -77,6 +88,7 @@ export async function uploadPrivateImageToDrive(
   );
   if (uploadRes.status === 409 && reservedFileId) {
     const existing = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(reservedFileId)}?fields=id,trashed`, {
+      signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `Bearer ${token}` },
     });
     const data = await existing.json().catch(() => null);
@@ -102,6 +114,7 @@ export async function reservePrivateDriveFileId(): Promise<string> {
 export async function deleteUnusedPrivateDriveImage(fileId: string) {
   const token = await getAccessToken();
   const response = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+    signal: AbortSignal.timeout(15_000),
     method: "DELETE", headers: { Authorization: `Bearer ${token}` },
   });
   if (!response.ok && response.status !== 404) throw new Error("Drive cleanup failed");
@@ -116,6 +129,7 @@ async function ensureAnyoneCanView(token: string, fileId: string) {
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`,
     {
       method: "POST",
+      signal: AbortSignal.timeout(15_000),
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
@@ -143,7 +157,7 @@ export async function uploadEvidenceImageToDrive(
   ].join(" and ");
   const searchRes = await fetch(
     `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,webViewLink)&pageSize=1`,
-    { headers: { Authorization: `Bearer ${token}` } },
+    { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) },
   );
   if (!searchRes.ok) throw new Error("Drive evidence lookup failed");
   const searchData = await searchRes.json() as {
@@ -176,6 +190,7 @@ export async function uploadEvidenceImageToDrive(
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink",
     {
       method: "POST",
+      signal: AbortSignal.timeout(60_000),
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": `multipart/related; boundary=${boundary}`,
@@ -194,19 +209,16 @@ export async function uploadEvidenceImageToDrive(
   };
 }
 
-export async function downloadEvidenceImageFromDrive(
+export async function downloadPrivateImageFromDrive(
   fileId: string,
   signal?: AbortSignal,
 ): Promise<Response> {
   const token = await getAccessToken();
   const response = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
-    { headers: { Authorization: `Bearer ${token}` }, signal },
+    { headers: { Authorization: `Bearer ${token}` },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) },
   );
-  if (!response.ok || !response.body) throw new Error("Drive evidence download failed");
+  if (!response.ok || !response.body) throw new Error("Drive image download failed");
   return response;
-}
-
-export async function downloadPrivateImageFromDrive(fileId: string, signal?: AbortSignal) {
-  return downloadEvidenceImageFromDrive(fileId, signal);
 }

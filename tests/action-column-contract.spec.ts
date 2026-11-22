@@ -42,13 +42,13 @@ test("shared icon button preserves tooltip, accessible name, focus, and compact 
   expect(source).toContain('visibleLabel ? "px-3" : "w-10"');
 });
 
-test("rubber bill actions for evidence, OCR source, and deletion stay icon-only, with customer before bill number", () => {
+test("rubber bill OCR source and deletion stay icon-only, with customer before bill number", () => {
   const source = readFileSync(resolve("src/components/rubber-bills/RubberBillsTable.tsx"), "utf8");
   const header = source.match(/<thead[^>]*>([\s\S]*?)<\/thead>/)?.[1] ?? "";
 
   expect(header.indexOf("ชื่อลูกค้า")).toBeLessThan(header.indexOf("เลขที่บิล"));
-  expect(source).toContain("size-10 shrink-0 items-center justify-center rounded-md bg-settings");
-  expect(source).toMatch(/<Images size=\{16\} \/>\s*<\/button>/);
+  expect(source).not.toContain("สถานะหลักฐาน");
+  expect(source).not.toContain("onEvidence");
   expect(source).toContain('title="เปิดรูปต้นฉบับจาก OCR"');
   expect(source).toMatch(/<Trash2 size=\{16\} \/>\s*<\/button>/);
 });
@@ -57,7 +57,6 @@ test("pending-create pseudo rows do not expose the bill-only OCR source action",
   const source = readFileSync(resolve("src/components/rubber-bills/RubberBillsTable.tsx"), "utf8");
 
   expect(source).toContain('bill.hasOcrSourceImage && !bill.id.startsWith("approval:")');
-  expect(source).toContain('bill.id.startsWith("approval:") ? "รออนุมัติ"');
 });
 
 test("rubber bill sync problems allow draft inspection while editing stays guarded", () => {

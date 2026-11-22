@@ -2,11 +2,9 @@ import { createClient } from "npm:@supabase/supabase-js@2.47.10";
 import {
   formatDashboardAlertDigest,
   formatTelegramBadgeDigest,
-  formatWeightEvidenceReviewDigest,
   type DashboardTelegramAlert,
   type TelegramBadgeCount,
   type TelegramBadgeKey,
-  type WeightEvidenceReviewDigest,
 } from "../_shared/telegram-badge.ts";
 
 type BadgeCountRow = {
@@ -40,15 +38,6 @@ type DashboardAlertRow = {
   detail: string;
 };
 
-type EvidenceReviewDigestRow = {
-  location_id: string;
-  branch_name: string;
-  normal_today: number;
-  pending_today: number;
-  pass_today: number;
-  improve_today: number;
-  pending_before_today: number;
-};
 
 type DispatchResult = {
   status: string;
@@ -103,16 +92,17 @@ async function deliveryCredentials(
 async function dispatchBadges(
   supabase: ReturnType<typeof createClient>,
 ): Promise<DispatchResult> {
-  const { data: claimData, error: claimError } = await supabase.rpc(
-    "claim_telegram_badge_dispatch",
-  );
-  if (claimError) return { status: "failed", error: "badge_claim_failed" };
-  const claim = claimData as ClaimResult;
-  if (!claim.claimed || !claim.claimToken) {
-    return { status: "not_due" };
-  }
-
+  let claimToken: string | undefined;
   try {
+    const { data: claimData, error: claimError } = await supabase.rpc(
+      "claim_telegram_badge_dispatch",
+    );
+    if (claimError) return { status: "failed", error: "badge_claim_failed" };
+    const claim = claimData as ClaimResult | null;
+    if (!claim || typeof claim.claimed !== "boolean") throw new Error("claim_invalid");
+    if (!claim.claimed) return { status: "not_due" };
+    if (typeof claim.claimToken !== "string" || !claim.claimToken) throw new Error("claim_invalid");
+    claimToken = claim.claimToken;
     const [countResult, dashboardResult] = await Promise.all([
       supabase.rpc("get_telegram_badge_counts"),
       supabase.rpc("get_dashboard_alerts_for_telegram"),
@@ -151,7 +141,7 @@ async function dispatchBadges(
     }
 
     const { error } = await supabase.rpc("complete_telegram_badge_dispatch", {
-      p_claim_token: claim.claimToken,
+      p_claim_token: claimToken,
       p_outcome: messages.length === 0 ? "no_items" : "sent",
       p_error: null,
     });
@@ -164,76 +154,31 @@ async function dispatchBadges(
     const safeError = error instanceof Error
       ? error.message.slice(0, 120)
       : "badge_dispatch_failed";
-    await supabase.rpc("complete_telegram_badge_dispatch", {
-      p_claim_token: claim.claimToken,
-      p_outcome: "failed",
-      p_error: safeError,
-    });
+    if (claimToken) {
+      try {
+        await supabase.rpc("complete_telegram_badge_dispatch", {
+          p_claim_token: claimToken,
+          p_outcome: "failed",
+          p_error: safeError,
+        });
+      } catch {
+        // A transport outage can also prevent recording failure. The existing
+        // stale-claim recovery remains responsible for retrying this slot.
+      }
+    }
     return { status: "failed", error: "badge_dispatch_failed" };
   }
 }
 
-async function dispatchEvidence(
-  supabase: ReturnType<typeof createClient>,
-): Promise<DispatchResult> {
-  const { data: claimData, error: claimError } = await supabase.rpc(
-    "claim_telegram_evidence_dispatch",
-  );
-  if (claimError) return { status: "failed", error: "evidence_claim_failed" };
-  const claim = claimData as ClaimResult;
-  if (!claim.claimed || !claim.claimToken) return { status: "not_due" };
-
-  try {
-    const { data, error } = await supabase.rpc("get_weight_evidence_review_digest");
-    if (error) throw new Error("evidence_count_failed");
-    const counts: WeightEvidenceReviewDigest[] = (
-      data as EvidenceReviewDigestRow[]
-    ).map((row) => ({
-      locationId: row.location_id,
-      locationName: row.branch_name,
-      normalToday: Number(row.normal_today),
-      pendingToday: Number(row.pending_today),
-      passToday: Number(row.pass_today),
-      improveToday: Number(row.improve_today),
-      pendingBeforeToday: Number(row.pending_before_today),
-    }));
-    const generatedAt = new Date();
-    const messages = formatWeightEvidenceReviewDigest(counts, generatedAt);
-
-    if (messages.length > 0) {
-      const { data: stillEnabled, error: enabledError } = await supabase.rpc(
-        "is_telegram_evidence_dispatch_enabled",
-      );
-      if (enabledError) throw new Error("evidence_toggle_check_failed");
-      if (stillEnabled !== true) {
-        const { error: completeError } = await supabase.rpc(
-          "complete_telegram_evidence_dispatch",
-          { p_claim_token: claim.claimToken },
-        );
-        if (completeError) throw new Error("evidence_complete_failed");
-        return { status: "disabled" };
-      }
-      await sendMessages(await deliveryCredentials(supabase), messages);
-    }
-
-    const { error: completeError } = await supabase.rpc(
-      "complete_telegram_evidence_dispatch",
-      { p_claim_token: claim.claimToken },
-    );
-    if (completeError) throw new Error("evidence_complete_failed");
-    return {
-      status: messages.length === 0 ? "no_items" : "sent",
-      messageCount: messages.length,
-    };
-  } catch {
-    await supabase.rpc("complete_telegram_evidence_dispatch", {
-      p_claim_token: claim.claimToken,
-    });
-    return { status: "failed", error: "evidence_dispatch_failed" };
-  }
-}
-
 Deno.serve(async (request) => {
+  try {
+    return await handleDispatch(request);
+  } catch {
+    return jsonResponse({ error: "dispatch_unavailable" }, 503);
+  }
+});
+
+async function handleDispatch(request: Request) {
   if (request.method !== "POST") {
     return jsonResponse({ error: "method_not_allowed" }, 405);
   }
@@ -253,14 +198,11 @@ Deno.serve(async (request) => {
     "verify_telegram_badge_dispatch_secret",
     { p_secret: dispatchSecret },
   );
-  if (secretError || secretIsValid !== true) {
+  if (secretError) return jsonResponse({ error: "dispatch_unavailable" }, 503);
+  if (secretIsValid !== true) {
     return jsonResponse({ error: "unauthorized" }, 401);
   }
 
-  const [badge, evidence] = await Promise.all([
-    dispatchBadges(supabase),
-    dispatchEvidence(supabase),
-  ]);
-  const failed = badge.status === "failed" && evidence.status === "failed";
-  return jsonResponse({ badge, evidence }, failed ? 502 : 200);
-});
+  const badge = await dispatchBadges(supabase);
+  return jsonResponse({ badge }, badge.status === "failed" ? 502 : 200);
+}

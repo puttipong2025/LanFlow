@@ -408,7 +408,6 @@ for (const online of [true, false]) {
     const hooks = loadSourceModule<typeof import("../src/hooks/useRubberBillList")>("src/hooks/useRubberBillList.ts", {
       "@tanstack/react-query": { useQuery: () => ({}), useInfiniteQuery: (options: { queryFn: typeof queryFn }) => { queryFn = options.queryFn; return {}; } },
       "@/components/rubber-bills/bill-display": { buildRubberBillReceiptModel: () => ({}) },
-      "@/hooks/useRubberBillEvidenceReview": { mapRubberBillEvidenceState: (row: unknown) => row },
       "@/lib/auth-fetch": { authFetch: async () => Response.json({ rows: [server] }), assertApiResponse: async () => {} },
       "@/lib/idb-queue": { getPendingEvents: async () => [event], getRubberBillReceiptSnapshots: async () => { snapshotReads++; return [{ bill: server }]; }, putRubberBillReceiptSnapshots: async () => {}, pruneRubberBillReceiptSnapshots: async () => {} },
       "@/lib/rubber-bills/map-feed-row": { mapRubberBillFeedRow: (row: unknown) => row },

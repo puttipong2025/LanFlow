@@ -3,7 +3,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { buildRubberBillReceiptModel } from "@/components/rubber-bills/bill-display";
-import { mapRubberBillEvidenceState, type EvidenceReviewState } from "@/hooks/useRubberBillEvidenceReview";
 import { authFetch, assertApiResponse } from "@/lib/auth-fetch";
 import {
   getPendingEvents,
@@ -26,7 +25,6 @@ export type RubberBillDocumentStatus = "any" | "editable" | "report_locked" | "i
 
 type FeedPage = {
   bills: RubberBill[];
-  evidenceStates: EvidenceReviewState[];
   nextCursor: string | null;
   hasMore: boolean;
 };
@@ -130,7 +128,7 @@ export function useRubberBillList({
           .map((event) => rubberBillFromSyncEvent(event, ownerUserId))
           .filter((bill): bill is RubberBill => bill !== null)
           .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
-        return { bills, evidenceStates: [], nextCursor: null, hasMore: false };
+        return { bills, nextCursor: null, hasMore: false };
       }
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         const { events, snapshots } = await localState(ownerUserId, locationId);
@@ -142,7 +140,7 @@ export function useRubberBillList({
           .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
         return {
           bills: sortBills(merged, mode),
-          evidenceStates: [], nextCursor: null, hasMore: false,
+          nextCursor: null, hasMore: false,
         };
       }
 
@@ -158,7 +156,6 @@ export function useRubberBillList({
       await assertApiResponse(response);
       const payload = await response.json() as {
         rows?: Record<string, unknown>[];
-        evidenceStates?: Record<string, unknown>[];
         nextCursor?: string | null;
         hasMore?: boolean;
       };
@@ -192,7 +189,6 @@ export function useRubberBillList({
         .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
       return {
         bills: sortBills(merged, mode),
-        evidenceStates: (payload.evidenceStates ?? []).map(mapRubberBillEvidenceState),
         nextCursor: payload.nextCursor ?? null,
         hasMore: Boolean(payload.hasMore),
       };
@@ -207,10 +203,8 @@ export function useRubberBillList({
   const bills = mode === "sync_problem" ? cachedBills : sortBills(mergeRubberBillLocalEvents(cachedBills,
     documentStatus === "editable" ? scopeRubberBillLocalEventsToServerRows(cachedBills, localEvents, true) : localEvents, ownerUserId)
     .filter(bill => matchesMode(bill, mode) && matchesDocumentStatus(bill, documentStatus) && matchesRubberBillSearch(bill, normalizedSearch)), mode);
-  const evidenceStates = query.data?.pages.flatMap((page) => page.evidenceStates) ?? [];
   return {
     bills,
-    evidenceStatesByBillId: new Map(evidenceStates.map((state) => [state.billId, state])),
     isLoading: query.isLoading,
     isFetchingNextPage: query.isFetchingNextPage,
     hasMore: Boolean(query.hasNextPage),

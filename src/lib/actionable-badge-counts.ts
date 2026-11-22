@@ -16,6 +16,9 @@ export function parseActionableBadgeCounts(value: unknown): ActionableBadgeCount
       || typeof row.item_count !== "number" || !Number.isSafeInteger(row.item_count) || row.item_count < 0) {
       throw new Error("รูปแบบจำนวนงานไม่ถูกต้อง");
     }
+    // The web release can precede the retirement migration. Ignore only the
+    // known retired queue while preserving strict validation for other modules.
+    if (row.module_id === "rubber-evidence") continue;
     const moduleId = tabs.find(tab => tab.id === row.module_id)?.id;
     if (!moduleId) throw new Error("ไม่รู้จักประเภทงาน");
     const locationId = row.location_id.toLowerCase();

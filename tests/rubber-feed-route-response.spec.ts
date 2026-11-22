@@ -44,7 +44,7 @@ test("feed transport exceptions return private JSON instead of rejecting the rou
     operational_sort_at: "2026-10-30T00:00:00Z", items: [],
   };
   const feed = { rows: [row], hasMore: false, nextSortAt: null, nextWorkIdentity: null };
-  for (const failureAt of ["auth", "feed", "evidence"]) {
+  for (const failureAt of ["auth", "feed"]) {
     let calls = 0;
     const handlers = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
       "src/app/api/lanflow/rubber-bills/feed/route.ts", {
@@ -66,32 +66,10 @@ test("feed transport exceptions return private JSON instead of rejecting the rou
     expect(response.status).toBe(503);
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(await response.json()).toEqual({ error: "โหลดรายการบิลยางไม่สำเร็จ กรุณาลองใหม่" });
-    expect(calls).toBe(failureAt === "auth" ? 0 : failureAt === "feed" ? 1 : 2);
+    expect(calls).toBe(failureAt === "auth" ? 0 : 1);
   }
 });
 
-test("evidence status must be a string rather than an array that coerces to a valid status", async () => {
-  const row = {
-    row_kind: "bill", id: locationId, record_status: "active", approval_pending: false,
-    revision_no: 1, location_id: locationId, work_identity: `bill:${locationId}`,
-    operational_sort_at: "2026-10-30T00:00:00Z", items: [],
-  };
-  for (const status of ["outside", ["outside"]]) {
-    const dependencies = sequencedFeedRouteDependencies([
-      { rows: [row], hasMore: false, nextSortAt: null, nextWorkIdentity: null },
-      [{ location_id: locationId, bill_id: locationId, revision_no: 1, client_created_at: null,
-        review_period_id: null, review_status: status, missing_rubber: false, missing_display_in: false,
-        has_manual_correction: false, is_unpriced: false, has_any_evidence: false,
-        required_role_count: 0, present_required_role_count: 0, decision: null,
-        reviewed_by_name: null, reviewed_at: null }],
-    ]);
-    const handlers = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
-      "src/app/api/lanflow/rubber-bills/feed/route.ts", dependencies,
-    );
-    const response = await handlers.GET({ nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`) } as never);
-    expect(response.status).toBe(typeof status === "string" ? 200 : 500);
-  }
-});
 
 test("pending-create rows keep approval identity separate from real bill ids", () => {
   const requestId = "71000000-0000-4000-8000-000000000022";
@@ -136,24 +114,6 @@ test("rubber bill feed rejects an invalid price-adjustment target from the RPC",
           nextSortAt: null,
           nextWorkIdentity: null,
         },
-        [{
-          location_id: locationId,
-          bill_id: billId,
-          revision_no: 1,
-          client_created_at: null,
-          review_period_id: null,
-          review_status: "outside",
-          missing_rubber: false,
-          missing_display_in: false,
-          has_manual_correction: false,
-          is_unpriced: false,
-          has_any_evidence: false,
-          required_role_count: 0,
-          present_required_role_count: 0,
-          decision: null,
-          reviewed_by_name: null,
-          reviewed_at: null,
-        }],
       ]),
     );
     const response = await route.GET({
@@ -714,97 +674,4 @@ test("rubber bill feed rejects an empty page that still claims to have more rows
 
   expect(response.status).toBe(500);
   expect(await response.json()).toEqual({ error: "ระบบไม่ตอบกลับรายการบิลยางตามรูปแบบที่กำหนด" });
-});
-
-test("rubber bill feed rejects malformed evidence states from the RPC", async () => {
-  const billId = "71000000-0000-4000-8000-000000000022";
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
-    "src/app/api/lanflow/rubber-bills/feed/route.ts",
-    sequencedFeedRouteDependencies([
-      {
-        rows: [{
-          row_kind: "bill",
-          id: billId,
-          record_status: "active",
-          approval_pending: false,
-          location_id: locationId,
-          work_identity: `bill:${billId}`,
-          operational_sort_at: "2026-10-05T00:00:00.000Z",
-          items: [],
-        }],
-        hasMore: false,
-        nextSortAt: "2026-10-05T00:00:00.000Z",
-        nextWorkIdentity: `bill:${billId}`,
-      },
-      {},
-    ]),
-  );
-  const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
-  } as never);
-
-  expect(response.status).toBe(500);
-  expect(await response.json()).toEqual({ error: "ระบบไม่ตอบกลับสถานะหลักฐานตามรูปแบบที่กำหนด" });
-});
-
-test("rubber bill feed rejects evidence objects with missing fields", async () => {
-  const billId = "71000000-0000-4000-8000-000000000022";
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
-    "src/app/api/lanflow/rubber-bills/feed/route.ts",
-    sequencedFeedRouteDependencies([
-      {
-        rows: [{
-          row_kind: "bill",
-          id: billId,
-          record_status: "active",
-          approval_pending: false,
-          location_id: locationId,
-          work_identity: `bill:${billId}`,
-          operational_sort_at: "2026-10-05T00:00:00.000Z",
-          items: [],
-        }],
-        hasMore: false,
-        nextSortAt: null,
-        nextWorkIdentity: null,
-      },
-      [{}],
-    ]),
-  );
-  const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
-  } as never);
-
-  expect(response.status).toBe(500);
-  expect(await response.json()).toEqual({ error: "ระบบไม่ตอบกลับสถานะหลักฐานตามรูปแบบที่กำหนด" });
-});
-
-test("rubber bill feed rejects missing evidence states for returned bills", async () => {
-  const billId = "71000000-0000-4000-8000-000000000022";
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
-    "src/app/api/lanflow/rubber-bills/feed/route.ts",
-    sequencedFeedRouteDependencies([
-      {
-        rows: [{
-          row_kind: "bill",
-          id: billId,
-          record_status: "active",
-          approval_pending: false,
-          location_id: locationId,
-          work_identity: `bill:${billId}`,
-          operational_sort_at: "2026-10-05T00:00:00.000Z",
-          items: [],
-        }],
-        hasMore: false,
-        nextSortAt: null,
-        nextWorkIdentity: null,
-      },
-      [],
-    ]),
-  );
-  const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
-  } as never);
-
-  expect(response.status).toBe(500);
-  expect(await response.json()).toEqual({ error: "ระบบไม่ตอบกลับสถานะหลักฐานตามรูปแบบที่กำหนด" });
 });

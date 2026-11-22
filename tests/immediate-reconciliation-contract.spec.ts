@@ -2144,12 +2144,9 @@ test("an aborted Rubber Bill feed cannot finish a stale receipt snapshot write",
     "@/components/rubber-bills/bill-display": {
       buildRubberBillReceiptModel: () => ({}),
     },
-    "@/hooks/useRubberBillEvidenceReview": {
-      mapRubberBillEvidenceState: (value: unknown) => value,
-    },
     "@/lib/auth-fetch": {
       authFetch: async () => response({
-        rows: [{}], evidenceStates: [], nextCursor: null, hasMore: false,
+        rows: [{}], nextCursor: null, hasMore: false,
       }),
       assertApiResponse: async () => {},
     },

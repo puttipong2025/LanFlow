@@ -3,6 +3,13 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/evidence-business-errors.spec.ts',
+    '**/evidence-ocr-route.spec.ts',
+    '**/evidence-backup-boundary.spec.ts',
+    '**/evidence-read-concurrency.spec.ts',
+    '**/evidence-drive-resilience.spec.ts',
+    '**/weight-evidence-route-scrutiny.spec.ts',
+    '**/evidence-review-removal.spec.ts',
     '**/actionable-badge-payload.spec.ts',
     '**/actionable-badge-scope.spec.ts',
     '**/branch-badge-status.spec.ts',
@@ -108,7 +115,6 @@ export default defineConfig({
     '**/threshold-alert-route-failures.spec.ts',
     '**/rubber-bills/rubber-bill-ocr-queue.spec.ts',
     '**/rubber-bills/ocr-staging-recovery.spec.ts',
-    '**/rubber-evidence-selectors.spec.ts',
     '**/rubber-export-age.spec.ts',
     '**/rubber-export-calculations.spec.ts',
     '**/rubber-export-weight-route.spec.ts',

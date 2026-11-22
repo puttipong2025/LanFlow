@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { AuthTokenPayload } from "@/lib/server/auth";
 import { hasSystemManagerAccess } from "@/lib/server/auth";
+import { isJsonObject, isNonNegativePostgresInteger } from "@/lib/validation/primitives";
 
 export const WEIGHT_EVIDENCE_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const WEIGHT_EVIDENCE_MAX_BACKUP_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -8,7 +9,20 @@ export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-
 
 export function canAccessEvidenceLocation(auth: AuthTokenPayload, locationId: string) {
   return UUID_PATTERN.test(locationId)
-    && (hasSystemManagerAccess(auth) || auth.locationIds.includes(locationId));
+    && (hasSystemManagerAccess(auth) || auth.locationIds.some((id) => id.toLowerCase() === locationId.toLowerCase()));
+}
+export async function withEvidenceErrors<T>(run: () => Promise<T>): Promise<T | NextResponse> {
+  try {
+    return await run();
+  } catch {
+    return evidenceError(503, "EVIDENCE_UNAVAILABLE", "ระบบหลักฐานไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่", true);
+  }
+}
+
+export function parseEvidenceRevision(value: string | null): number | null {
+  if (value === null || !/^(0|[1-9]\d{0,9})$/.test(value)) return null;
+  const revision = Number(value);
+  return isNonNegativePostgresInteger(revision) ? revision : null;
 }
 export function evidenceError(
   status: number,
@@ -22,6 +36,20 @@ export function evidenceError(
   );
 }
 
+export function completionRpcError(error: { code?: string; message?: string }, action: "claim" | "release") {
+  if (error.code === "P0001") {
+    if (error.message === "WEIGHT_EVIDENCE_ACCESS_DENIED") {
+      return evidenceError(403, "LOCATION_ACCESS_DENIED", "ไม่มีสิทธิ์เข้าถึงสาขานี้");
+    }
+    if (error.message === "WEIGHT_EVIDENCE_INVALID_INPUT" || error.message === "WEIGHT_EVIDENCE_INVALID_COUNT") {
+      return evidenceError(400, "INVALID_REQUEST", "ข้อมูล completion ไม่ถูกต้อง");
+    }
+  }
+  return action === "claim"
+    ? evidenceError(503, "COMPLETION_CLAIM_FAILED", "ยืนยัน completion ไม่สำเร็จ", true)
+    : evidenceError(503, "COMPLETION_RELEASE_FAILED", "ยกเลิก completion ไม่สำเร็จ", true);
+}
+
 function parseIdentityPayload(value: unknown) {
   if (!value || typeof value !== "object") return null;
   const payload = value as Record<string, unknown>;
@@ -30,13 +58,11 @@ function parseIdentityPayload(value: unknown) {
     || !UUID_PATTERN.test(payload.locationId)
     || typeof payload.completionId !== "string"
     || !UUID_PATTERN.test(payload.completionId)
-    || typeof payload.revisionNo !== "number"
-    || !Number.isInteger(payload.revisionNo)
-    || payload.revisionNo < 0
+    || !isNonNegativePostgresInteger(payload.revisionNo)
   ) return null;
   return {
-    locationId: payload.locationId,
-    completionId: payload.completionId,
+    locationId: payload.locationId.toLowerCase(),
+    completionId: payload.completionId.toLowerCase(),
     revisionNo: payload.revisionNo,
   };
 }
@@ -57,12 +83,19 @@ export function parseCompletionClaimPayload(value: unknown) {
     (key) => !["locationId", "completionId", "revisionNo", "manualCorrectionCount"].includes(key),
   )) return null;
   if (record.manualCorrectionCount === undefined) return payload;
-  if (
-    typeof record.manualCorrectionCount !== "number"
-    || !Number.isInteger(record.manualCorrectionCount)
-    || record.manualCorrectionCount < 0
-  ) return null;
+  if (!isNonNegativePostgresInteger(record.manualCorrectionCount)) return null;
   return { ...payload, manualCorrectionCount: record.manualCorrectionCount };
+}
+
+export function parseCompletionResult(value: unknown, action: "claim" | "release") {
+  if (!isJsonObject(value) || typeof value.state !== "string") return null;
+  const states = action === "claim"
+    ? ["inactive", "stale", "owned", "owned_by_other"]
+    : ["inactive", "stale", "released", "not_owner"];
+  if (!states.includes(value.state)) return null;
+  if (value.state === "inactive") return { state: value.state };
+  if (!isNonNegativePostgresInteger(value.currentRevisionNo)) return null;
+  return { state: value.state, currentRevisionNo: value.currentRevisionNo };
 }
 
 export const WEIGHT_EVIDENCE_BACKUP_ROLES = ["rubber", "displayIn", "displayOut"] as const;
@@ -75,14 +108,13 @@ export function isWeightEvidenceBackupRole(value: string): value is WeightEviden
 export function parseBackupIdentityHeaders(headers: Headers) {
   const locationId = headers.get("x-lanflow-location-id") ?? "";
   const completionId = headers.get("x-lanflow-completion-id") ?? "";
-  const revisionNo = Number(headers.get("x-lanflow-revision-no"));
+  const revisionNo = parseEvidenceRevision(headers.get("x-lanflow-revision-no"));
   if (
     !UUID_PATTERN.test(locationId)
     || !UUID_PATTERN.test(completionId)
-    || !Number.isInteger(revisionNo)
-    || revisionNo < 0
+    || revisionNo === null
   ) return null;
-  return { locationId, completionId, revisionNo };
+  return { locationId: locationId.toLowerCase(), completionId: completionId.toLowerCase(), revisionNo };
 }
 
 export type OcrModelResult =
@@ -96,7 +128,7 @@ export function parseOcrModelResponse(responseText: string): OcrModelResult {
     const parsed = JSON.parse(clean) as { values?: unknown; confidence?: unknown };
     if (
       !Array.isArray(parsed.values)
-      || !["high", "low"].includes(String(parsed.confidence))
+      || (parsed.confidence !== "high" && parsed.confidence !== "low")
       || parsed.values.some(
         (value) => typeof value !== "number" || !Number.isFinite(value) || value < 0,
       )

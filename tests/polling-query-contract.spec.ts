@@ -32,7 +32,6 @@ function captureHook(file: string, online = true, payload: unknown = { transfers
     },
     "@/hooks/useActionableBadges": { ACTIONABLE_BADGES_QUERY_KEY: "actionableBadges" },
     "@/hooks/useRubberBillApprovals": { RUBBER_BILL_APPROVAL_SETTINGS_KEY: "settings" },
-    "@/hooks/useRubberBillEvidenceReview": { mapRubberBillEvidenceState: () => ({}) },
   });
   return { module, queries, mutations, invalidated };
 }
@@ -143,14 +142,6 @@ test("browser query rejects malformed successful JSON before it poisons polling 
   }
 });
 
-test("history feed is manual while pending keeps its existing timer", async () => {
-  const { module, queries } = captureHook("src/hooks/useRubberEvidenceFeed.ts", true, { rows: [], hasMore: false });
-  module.useRubberEvidenceFeed({ ownerUserId: "owner", locationId: "branch", view: "history", search: "", billId: null });
-  expect(interval(queries[0], "success")).toBe(false);
-  expect(await queries[0].queryFn({ signal: new AbortController().signal })).toMatchObject({ cards: [], hasMore: false });
-  module.useRubberEvidenceFeed({ ownerUserId: "owner", locationId: "branch", view: "pending", search: "", billId: null });
-  expect(interval(queries[1], "success")).toBe(60_000);
-});
 
 test("reset toggles and locks refresh management state without periodic polling", async () => {
   const { module, queries, mutations, invalidated } = captureHook("src/hooks/useRubberApprovalGroups.ts");

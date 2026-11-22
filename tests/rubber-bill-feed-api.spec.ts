@@ -206,10 +206,9 @@ test.describe("Rubber Bill cursor feed @rubber-bill-feed", () => {
       expect(response.ok()).toBeTruthy();
       const body = await response.json() as {
         rows: Array<Record<string, any>>;
-        evidenceStates: Array<Record<string, unknown>>;
       };
       expect(body.rows).toHaveLength(1);
-      expect(body.evidenceStates).toEqual([]);
+      expect(body).not.toHaveProperty("evidenceStates");
       expect(body.rows[0]).toMatchObject({
         customer_name: currentPayload.customerName,
         bill_type: currentPayload.billType,

@@ -1,0 +1,5 @@
+# Remove Rubber Bill evidence review while retaining evidence capture
+
+Evidence review is no longer used. Remove its navigation workspace, bill status and shortcut, review periods and decisions, queue projection, Badge contribution and Telegram digest, including their dedicated RPCs and triggers. Keep Android evidence capture, OCR, completion ownership and Drive backup, existing evidence mappings and images, and the separate source-image flow for bills added with OCR.
+
+Use an append-only migration to remove the retired review data and settings; do not rewrite historical migrations or delete business bills or stored images. Deploy the Telegram dispatcher and web changes before applying the database migration: the web ignores the known retired Badge queue and uses the existing general Telegram configuration RPC, so it works against either schema. This order prevents old server routes from calling removed review RPCs during cutover. Restoring prior review decisions requires a pre-migration backup; evidence capture remains independent of review.

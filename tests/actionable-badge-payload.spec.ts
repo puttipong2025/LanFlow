@@ -72,3 +72,14 @@ test("safe integer maximum is retained exactly", () => {
   expect(parseActionableBadgeCounts([{ ...valid, item_count: Number.MAX_SAFE_INTEGER }]))
     .toEqual({ [location]: { cash: Number.MAX_SAFE_INTEGER } });
 });
+
+test("retired evidence counts do not break other badges before the database cutover", async () => {
+  const payload = [valid, { ...valid, module_id: "rubber-evidence", item_count: 8 }];
+  expect(parseActionableBadgeCounts(payload)).toEqual({ [location]: { cash: 3 } });
+  const client = new QueryClient();
+  try {
+    expect(await client.fetchQuery(captureQuery(payload))).toMatchObject({ counts: { [location]: { cash: 3 } } });
+  } finally {
+    client.clear();
+  }
+});

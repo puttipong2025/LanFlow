@@ -28,7 +28,6 @@ test.describe("production PWA connectivity matrix", () => {
     const moduleLabels = [
       "ภาพรวม",
       "บิลยาง",
-      "ตรวจหลักฐาน",
       "ส่งออกยาง",
       "รับ-จ่าย",
       "สต็อกสินค้า",

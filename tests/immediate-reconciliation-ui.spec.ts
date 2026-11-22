@@ -99,7 +99,7 @@ test("Branch Receipt keeps confirmed success when its real parent feed refresh f
   let writes = 0;
   await page.route("**/api/lanflow/rubber-bills/feed?*", (route) => route.fulfill(writes
     ? { status: 503, json: { error: "FEED_UNAVAILABLE" } }
-    : { json: { rows: [], evidenceStates: [], hasMore: false, nextCursor: null } }));
+    : { json: { rows: [], hasMore: false, nextCursor: null } }));
   await page.route(/\/api\/lanflow\/rubber-bills\/branch-receipts(?:\?.*)?$/, (route) => {
     if (route.request().method() === "POST") {
       writes++;
@@ -156,7 +156,7 @@ test("Rubber Bill row disappears after confirmed delete without waiting for feed
     if (writeConfirmed) {
       postDeleteReadStarted = true;
       await postDeleteReadGate;
-      return route.fulfill({ json: { rows: [], evidenceStates: [], hasMore: false, nextCursor: null } });
+      return route.fulfill({ json: { rows: [], hasMore: false, nextCursor: null } });
     }
     return route.fulfill({ json: {
       rows: [{
@@ -183,7 +183,7 @@ test("Rubber Bill row disappears after confirmed delete without waiting for feed
         operational_sort_at: serverReceivedAt,
         items: [],
       }],
-      evidenceStates: [],
+
       hasMore: false,
       nextCursor: null,
     } });
