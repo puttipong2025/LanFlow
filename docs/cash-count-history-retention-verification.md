@@ -136,4 +136,39 @@ Scrutinize verdict: ship within ADR-0110 scope. Entry/RPC/worker, maintenance-on
 deletion, dependency races, policy, retry and permission boundaries were traced
 and verified. Review fixes included explicit cursor-window ordering, rejecting a
 partially patched preview and removing an unnecessary index. No new unused
-TypeScript symbols remain. GitHub/Vercel and Cloud cron receipts await rollout.
+TypeScript symbols remain.
+
+Implementation commit `1b22b06017d3e31a1c3b890e7d4ffa1bf9a49983` was pushed to
+main. GitHub Quality gates run `44981610737` passed both jobs using the committed
+Linux scripts. Production Vercel deployment
+`dpl_9iuwrN9fVgv8LpAabfarZaHzDiap` reached Ready; the public alias
+`https://lan-flow-alpha.vercel.app` matched that deployment. HTTP smoke returned
+login 200 and anonymous manager API 401.
+
+The release worktree contained only these 12 owned files and the single new
+migration, excluding concurrent Rubber evidence-review work in the shared
+workspace. Cloud dry-run and apply both listed only
+`20261122010000_abandoned_cash_count_retention.sql`. The migration was applied
+after the implementation CI and web deployment checks.
+
+At 10:47 Bangkok, the installed app cron completed in 272.508 ms. Scoped
+verification found all original 67 eligible candidates deleted and the one
+elapsed-active round closed with `ended_at = expires_at`. Remaining deletion
+candidates and maintenance work were both zero. The cleanup receipt reported
+`succeeded`, `deletedCounts.abandoned_cash_count_rounds = 67`, `hasMore = false`,
+and no error. At 10:48, the next app cron succeeded in 49.267 ms; Scheduler cron
+independently succeeded in 41.828 ms. No schedules were changed or workers
+manually invoked to obtain these results.
+
+All original 385 protected session fingerprints, 385 document fingerprints and
+26 evidence fingerprints matched the consistent pre-rollout snapshot. The five
+affected function definitions, view, index, RLS and denied browser privileges
+matched the tested catalog. A read-only authenticated manager-role overview
+returned 13 groups with policy 10 and zero eligible abandoned rounds. The first
+post-migration transaction began before the cron tick and still saw the old
+candidates; a later consistent observation verified completion. Recent cron
+inspection uses a bounded primary-key runid window rather than a full timestamp
+sort of scheduler history.
+
+These receipts certify this retention scope. They do not certify zero global
+database I/O pressure, an empty Scheduler backlog or physical disk reclamation.
