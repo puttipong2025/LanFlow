@@ -3,7 +3,7 @@ import type { HistoryRetentionOverview } from "../src/types/history-retention";
 
 const keys = ["dashboard_money_events", "time_tracking_audit_logs", "admin_account_audit_logs",
   "income_expense_approval_requests", "cash_transfer_delete_requests", "branch_transfer_delete_requests", "rubber_bill_approval_requests",
-  "stock_entry_approval_requests", "stock_product_approval_requests", "scheduler_run_history", "cleanup_run_history", "sync_queue_history"];
+  "stock_entry_approval_requests", "stock_product_approval_requests", "scheduler_run_history", "cleanup_run_history", "sync_queue_history", "abandoned_cash_count_rounds"];
 function initial(): HistoryRetentionOverview {
   return { currentDays: 15, requestedDays: 15, cutoffDate: "2026-08-20", updatedAt: "2026-09-03T01:00:00Z",
     updatedByName: "manager", totalEligible: 1005,
@@ -18,6 +18,8 @@ async function openSettings(page: Page) {
   await page.getByRole("button", { name: "การเก็บประวัติ", exact: true }).click();
   await expect(page.getByLabel("จำนวนวันที่เก็บ")).toHaveValue("15");
   await expect(page.getByText("ประวัติคิวซิงก์", { exact: true })).toBeVisible();
+  await expect(page.getByText("รอบนับเงินที่ล้มเลิก", { exact: true })).toBeVisible();
+  await expect(page.getByText("เฉพาะรอบยกเลิกหรือหมดเวลาที่ไม่เคยสร้างใบนับจริง ข้ามรอบที่ยังมีหลักฐานค้าง", { exact: true })).toBeVisible();
 }
 test.describe("background history retention UI", () => {
   test.use({ storageState: "playwright/.auth/super_admin.json" });

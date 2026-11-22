@@ -2803,7 +2803,7 @@ CREATE OR REPLACE FUNCTION private.cleanup_history_retention(p_batch_size intege
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- set search_path = ''
+ SET search_path TO ''
  SET lock_timeout TO '2s'
 AS $function$
 declare
@@ -2946,6 +2946,8 @@ begin
     v_counts := v_counts || jsonb_build_object('cleanup_run_history', v_count);
 
     perform set_config('app.history_retention_cleanup', coalesce(v_previous_cleanup_flag, ''), true);
+    v_count := private.cleanup_abandoned_cash_count_rounds(v_days,p_batch_size);
+    v_counts := v_counts || jsonb_build_object('abandoned_cash_count_rounds',v_count);
     v_count := private.compact_rubber_queue_history(v_days,p_batch_size);
     v_counts := v_counts || jsonb_build_object('sync_queue_history',v_count);
     v_has_more := private.history_retention_has_work(v_days);
@@ -2972,7 +2974,6 @@ begin
   end;
 end
 $function$;
-
 
 ALTER FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer) OWNER TO "postgres";
 
@@ -6233,9 +6234,9 @@ AS $function$
     or exists (select 1 from private.rubber_queue_jobs j,bounds
       where j.state='done' and j.history_purged_at is null and j.completed_at < cutoff_at
         and private.rubber_queue_history_finished_at(j) < cutoff_at)
+    or private.cash_count_retention_has_work(p_days)
     or exists (select 1 from public.admin_account_audit_logs where status = 'pending' and created_at < now() - interval '24 hours')
 $function$;
-
 
 ALTER FUNCTION "private"."history_retention_has_work"("p_days" integer) OWNER TO "postgres";
 
@@ -6325,12 +6326,16 @@ AS $function$
     from private.rubber_queue_jobs j,bounds
     where j.state='done' and j.history_purged_at is null and j.completed_at < cutoff_at
       and private.rubber_queue_history_finished_at(j) < cutoff_at
+
+    union all
+    select 'abandoned_cash_count_rounds', (r.finished_at at time zone 'Asia/Bangkok')::date
+    from private.abandoned_cash_count_rounds r, bounds where r.finished_at < cutoff_at
   ), keys(group_key) as (values
     ('dashboard_money_events'), ('time_tracking_audit_logs'),
     ('admin_account_audit_logs'), ('income_expense_approval_requests'),
     ('cash_transfer_delete_requests'), ('branch_transfer_delete_requests'), ('rubber_bill_approval_requests'),
     ('stock_entry_approval_requests'), ('stock_product_approval_requests'),
-    ('scheduler_run_history'), ('cleanup_run_history'), ('sync_queue_history')
+    ('scheduler_run_history'), ('cleanup_run_history'), ('sync_queue_history'), ('abandoned_cash_count_rounds')
   )
   select keys.group_key,
     case when keys.group_key = 'scheduler_run_history' then (select eligible_count from scheduler)
@@ -6341,7 +6346,6 @@ AS $function$
   group by keys.group_key
   order by keys.group_key
 $function$;
-
 
 ALTER FUNCTION "private"."history_retention_preview_rows"("p_days" integer) OWNER TO "postgres";
 
@@ -43350,3 +43354,168 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "service_role";
+
+
+--
+-- Name: cash_count_retention_has_work(integer); Type: FUNCTION; Schema: private; Owner: postgres
+--
+
+CREATE FUNCTION private.cash_count_retention_has_work(p_days integer) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  select exists (select 1 from private.abandoned_cash_count_rounds
+      where finished_at < private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok')
+    or exists (select 1 from public.cash_count_sessions s
+      where s.status = 'active' and s.expires_at <= now()
+        and not exists (select 1 from public.cash_counts c where c.session_id = s.id))
+$$;
+
+
+ALTER FUNCTION private.cash_count_retention_has_work(p_days integer) OWNER TO postgres;
+
+
+--
+-- Name: cleanup_abandoned_cash_count_rounds(integer, integer); Type: FUNCTION; Schema: private; Owner: postgres
+--
+
+CREATE FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) RETURNS bigint
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_after uuid;
+  v_last uuid;
+  v_cutoff timestamptz;
+  v_candidate record;
+  v_session public.cash_count_sessions%rowtype;
+  v_deleted bigint := 0;
+  v_count bigint;
+begin
+  if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
+  if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
+  v_cutoff := private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
+  -- The shared app-worker advisory/settings locks serialize this cursor.
+  select after_id into v_after from private.cash_count_retention_scan where singleton;
+  for v_candidate in
+    with candidates as not materialized (
+      select s.id, s.location_id from public.cash_count_sessions s
+      where not exists (select 1 from public.cash_counts c where c.session_id = s.id)
+        and ((s.status = 'active' and s.expires_at <= now())
+          or exists (select 1 from private.abandoned_cash_count_rounds r
+            where r.id = s.id and r.finished_at < v_cutoff))
+    ), scan_window as (
+      (select * from candidates where v_after is null or id > v_after order by id limit p_batch_size)
+      union all
+      (select * from candidates where id <= v_after order by id limit p_batch_size)
+    )
+    select * from scan_window
+    order by case when v_after is null or id > v_after then 0 else 1 end, id
+    limit p_batch_size
+  loop
+    v_last := v_candidate.id;
+    -- Same key/order as lock_report_locations: branch before session. A row
+    -- SKIP LOCKED cannot by itself skip a busy branch advisory lock.
+    if not pg_try_advisory_xact_lock(hashtextextended(v_candidate.location_id::text, 0)) then continue; end if;
+    select * into v_session from public.cash_count_sessions
+      where id = v_candidate.id for update skip locked;
+    if not found or v_session.status = 'submitted' then continue; end if;
+    if exists (select 1 from public.cash_counts where session_id = v_session.id) then continue; end if;
+    if v_session.status = 'active' and v_session.expires_at <= clock_timestamp() then
+      update public.cash_count_sessions set status = 'expired', ended_at = expires_at where id = v_session.id;
+    end if;
+    -- The parent row lock serializes FK inserts from late OCR/evidence writes.
+    -- Recheck dependencies after locking; never delete child evidence.
+    delete from public.cash_count_sessions s
+    where s.id = v_session.id and s.status in ('cancelled', 'expired')
+      and exists (select 1 from private.abandoned_cash_count_rounds r
+        where r.id = s.id and r.finished_at < v_cutoff);
+    get diagnostics v_count = row_count;
+    v_deleted := v_deleted + v_count;
+  end loop;
+  insert into private.cash_count_retention_scan(singleton, after_id) values(true, v_last)
+  on conflict(singleton) do update set after_id = excluded.after_id;
+  return v_deleted;
+end $$;
+
+
+ALTER FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) OWNER TO postgres;
+
+
+--
+-- Name: abandoned_cash_count_rounds; Type: VIEW; Schema: private; Owner: postgres
+--
+
+CREATE VIEW private.abandoned_cash_count_rounds WITH (security_invoker='true') AS
+ SELECT id,
+    location_id,
+        CASE
+            WHEN (status = 'cancelled'::text) THEN ended_at
+            ELSE expires_at
+        END AS finished_at
+   FROM public.cash_count_sessions s
+  WHERE ((status = ANY (ARRAY['active'::text, 'cancelled'::text, 'expired'::text])) AND (NOT (EXISTS ( SELECT 1
+           FROM public.cash_counts c
+          WHERE (c.session_id = s.id)))) AND (NOT (EXISTS ( SELECT 1
+           FROM public.cash_count_bank_evidence e
+          WHERE (e.session_id = s.id)))));
+
+
+ALTER VIEW private.abandoned_cash_count_rounds OWNER TO postgres;
+
+
+--
+-- Name: cash_count_retention_scan; Type: TABLE; Schema: private; Owner: postgres
+--
+
+CREATE TABLE private.cash_count_retention_scan (
+    singleton boolean DEFAULT true NOT NULL,
+    after_id uuid,
+    CONSTRAINT cash_count_retention_scan_singleton_check CHECK (singleton)
+);
+
+
+ALTER TABLE private.cash_count_retention_scan OWNER TO postgres;
+
+
+--
+-- Name: cash_count_retention_scan cash_count_retention_scan_pkey; Type: CONSTRAINT; Schema: private; Owner: postgres
+--
+
+ALTER TABLE ONLY private.cash_count_retention_scan
+    ADD CONSTRAINT cash_count_retention_scan_pkey PRIMARY KEY (singleton);
+
+
+
+--
+-- Name: cash_count_sessions_history_cleanup; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX cash_count_sessions_history_cleanup ON public.cash_count_sessions USING btree ((
+CASE
+    WHEN (status = 'cancelled'::text) THEN ended_at
+    ELSE expires_at
+END), id) WHERE (status = ANY (ARRAY['active'::text, 'cancelled'::text, 'expired'::text]));
+
+
+
+--
+-- Name: cash_count_retention_scan; Type: ROW SECURITY; Schema: private; Owner: postgres
+--
+
+ALTER TABLE private.cash_count_retention_scan ENABLE ROW LEVEL SECURITY;
+
+
+--
+-- Name: FUNCTION cash_count_retention_has_work(p_days integer); Type: ACL; Schema: private; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION private.cash_count_retention_has_work(p_days integer) FROM PUBLIC;
+
+
+
+--
+-- Name: FUNCTION cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer); Type: ACL; Schema: private; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) FROM PUBLIC;
