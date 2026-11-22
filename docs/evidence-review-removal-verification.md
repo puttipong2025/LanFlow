@@ -1,5 +1,7 @@
 # Rubber Bill evidence review removal
 
+Production release completed on 2026-11-22 with the Query Performance follow-up. See [combined release verification](evidence-query-performance-release-verification.md) for commit, deployment order, backup, Cloud migration and runtime evidence. The local-only statements below describe the earlier implementation/audit stages.
+
 Scope accepted on 2026-11-22: retire review only, retaining Android evidence capture and Drive backup. ADR-0113 supersedes the active review-workspace, queue, status, Badge and Telegram decisions in ADRs 0036–0040 and the review projection contract. Historical migrations and release verification remain historical evidence.
 
 Removed the review navigation and relationship icon, bill review action/status column, dedicated hooks and feed/detail/image routes, and the review configuration/delivery path in Telegram. Rubber Bill feed responses and operational cache pages now contain bills and pagination without review state. Normal Telegram Badge and Dashboard alerts retain their existing delivery flow.

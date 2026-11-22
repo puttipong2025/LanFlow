@@ -58,7 +58,7 @@ was not used as a fixture, and the original local app database was not migrated
 or reset. The SQL-only change does not alter Route/UI JSON contracts; the prior
 release's browser/build checks are historical, not rerun claims for this patch.
 
-## Release boundary
+## Original scrutiny release boundary
 
 This correction is locally verified in the scrutiny worktree. The existing
 retention release remains deployed; this follow-up has not been applied to Cloud.
@@ -66,3 +66,7 @@ Keep that distinction when reading the completed ADR-0110 implementation plan.
 
 Verdict: fix verified locally; the explicit predicate removes the reproduced
 candidate scan without expanding cleanup scope.
+
+## Production release — 2026-11-22
+
+The follow-up is now included in main implementation commit `70f74446` and applied to Cloud project `psxwhhwjmolqperxrlzj` as migration `20261122030000`, together with evidence-review retirement `20261122020000`. Fresh CI passes 2,442 SQL assertions, 44 concurrency tests, 107 Route tests and the web gate. Cloud function hashes match the tested database and final dry-run has no pending migration. See [combined release verification](evidence-query-performance-release-verification.md) for backup, rollout order and retained-data checks.
