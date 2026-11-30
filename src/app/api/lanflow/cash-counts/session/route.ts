@@ -1,4 +1,4 @@
-import { cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
+import { cashCountDatabaseErrorResponse, cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
 import { after, NextRequest, NextResponse } from "next/server";
 import { cleanupUnusedCashCountEvidence } from "@/lib/server/cash-count-evidence-cleanup";
 import { requireAuth } from "@/lib/server/auth";
@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     const locationId = request.nextUrl.searchParams.get("locationId");
     if (!isUuid(locationId)) return cashCountErrorResponse("กรุณาระบุสาขา");
     const { data, error } = await result.supabase.rpc("get_cash_count_session", { p_location_id: locationId });
-    if (error) return cashCountErrorResponse(error.message);
+    if (error) return cashCountDatabaseErrorResponse(error);
     after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
     return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
   } catch {
@@ -33,7 +33,7 @@ export async function POST(request: Request) {
     if (error) {
       const blockedResponse = pendingWorkErrorResponse(error);
       if (blockedResponse) return blockedResponse;
-      return cashCountErrorResponse(error.message);
+      return cashCountDatabaseErrorResponse(error);
     }
     return NextResponse.json(data, { status: 201, headers: { "Cache-Control": "private, no-store, max-age=0" } });
   } catch {
@@ -48,7 +48,7 @@ export async function DELETE(request: Request) {
     const body = await request.json().catch(() => null) as { sessionId?: string } | null;
     if (!isUuid(body?.sessionId)) return cashCountErrorResponse("กรุณาระบุช่วงตรวจนับ");
     const { data, error } = await result.supabase.rpc("cancel_cash_count_session", { p_session_id: body.sessionId });
-    if (error) return cashCountErrorResponse(error.message);
+    if (error) return cashCountDatabaseErrorResponse(error);
     after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
     return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
   } catch {

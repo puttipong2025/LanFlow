@@ -18,17 +18,18 @@ function request(confirmed = "true") {
 function harness() {
   const state = { drive_file_id: null as string | null, drive_uploaded_at: null as string | null,
     upload_started_at: null as string | null, image_sha256: createHash("sha256").update(bytes).digest("hex") };
-  const session = { status: "active", expires_at: "2099-01-01T00:00:00Z" };
+  const session = { location_id: owner, status: "active", expires_at: "2099-01-01T00:00:00Z" };
   let loseMark = false; let failDrive = false; let reservations = 0;
   const uploadedIds: string[] = [];
   const db = { from(table: string) {
     let patch: Record<string, unknown> | null = null;
     let onlyNull: string | null = null;
+    const read = async () => ({ data: table === "cash_count_sessions" ? { ...session } : { ...state }, error: null });
     const builder = {
       select() { return builder; }, eq() { return builder; },
       is(key: string) { onlyNull = key; return builder; },
       update(value: Record<string, unknown>) { patch = value; return builder; },
-      single: async () => ({ data: table === "cash_count_sessions" ? { ...session } : { ...state }, error: null }),
+      single: read, maybeSingle: read,
       then(resolve: (result: unknown) => unknown) {
         if (patch?.drive_uploaded_at && loseMark) { loseMark = false; return Promise.resolve({ error: { message: "lost response" } }).then(resolve); }
         if (patch && (!onlyNull || state[onlyNull as keyof typeof state] === null)) Object.assign(state, patch);
@@ -44,9 +45,15 @@ function harness() {
         uploadedIds.push(id); if (failDrive) { failDrive = false; throw new Error("Drive unavailable"); } return { fileId: id };
       } },
   });
-  return { prepare: module.prepareCashCountSubmission, state, session, uploadedIds,
+  return { prepare: (request: Request, userId: string, locationIds: readonly string[] = [owner]) => module.prepareCashCountSubmission(request, userId, locationIds), state, session, uploadedIds,
     reservations: () => reservations, loseNextMark: () => { loseMark = true; }, failNextDrive: () => { failDrive = true; } };
 }
+test("revoked branch scope prevents file reservation and external uploads", async () => {
+  const h = harness();
+  const message = await h.prepare(request(), owner, []).then(() => null, (error: Error) => error.message);
+  expect(message).toContain("ไม่มีสิทธิ์");
+  expect(h.reservations()).toBe(0); expect(h.uploadedIds).toHaveLength(0);
+});
 test("lost database acknowledgement reuses the reserved Drive file on retry", async () => {
   const h = harness(); h.loseNextMark();
   expect(await h.prepare(request(), owner).then(() => null, (error: Error) => error.message)).toContain("บันทึกหลักฐานไม่สำเร็จ");
@@ -91,9 +98,10 @@ test("four uploads retry only the failed account after three successful files", 
   const uploads: string[] = []; let failLast = true; let reservations = 0;
   const db = { from(table: string) {
     let id = ""; let patch: Record<string, unknown> | null = null;
+    const read = async () => ({ data: table === "cash_count_sessions" ? { location_id: owner, status: "active", expires_at: "2099-01-01T00:00:00Z" } : { ...rows.get(id) }, error: null });
     const builder = { select() { return builder; }, eq(key: string, value: string) { if (key === "id") id = value; return builder; },
       is() { return builder; }, update(value: Record<string, unknown>) { patch = value; return builder; },
-      single: async () => ({ data: table === "cash_count_sessions" ? { status: "active", expires_at: "2099-01-01T00:00:00Z" } : { ...rows.get(id) }, error: null }),
+      single: read, maybeSingle: read,
       then(resolve: (result: unknown) => unknown) { Object.assign(rows.get(id)!, patch); return Promise.resolve({ error: null }).then(resolve); },
     }; return builder;
   } };
@@ -112,10 +120,10 @@ test("four uploads retry only the failed account after three successful files", 
     }
     return new Request("http://localhost", { method: "POST", body: form });
   }
-  expect(await module.prepareCashCountSubmission(await multiRequest(true), owner).then(() => null, (error: Error) => error.message)).toContain("สูงสุด 4");
+  expect(await module.prepareCashCountSubmission(await multiRequest(true), owner, [owner]).then(() => null, (error: Error) => error.message)).toContain("สูงสุด 4");
   expect(uploads).toHaveLength(0);
-  expect(await module.prepareCashCountSubmission(await multiRequest(), owner).then(() => null, (error: Error) => error.message)).toBe("fourth upload failed");
+  expect(await module.prepareCashCountSubmission(await multiRequest(), owner, [owner]).then(() => null, (error: Error) => error.message)).toBe("fourth upload failed");
   expect([...rows.values()].filter((row) => row.drive_uploaded_at)).toHaveLength(3);
-  expect((await module.prepareCashCountSubmission(await multiRequest(), owner)).evidenceIds).toEqual(ids);
+  expect((await module.prepareCashCountSubmission(await multiRequest(), owner, [owner])).evidenceIds).toEqual(ids);
   expect(uploads).toEqual(["file-1", "file-2", "file-3", "file-4", "file-4"]); expect(reservations).toBe(4);
 });

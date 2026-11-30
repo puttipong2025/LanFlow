@@ -8,6 +8,13 @@ export function cashCountUnavailableResponse() {
   });
 }
 
+export function cashCountDatabaseErrorResponse(error: { code?: string; message: string }) {
+  if (error.code === "P0001") return cashCountErrorResponse(error.message);
+  if (error.code === "42501") return cashCountErrorResponse("ไม่มีสิทธิ์ดำเนินการนับเงิน");
+  if (error.code === "22003") return cashCountErrorResponse("ยอดเงินเกินขอบเขตที่ระบบรองรับ");
+  return cashCountUnavailableResponse();
+}
+
 export function cashCountErrorResponse(message: string) {
   const status = message.includes("ไม่มีสิทธิ์")
     ? 403

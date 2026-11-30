@@ -1,4 +1,4 @@
-import { cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
+import { cashCountDatabaseErrorResponse, cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
 import { NextResponse } from "next/server";
 import { mapCashCount } from "@/lib/server/cash-count-row";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
@@ -24,12 +24,12 @@ export async function GET(request: Request, context: RouteContext) {
       .eq("location_id", locationId)
       .eq("status", "active")
       .maybeSingle();
-    if (error) return cashCountErrorResponse(error.message);
+    if (error) return cashCountDatabaseErrorResponse(error);
     if (!row) return cashCountErrorResponse("ไม่พบผลตรวจนับ");
     const location = Array.isArray((row as any).locations) ? (row as any).locations[0] : (row as any).locations;
     const { data: bank, error: bankError } = await createSupabaseAdminClient().from("cash_count_bank_evidence")
       .select("id,amount,account_position").eq("count_id", countId).order("account_position");
-    if (bankError) return cashCountErrorResponse("โหลดหลักฐานบัญชีไม่สำเร็จ");
+    if (bankError) return cashCountUnavailableResponse();
     return NextResponse.json({
       ...mapCashCount(row),
       hasBankAccount: !!bank?.length,
@@ -48,7 +48,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     const { countId } = await context.params;
     if (!isUuid(countId)) return cashCountErrorResponse("รหัสผลนับเงินไม่ถูกต้อง");
     const { data, error } = await result.supabase.rpc("check_cash_count", { p_count_id: countId });
-    if (error) return cashCountErrorResponse(error.message);
+    if (error) return cashCountDatabaseErrorResponse(error);
     return NextResponse.json(data);
   } catch {
     return cashCountUnavailableResponse();
@@ -69,7 +69,7 @@ export async function DELETE(request: Request, context: RouteContext) {
       .eq("id", countId)
       .eq("location_id", locationId)
       .maybeSingle();
-    if (lookupError) return cashCountErrorResponse(lookupError.message);
+    if (lookupError) return cashCountDatabaseErrorResponse(lookupError);
     if (!count) {
       const { data: audit, error: auditError } = await result.supabase
         .from("document_deletion_audits")
@@ -78,7 +78,7 @@ export async function DELETE(request: Request, context: RouteContext) {
         .eq("source_id", countId)
         .eq("location_id", locationId)
         .maybeSingle();
-      if (auditError) return cashCountErrorResponse(auditError.message);
+      if (auditError) return cashCountDatabaseErrorResponse(auditError);
       if (!audit) return cashCountErrorResponse("ไม่พบผลตรวจนับในสาขาปัจจุบัน");
       return NextResponse.json({
         id: countId,
@@ -89,7 +89,7 @@ export async function DELETE(request: Request, context: RouteContext) {
       });
     }
     const { data, error } = await result.supabase.rpc("delete_cash_count", { p_cash_count_id: countId });
-    if (error) return cashCountErrorResponse(error.message);
+    if (error) return cashCountDatabaseErrorResponse(error);
     return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
   } catch {
     return cashCountUnavailableResponse();

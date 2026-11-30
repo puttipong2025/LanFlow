@@ -3,7 +3,20 @@ import { readFileSync } from "node:fs";
 import { parseBankBalance, readBankBalance } from "../../src/lib/server/cash-count-bank-ocr";
 import { cashCountDifference } from "../../src/lib/cash-count-pdf";
 import { parseBranchThresholdCheck } from "../../src/lib/lanflow/branch-threshold-alert";
-import { validCashCountCounts } from "../../src/lib/cash-count-validation";
+import { parseCashCountOcrResponse, validCashCountCounts } from "../../src/lib/cash-count-validation";
+
+test("camera OCR response validates evidence and the full numeric(14,2) balance range", () => {
+  const evidenceId = "cc310000-0000-4000-8000-000000000001";
+  for (const amount of [0, 123.45, 999_999_999_999.99]) {
+    expect(parseCashCountOcrResponse({ evidenceId, amount })).toEqual({ evidenceId, amount });
+  }
+  for (const amount of [null, undefined, "123.45", -1, NaN, Infinity, 1.001, 1_000_000_000_000]) {
+    expect(parseCashCountOcrResponse({ evidenceId, amount })).toBeNull();
+  }
+  for (const value of [null, [], {}, { evidenceId: "", amount: 0 }, { evidenceId: "bad-id", amount: 0 }]) {
+    expect(parseCashCountOcrResponse(value)).toBeNull();
+  }
+});
 
 test("bank OCR rejects unknown, negative, rounded or ambiguous amounts", () => {
   expect(parseBankBalance({ amount: "29500.00", kind: "balance" })).toEqual({ amount: "29500.00", kind: "balance" });

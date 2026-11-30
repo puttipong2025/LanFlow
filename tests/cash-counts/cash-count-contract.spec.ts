@@ -127,7 +127,7 @@ test.describe.serial("independent cash count end-to-end", () => {
     const form = new FormData(); form.set("sessionId", session.id); form.set("evidenceId", evidence!.id);
     form.set("actualCounts", JSON.stringify(counts)); form.set("confirmed", "true");
     form.set("image", new File([bytes], "synthetic-bank.png", { type: "image/png" }));
-    await prepareCashCountSubmission(new Request("http://localhost", { method: "POST", body: form }), managerId);
+    await prepareCashCountSubmission(new Request("http://localhost", { method: "POST", body: form }), managerId, [branch]);
     const { data: uploaded } = await db().from("cash_count_bank_evidence").select("drive_file_id").eq("id", evidence!.id).single();
     const fileId = uploaded!.drive_file_id; driveIds.push(fileId);
     expect((await downloadPrivateImageFromDrive(fileId)).ok).toBe(true);
@@ -152,7 +152,7 @@ test.describe.serial("independent cash count end-to-end", () => {
     const form = new FormData(); form.set("sessionId", session.id); form.set("actualCounts", JSON.stringify(counts));
     for (const id of ids) { form.append("evidenceId", id); form.append("confirmed", "true"); form.append("image", new File([image.buffer], "bank.jpg", { type: "image/jpeg" })); }
     const makeRequest = () => new Request("http://localhost", { method: "POST", body: form });
-    const prepared = await prepareCashCountSubmission(makeRequest(), managerId);
+    const prepared = await prepareCashCountSubmission(makeRequest(), managerId, [branch]);
     const submit = await manager.request.post("/api/lanflow/cash-counts", { data: { sessionId: session.id, actualCounts: counts, evidenceIds: prepared.evidenceIds } });
     expect(submit.ok(), await submit.text()).toBe(true); const result = await submit.json();
     expect(result.accountBalance).toBe(5466.72); expect(result.countedTotal).toBe(75466.72); expect(result.bankAccounts.map((item: { id: string }) => item.id)).toEqual(ids);

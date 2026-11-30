@@ -13,7 +13,7 @@ test("ambiguous camera OCR blocks saving; every retake requires fresh confirmati
   await page.route("**/api/lanflow/cash-counts/ocr", (route) => {
     reads++;
     return route.fulfill(reads === 1 ? { status: 422, json: { error: "ยอดไม่แน่ชัด กรุณาถ่ายใหม่" } }
-      : { json: { evidenceId: `evidence-${reads}`, amount: 123.45 } });
+      : { json: { evidenceId: `cc310000-0000-4000-8000-${String(reads).padStart(12, "0")}`, amount: 123.45 } });
   });
   await page.goto("/"); await dismissRubberWeightAlertIfVisible(page);
   await page.getByRole("button", { name: "นับเงิน", exact: true }).click();
@@ -76,7 +76,7 @@ test("four account slots allow duplicates, block unreadable slots, remove and re
   await page.route("**/api/lanflow/cash-counts/ocr", (route) => {
     reads++;
     return route.fulfill(reads === 4 ? { status: 422, json: { error: "ช่องสี่อ่านไม่ชัด" } }
-      : { json: { evidenceId: `slot-evidence-${reads}`, amount: 100.25 } });
+      : { json: { evidenceId: `cc310000-0000-4000-8000-${String(reads).padStart(12, "0")}`, amount: 100.25 } });
   });
   await page.goto("/"); await dismissRubberWeightAlertIfVisible(page);
   await page.getByRole("button", { name: "นับเงิน", exact: true }).click();

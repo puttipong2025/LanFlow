@@ -66,6 +66,93 @@ test("OCR preserves safe validation feedback and role denial", async () => {
     }
   }
 });
+
+function ocrRouteForSession(session: unknown, sessionError: unknown, locationIds = [id]) {
+  let reads = 0;
+  const query = {
+    select() { return query; }, eq() { return query; }, limit() { return query; },
+    single: async () => ({ data: session, error: sessionError }),
+    maybeSingle: async () => ({ data: session, error: sessionError }),
+  };
+  const route = loadSourceModule<{ POST: (request: Request) => Promise<Response> }>("src/app/api/lanflow/cash-counts/ocr/route.ts", {
+    "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: id, role: "admin", locationIds } }) },
+    "@/lib/server/supabase-admin": { createSupabaseAdminClient: () => ({ from: () => query }) },
+    "@/lib/server/cash-count-bank-ocr": { bankImage: async () => { reads++; return { buffer: Buffer.from("image"), type: {}, hash: "hash" }; } },
+  });
+  const form = new FormData(); form.set("sessionId", id); form.set("slotId", id);
+  return { invoke: () => route.POST(new Request("http://localhost", { method: "POST", body: form })), reads: () => reads };
+}
+
+test("OCR database outage is retriable and is not reported as an expired session", async () => {
+  const route = ocrRouteForSession(null, { code: "57014", message: "private database timeout diagnostic" });
+  const response = await route.invoke();
+  expect(response.status).toBe(503);
+  expect(response.headers.get("Cache-Control")).toContain("no-store");
+  expect(JSON.stringify(await response.json())).not.toMatch(/private|หมดเวลา/);
+  expect(route.reads()).toBe(0);
+});
+
+test("OCR does not process an owned session after the user loses branch access", async () => {
+  const route = ocrRouteForSession({ id, location_id: id, status: "active", expires_at: "2099-01-01T00:00:00Z", amount: "123.00" }, null, []);
+  const response = await route.invoke();
+  expect(response.status).toBe(403);
+  expect(route.reads()).toBe(0);
+});
+
+test("OCR control cases preserve a valid owner and genuinely missing or expired rounds", async () => {
+  const active = { id, location_id: id, status: "active", expires_at: "2099-01-01T00:00:00Z", amount: "123.00" };
+  expect((await ocrRouteForSession(active, null).invoke()).status).toBe(200);
+  for (const session of [null, { ...active, status: "cancelled" }, { ...active, expires_at: "2000-01-01T00:00:00Z" }]) {
+    expect((await ocrRouteForSession(session, null).invoke()).status).toBe(422);
+  }
+});
+
+for (const method of ["GET", "POST", "DELETE"] as const) {
+  test(`session ${method} hides resolved database diagnostics and preserves business errors`, async () => {
+    for (const code of ["XX000", "P0001"]) {
+      const route = loadSourceModule<Record<string, (request: NextRequest) => Promise<Response>>>("src/app/api/lanflow/cash-counts/session/route.ts", {
+        "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: id }, supabase: {
+          rpc: async () => ({ data: null, error: { code, message: code === "P0001" ? "ไม่มีสิทธิ์นับเงิน" : "private database catalog diagnostic" } }),
+        } }) }, "@/lib/server/cash-count-evidence-cleanup": {},
+      });
+      const response = await route[method](new NextRequest(`http://localhost?locationId=${id}`, { method,
+        ...(method === "GET" ? {} : { body: JSON.stringify({ locationId: id, sessionId: id }), headers: { "Content-Type": "application/json" } }),
+      }));
+      expect(response.status).toBe(code === "P0001" ? 403 : 503);
+      expect(JSON.stringify(await response.json())).not.toContain("private database");
+    }
+  });
+}
+
+test("history, submit and detail routes do not expose resolved database errors", async () => {
+  const error = { code: "XX000", message: "private database relation diagnostic" };
+  const query = {
+    select() { return query; }, eq() { return query; }, order() { return query; }, limit() { return query; },
+    maybeSingle: async () => ({ data: null, error }),
+    then(resolve: (value: unknown) => unknown) { return Promise.resolve({ data: null, error }).then(resolve); },
+  };
+  const auth = async () => ({ ok: true, auth: { sub: id }, supabase: { from: () => query, rpc: async () => ({ data: null, error }) } });
+  const dependencies = {
+    "@/lib/server/auth": { requireAuth: auth, requireSystemManager: auth },
+    "@/lib/server/submit-cash-count": {}, "@/lib/server/cash-count-evidence-cleanup": {},
+    "@/lib/server/supabase-admin": {},
+  };
+  const main = loadSourceModule<{ GET: (request: NextRequest) => Promise<Response>; POST: (request: Request) => Promise<Response> }>("src/app/api/lanflow/cash-counts/route.ts", dependencies);
+  const detail = loadSourceModule<Record<string, (request: Request, context: { params: Promise<{ countId: string }> }) => Promise<Response>>>("src/app/api/lanflow/cash-counts/[countId]/route.ts", dependencies);
+  const responses = [
+    await main.GET(new NextRequest(`http://localhost?locationId=${id}`)),
+    await main.GET(new NextRequest(`http://localhost?locationId=${id}&view=deletions`)),
+    await main.POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ sessionId: id, actualCounts: counts }), headers: { "Content-Type": "application/json" } })),
+  ];
+  for (const method of ["GET", "PATCH", "DELETE"]) {
+    responses.push(await detail[method](new Request(`http://localhost?locationId=${id}`, { method }), { params: Promise.resolve({ countId: id }) }));
+  }
+  for (const response of responses) {
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    expect(JSON.stringify(await response.json())).not.toContain("private database");
+  }
+});
 for (const method of ["GET", "POST", "DELETE"] as const) {
   test(`count group ${method} returns private JSON when transport throws`, async () => {
     const route = loadSourceModule<Record<string, (request: Request) => Promise<Response>>>("src/app/api/lanflow/cash-count-alert/groups/route.ts", {
@@ -138,4 +225,81 @@ test("error protection preserves role denial and valid input errors", async () =
     "@/lib/server/auth": { requireSystemManager: brokenAuth },
   });
   expect((await invalid.POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ dueDays: 6, locationIds: [id] }) }))).status).toBe(400);
+});
+
+test("invalid JSON evidence lists are rejected before invoking the submit RPC", async () => {
+  let calls = 0;
+  const route = loadSourceModule<{ POST: (request: Request) => Promise<Response> }>("src/app/api/lanflow/cash-counts/route.ts", {
+    "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: id }, supabase: {
+      rpc: async () => { calls++; return { data: null, error: { code: "22P02", message: "invalid input syntax for uuid array" } }; },
+    } }) },
+    "@/lib/server/submit-cash-count": {}, "@/lib/server/cash-count-evidence-cleanup": {},
+  });
+  for (const evidenceIds of [null, false, "not-an-array", {}, ["bad-id"], [id, id], [id, id.toUpperCase()], Array.from({ length: 5 }, (_, i) => `cc310000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`)]) {
+    const response = await route.POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ sessionId: id, actualCounts: counts, evidenceIds }), headers: { "Content-Type": "application/json" } }));
+    expect(response.status).toBe(400);
+  }
+  expect(calls).toBe(0);
+});
+
+test("history cursors reject non-ISO or impossible dates before reaching database filters", async () => {
+  let queries = 0;
+  const query = {
+    select() { return query; }, eq() { return query; }, order() { return query; }, limit() { return query; }, or() { return query; },
+    then(resolve: (value: unknown) => unknown) { return Promise.resolve({ data: [], error: null }).then(resolve); },
+  };
+  const route = loadSourceModule<{ GET: (request: NextRequest) => Promise<Response> }>("src/app/api/lanflow/cash-counts/route.ts", {
+    "@/lib/server/auth": { requireSystemManager: async () => ({ ok: true, auth: { sub: id }, supabase: { from: () => { queries++; return query; } } }) },
+    "@/lib/server/submit-cash-count": {}, "@/lib/server/cash-count-evidence-cleanup": {},
+  });
+  for (const view of ["current", "deletions"]) {
+    for (const at of ["2026-11-30 (ignored,or(filter))", "2026-02-30T00:00:00Z"]) {
+      const cursor = Buffer.from(JSON.stringify({ version: 1, ownerUserId: id, locationId: id, id, at })).toString("base64url");
+      const response = await route.GET(new NextRequest(`http://localhost?locationId=${id}&view=${view}&cursor=${cursor}`));
+      expect(response.status).toBe(400);
+    }
+  }
+  expect(queries).toBe(0);
+});
+
+test("valid JSON evidence lists and ISO history cursors preserve the existing paths", async () => {
+  const submitted: unknown[] = [];
+  const filters: string[] = [];
+  const query = {
+    select() { return query; }, eq() { return query; }, order() { return query; }, limit() { return query; },
+    or(value: string) { filters.push(value); return query; },
+    then(resolve: (value: unknown) => unknown) { return Promise.resolve({ data: [], error: null }).then(resolve); },
+  };
+  const route = loadSourceModule<{ GET: (request: NextRequest) => Promise<Response>; POST: (request: Request) => Promise<Response> }>("src/app/api/lanflow/cash-counts/route.ts", {
+    "next/server": { NextResponse, after: () => undefined },
+    "@/lib/server/auth": {
+      requireSystemManager: async () => ({ ok: true, auth: { sub: id }, supabase: { from: () => query } }),
+      requireAuth: async () => ({ ok: true, auth: { sub: id }, supabase: { rpc: async (_name: string, args: unknown) => { submitted.push(args); return { data: { id }, error: null }; } } }),
+    },
+    "@/lib/server/submit-cash-count": {}, "@/lib/server/cash-count-evidence-cleanup": {},
+  });
+  for (const evidence of [{}, { evidenceId: null }, { evidenceId: id }, { evidenceIds: [] }, { evidenceIds: [id] }]) {
+    expect((await route.POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ sessionId: id, actualCounts: counts, ...evidence }), headers: { "Content-Type": "application/json" } }))).status).toBe(201);
+  }
+  for (const view of ["current", "deletions"]) {
+    const cursor = Buffer.from(JSON.stringify({ version: 1, ownerUserId: id, locationId: id, id, at: "2026-11-30T00:00:00.123456+00:00" })).toString("base64url");
+    expect((await route.GET(new NextRequest(`http://localhost?locationId=${id}&view=${view}&cursor=${cursor}`))).status).toBe(200);
+  }
+  expect(submitted).toHaveLength(5); expect(filters).toHaveLength(2);
+});
+
+test("unsupported numeric totals are a safe client error while database outages remain retriable", async () => {
+  for (const code of ["22003", "XX000"]) {
+    const route = loadSourceModule<{ POST: (request: Request) => Promise<Response> }>("src/app/api/lanflow/cash-counts/route.ts", {
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: id }, supabase: {
+        rpc: async () => ({ data: null, error: { code, message: "private numeric database diagnostic" } }),
+      } }) },
+      "@/lib/server/submit-cash-count": {}, "@/lib/server/cash-count-evidence-cleanup": {},
+    });
+    const response = await route.POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ sessionId: id, actualCounts: counts }), headers: { "Content-Type": "application/json" } }));
+    expect(response.status).toBe(code === "22003" ? 400 : 503);
+    const body = await response.json();
+    expect(body.error).not.toContain("private");
+    if (code === "22003") expect(body.error).toContain("ยอดเงินเกินขอบเขต");
+  }
 });

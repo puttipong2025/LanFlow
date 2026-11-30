@@ -1,4 +1,4 @@
-import { CashCountInputError, cashCountErrorResponse, cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
+import { CashCountInputError, cashCountDatabaseErrorResponse, cashCountErrorResponse, cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
 import { after, NextRequest, NextResponse } from "next/server";
 import { mapCashCount } from "@/lib/server/cash-count-row";
 import { prepareCashCountSubmission } from "@/lib/server/submit-cash-count";
@@ -9,7 +9,7 @@ import {
   deletionAuditColumns,
   mapDeletionAuditRow,
 } from "@/lib/server/deletion-audit-response";
-import { isUuid } from "@/lib/server/management-route-error";
+import { isIsoTimestamp, isUuid } from "@/lib/validation/primitives";
 import { pendingWorkErrorResponse } from "@/lib/server/pending-work-response";
 
 export const dynamic = "force-dynamic";
@@ -21,8 +21,7 @@ function decodeAuditCursor(value: string): AuditCursor | null {
     return parsed?.version === 1
       && isUuid(parsed.ownerUserId)
       && isUuid(parsed.locationId)
-      && typeof parsed.at === "string"
-      && !Number.isNaN(Date.parse(parsed.at))
+      && isIsoTimestamp(parsed.at)
       && isUuid(parsed.id)
       ? parsed
       : null;
@@ -55,7 +54,7 @@ export async function GET(request: NextRequest) {
         .limit(51);
       if (cursor) query = query.or(`deleted_at.lt.${cursor.at},and(deleted_at.eq.${cursor.at},id.lt.${cursor.id})`);
       const { data, error } = await query;
-      if (error) return cashCountErrorResponse(error.message);
+      if (error) return cashCountDatabaseErrorResponse(error);
       const page = (data ?? []).slice(0, 50);
       const tail = page.at(-1);
       return NextResponse.json({
@@ -85,7 +84,7 @@ export async function GET(request: NextRequest) {
       .limit(51);
     if (cursor) query = query.or(`created_at.lt.${cursor.at},and(created_at.eq.${cursor.at},id.lt.${cursor.id})`);
     const { data, error } = await query;
-    if (error) return cashCountErrorResponse(error.message);
+    if (error) return cashCountDatabaseErrorResponse(error);
     const page = (data ?? []).slice(0, 50);
     const tail = page.at(-1);
     return NextResponse.json({
@@ -108,19 +107,23 @@ export async function POST(request: Request) {
   try {
     const result = await requireAuth(request);
     if (!result.ok) return result.response;
-    let body: { sessionId?: string; actualCounts?: Record<string, number>; evidenceIds?: string[]; evidenceId?: string | null } | null;
+    let body: { sessionId?: string; actualCounts?: Record<string, number>; evidenceIds?: unknown; evidenceId?: unknown } | null;
     try {
       body = request.headers.get("content-type")?.includes("multipart/form-data")
-        ? await prepareCashCountSubmission(request, result.auth.sub)
+        ? await prepareCashCountSubmission(request, result.auth.sub, result.auth.locationIds)
         : await request.json().catch(() => { throw new CashCountInputError("ข้อมูลตรวจนับไม่ถูกต้อง"); });
     } catch (error) {
       return error instanceof CashCountInputError ? cashCountErrorResponse(error.message) : cashCountUnavailableResponse();
     }
     if (!isUuid(body?.sessionId) || !validCashCountCounts(body.actualCounts)) return cashCountErrorResponse("ข้อมูลตรวจนับไม่ครบ");
+    const evidenceIds = body.evidenceIds !== undefined ? body.evidenceIds
+      : body.evidenceId === undefined || body.evidenceId === null ? [] : [body.evidenceId];
+    if (!Array.isArray(evidenceIds) || evidenceIds.length > 4 || !evidenceIds.every(isUuid)
+      || new Set(evidenceIds.map((id) => id.toLowerCase())).size !== evidenceIds.length) return cashCountErrorResponse("หลักฐานบัญชีไม่ถูกต้อง กรุณาเลือกได้สูงสุด 4 ช่องโดยไม่ซ้ำกัน");
     const { data, error } = await result.supabase.rpc("submit_cash_count_v3", {
       p_session_id: body.sessionId,
       p_actual_counts: body.actualCounts,
-      p_evidence_ids: body.evidenceIds ?? (body.evidenceId ? [body.evidenceId] : []),
+      p_evidence_ids: evidenceIds,
     });
     if (error?.code === "57014") {
       console.error("Cash Count RPC timed out", { operation: "submit_cash_count", code: error.code });
@@ -132,7 +135,7 @@ export async function POST(request: Request) {
     if (error) {
       const blockedResponse = pendingWorkErrorResponse(error);
       if (blockedResponse) return blockedResponse;
-      return cashCountErrorResponse(error.message);
+      return cashCountDatabaseErrorResponse(error);
     }
     after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
     return NextResponse.json(data, { status: 201, headers: { "Cache-Control": "private, no-store, max-age=0" } });
