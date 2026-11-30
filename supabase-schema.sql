@@ -158,49 +158,6 @@ CREATE TYPE "public"."transaction_type" AS ENUM (
 ALTER TYPE "public"."transaction_type" OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") RETURNS boolean
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  select exists(select 1 from public.rubber_bill_approval_requests
-    where id=p_request and private.rubber_actor_can_approve(location_id))
-$$;
-
-
-ALTER FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") RETURNS boolean
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  select private.rubber_actor_location(p_location)
-    and exists(select 1 from public.locations where id=p_location and is_active)
-    and (private.rubber_actor_manager() or exists(
-      select 1 from public.profiles where id=(select private.rubber_execution_actor())
-        and is_active and role='admin' and can_approve_rubber_bills))
-$$;
-
-
-ALTER FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") RETURNS boolean
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  select private.is_active_user()
-    and exists(select 1 from public.locations where id=p_location and is_active)
-    and private.can_access_location(p_location)
-    and (private.can_access_super_admin_features() or exists(
-      select 1 from public.profiles where id=(select auth.uid())
-        and role='admin' and can_approve_rubber_bills))
-$$;
-
-
-ALTER FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "private"."active_report_no"("p_entity_type" "text", "p_entity_id" "uuid") RETURNS "text"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public', 'private'
@@ -2124,6 +2081,22 @@ $$;
 ALTER FUNCTION "private"."can_approve_browser"("p_actor" "uuid", "p_target" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select private.is_active_user()
+    and exists(select 1 from public.locations where id=p_location and is_active)
+    and private.can_access_location(p_location)
+    and (private.can_access_super_admin_features() or exists(
+      select 1 from public.profiles where id=(select auth.uid())
+        and role='admin' and can_approve_rubber_bills))
+$$;
+
+
+ALTER FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."can_approve_time_tracking_profile"("target_profile_id" "uuid") RETURNS boolean
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -2739,6 +2712,21 @@ $$;
 ALTER FUNCTION "private"."cash_count_lock_state"("p_location_id" "uuid", "p_now" timestamp with time zone) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."cash_count_retention_has_work"("p_days" integer) RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select exists (select 1 from private.abandoned_cash_count_rounds
+      where finished_at < private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok')
+    or exists (select 1 from public.cash_count_sessions s
+      where s.status = 'active' and s.expires_at <= now()
+        and not exists (select 1 from public.cash_counts c where c.session_id = s.id))
+$$;
+
+
+ALTER FUNCTION "private"."cash_count_retention_has_work"("p_days" integer) OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."cash_count_start_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) RETURNS TABLE("blocker_key" "text", "item_count" bigint)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -2842,13 +2830,75 @@ $$;
 ALTER FUNCTION "private"."claim_dashboard_branch"() OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION private.cleanup_history_retention(p_batch_size integer DEFAULT 1000)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
- SET lock_timeout TO '2s'
-AS $function$
+CREATE OR REPLACE FUNCTION "private"."cleanup_abandoned_cash_count_rounds"("p_days" integer, "p_batch_size" integer) RETURNS bigint
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare
+  v_after uuid;
+  v_last uuid;
+  v_cutoff timestamptz;
+  v_candidate record;
+  v_session public.cash_count_sessions%rowtype;
+  v_deleted bigint := 0;
+  v_count bigint;
+begin
+  if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
+  if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
+  v_cutoff := private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
+  -- The shared app-worker advisory/settings locks serialize this cursor.
+  select after_id into v_after from private.cash_count_retention_scan where singleton;
+  for v_candidate in
+    with candidates as not materialized (
+      select s.id, s.location_id from public.cash_count_sessions s
+      where s.status in ('active','cancelled','expired')
+        and not exists (select 1 from public.cash_counts c where c.session_id = s.id)
+        and ((s.status = 'active' and s.expires_at <= now())
+          or exists (select 1 from private.abandoned_cash_count_rounds r
+            where r.id = s.id and r.finished_at < v_cutoff))
+    ), scan_window as (
+      (select * from candidates where v_after is null or id > v_after order by id limit p_batch_size)
+      union all
+      (select * from candidates where id <= v_after order by id limit p_batch_size)
+    )
+    select * from scan_window
+    order by case when v_after is null or id > v_after then 0 else 1 end, id
+    limit p_batch_size
+  loop
+    v_last := v_candidate.id;
+    -- Same key/order as lock_report_locations: branch before session. A row
+    -- SKIP LOCKED cannot by itself skip a busy branch advisory lock.
+    if not pg_try_advisory_xact_lock(hashtextextended(v_candidate.location_id::text, 0)) then continue; end if;
+    select * into v_session from public.cash_count_sessions
+      where id = v_candidate.id for update skip locked;
+    if not found or v_session.status = 'submitted' then continue; end if;
+    if exists (select 1 from public.cash_counts where session_id = v_session.id) then continue; end if;
+    if v_session.status = 'active' and v_session.expires_at <= clock_timestamp() then
+      update public.cash_count_sessions set status = 'expired', ended_at = expires_at where id = v_session.id;
+    end if;
+    -- The parent row lock serializes FK inserts from late OCR/evidence writes.
+    -- Recheck dependencies after locking; never delete child evidence.
+    delete from public.cash_count_sessions s
+    where s.id = v_session.id and s.status in ('cancelled', 'expired')
+      and exists (select 1 from private.abandoned_cash_count_rounds r
+        where r.id = s.id and r.finished_at < v_cutoff);
+    get diagnostics v_count = row_count;
+    v_deleted := v_deleted + v_count;
+  end loop;
+  insert into private.cash_count_retention_scan(singleton, after_id) values(true, v_last)
+  on conflict(singleton) do update set after_id = excluded.after_id;
+  return v_deleted;
+end $$;
+
+
+ALTER FUNCTION "private"."cleanup_abandoned_cash_count_rounds"("p_days" integer, "p_batch_size" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer DEFAULT 1000) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "lock_timeout" TO '2s'
+    AS $$
 declare
   v_settings public.history_retention_settings%rowtype;
   v_run public.history_cleanup_runs%rowtype;
@@ -3016,9 +3066,78 @@ begin
     return jsonb_build_object('status', 'failed', 'runId', v_run.id, 'hasMore', true, 'errorMessage', v_error);
   end;
 end
-$function$;
+$$;
+
 
 ALTER FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."cleanup_scheduler_history"("p_batch_size" integer DEFAULT 1000) RETURNS integer
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "lock_timeout" TO '2s'
+    AS $$
+declare
+  v_cutoff_at timestamptz;
+  v_days integer;
+  v_deleted integer := 0;
+  v_error_code text;
+  v_after bigint;
+  v_last bigint;
+  v_previous_days integer;
+begin
+  if p_batch_size is null or p_batch_size not between 1 and 5000 then
+    raise exception 'HISTORY_RETENTION_BATCH_INVALID';
+  end if;
+  if not pg_try_advisory_xact_lock(hashtextextended('scheduler-history-cleanup', 0)) then
+    return 0;
+  end if;
+  -- Compatible with the app worker's NO KEY UPDATE lock. A settings save takes
+  -- FOR UPDATE and either finishes first or waits until this batch commits.
+  select retention_days into v_days from public.history_retention_settings where singleton for key share skip locked;
+  if not found then return 0; end if;
+  v_cutoff_at := private.history_retention_cutoff_date(v_days)::timestamp at time zone 'Asia/Bangkok';
+  select scan_after_runid, retention_days into v_after, v_previous_days
+  from private.scheduler_history_cleanup_status where singleton;
+  -- A shorter policy can make rows behind the cursor immediately eligible.
+  if v_days < v_previous_days then v_after := null; end if;
+
+  begin
+    -- Bound rows examined as well as rows deleted. Wrap at the end to revisit
+    -- skipped locks, rows that became terminal and newly expired history.
+    with scan_window as materialized (
+      select runid from cron.job_run_details
+      where runid >= coalesce(v_after, '-9223372036854775808'::bigint)
+        and runid is distinct from v_after
+      order by runid limit p_batch_size
+    ), doomed as (
+      select d.runid from scan_window w cross join lateral (
+        select runid from cron.job_run_details
+        where runid = w.runid and status in ('succeeded', 'failed') and start_time < v_cutoff_at
+        for update skip locked
+      ) d
+    ), deleted as (
+      delete from cron.job_run_details t using doomed d where t.runid = d.runid returning 1
+    )
+    select (select max(runid) from scan_window), (select count(*) from deleted)
+    into v_last, v_deleted;
+  exception when query_canceled or others then
+    v_deleted := 0;
+    v_error_code := sqlstate;
+    v_last := v_after;
+  end;
+
+  insert into private.scheduler_history_cleanup_status(singleton, checked_at, retention_days, deleted_count, error_code, scan_after_runid)
+  values (true, clock_timestamp(), v_days, v_deleted, v_error_code, v_last)
+  on conflict (singleton) do update set checked_at=excluded.checked_at,
+    retention_days=excluded.retention_days, deleted_count=excluded.deleted_count,
+    error_code=excluded.error_code, scan_after_runid=excluded.scan_after_runid;
+  return v_deleted;
+end
+$$;
+
+
+ALTER FUNCTION "private"."cleanup_scheduler_history"("p_batch_size" integer) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."clear_cash_count_unlock_on_submit"() RETURNS "trigger"
@@ -5305,6 +5424,38 @@ end $$;
 ALTER FUNCTION "private"."guard_cash_count_movement"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."guard_individual_bonus_history"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare j jsonb; export uuid;
+begin
+  for j in select value from jsonb_array_elements(jsonb_build_array(
+    case when tg_op<>'INSERT' then to_jsonb(old) end,case when tg_op<>'DELETE' then to_jsonb(new) end)) where value<>'null'::jsonb loop
+    export:=case tg_table_name when 'rubber_exports' then (j->>'id')::uuid else (j->>'source_rubber_export_id')::uuid end;
+    if export is not null and exists(select 1 from private.individual_bonus_exports where export_id=export)
+      and not private.branch_bonus_history(export) then raise exception 'BONUS_HISTORY_LOCKED: ต้องลบผลโบนัสที่อ้างอิงทุกคนก่อนนำ REX ออกจากประวัติ'; end if;
+  end loop;
+  return null;
+end $$;
+
+
+ALTER FUNCTION "private"."guard_individual_bonus_history"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."guard_individual_bonus_truncate"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  if exists(select 1 from private.individual_bonus_exports) then raise exception 'BONUS_HISTORY_LOCKED: ยังมี REX อ้างอิงผลโบนัสรายบุคคล'; end if;
+  return null;
+end $$;
+
+
+ALTER FUNCTION "private"."guard_individual_bonus_truncate"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."guard_payment_bundle_slip"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -6158,96 +6309,10 @@ $$;
 ALTER FUNCTION "private"."history_retention_days"() OWNER TO "postgres";
 
 
--- Scheduler history has its own transaction and a single latest-result row.
-create table private.scheduler_history_cleanup_status (
-  singleton boolean primary key default true check (singleton),
-  checked_at timestamptz not null,
-  retention_days integer not null,
-  deleted_count integer not null check (deleted_count >= 0),
-  error_code text,
-  scan_after_runid bigint
-);
-alter table private.scheduler_history_cleanup_status enable row level security;
-revoke all on private.scheduler_history_cleanup_status from public, anon, authenticated;
-
-create function private.scheduler_history_cleanup_summary()
-returns jsonb language sql stable security definer set search_path = ''
-as $$
-  select jsonb_build_object('checkedAt', checked_at, 'deletedCount', deleted_count,
-    'errorCode', error_code)
-  from private.scheduler_history_cleanup_status where singleton
-$$;
-revoke all on function private.scheduler_history_cleanup_summary() from public, anon, authenticated;
-
-create function private.cleanup_scheduler_history(p_batch_size integer default 1000)
-returns integer language plpgsql security definer set search_path = '' set lock_timeout = '2s'
-as $$
-declare
-  v_cutoff_at timestamptz;
-  v_days integer;
-  v_deleted integer := 0;
-  v_error_code text;
-  v_after bigint;
-  v_last bigint;
-  v_previous_days integer;
-begin
-  if p_batch_size is null or p_batch_size not between 1 and 5000 then
-    raise exception 'HISTORY_RETENTION_BATCH_INVALID';
-  end if;
-  if not pg_try_advisory_xact_lock(hashtextextended('scheduler-history-cleanup', 0)) then
-    return 0;
-  end if;
-  -- Compatible with the app worker's NO KEY UPDATE lock. A settings save takes
-  -- FOR UPDATE and either finishes first or waits until this batch commits.
-  select retention_days into v_days from public.history_retention_settings where singleton for key share skip locked;
-  if not found then return 0; end if;
-  v_cutoff_at := private.history_retention_cutoff_date(v_days)::timestamp at time zone 'Asia/Bangkok';
-  select scan_after_runid, retention_days into v_after, v_previous_days
-  from private.scheduler_history_cleanup_status where singleton;
-  -- A shorter policy can make rows behind the cursor immediately eligible.
-  if v_days < v_previous_days then v_after := null; end if;
-
-  begin
-    -- Bound rows examined as well as rows deleted. Wrap at the end to revisit
-    -- skipped locks, rows that became terminal and newly expired history.
-    with scan_window as materialized (
-      select runid from cron.job_run_details
-      where runid >= coalesce(v_after, '-9223372036854775808'::bigint)
-        and runid is distinct from v_after
-      order by runid limit p_batch_size
-    ), doomed as (
-      select d.runid from scan_window w cross join lateral (
-        select runid from cron.job_run_details
-        where runid = w.runid and status in ('succeeded', 'failed') and start_time < v_cutoff_at
-        for update skip locked
-      ) d
-    ), deleted as (
-      delete from cron.job_run_details t using doomed d where t.runid = d.runid returning 1
-    )
-    select (select max(runid) from scan_window), (select count(*) from deleted)
-    into v_last, v_deleted;
-  exception when query_canceled or others then
-    v_deleted := 0;
-    v_error_code := sqlstate;
-    v_last := v_after;
-  end;
-
-  insert into private.scheduler_history_cleanup_status(singleton, checked_at, retention_days, deleted_count, error_code, scan_after_runid)
-  values (true, clock_timestamp(), v_days, v_deleted, v_error_code, v_last)
-  on conflict (singleton) do update set checked_at=excluded.checked_at,
-    retention_days=excluded.retention_days, deleted_count=excluded.deleted_count,
-    error_code=excluded.error_code, scan_after_runid=excluded.scan_after_runid;
-  return v_deleted;
-end
-$$;
-revoke all on function private.cleanup_scheduler_history(integer) from public, anon, authenticated;
-
-CREATE OR REPLACE FUNCTION private.history_retention_has_work(p_days integer)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO ''
-AS $function$
+CREATE OR REPLACE FUNCTION "private"."history_retention_has_work"("p_days" integer) RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
   with bounds as (
     select private.history_retention_cutoff_date(p_days) as cutoff,
       private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok' as cutoff_at
@@ -6278,38 +6343,16 @@ AS $function$
         and private.rubber_queue_history_finished_at(j) < cutoff_at)
     or private.cash_count_retention_has_work(p_days)
     or exists (select 1 from public.admin_account_audit_logs where status = 'pending' and created_at < now() - interval '24 hours')
-$function$;
+$$;
+
 
 ALTER FUNCTION "private"."history_retention_has_work"("p_days" integer) OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION private.history_scheduler_preview(p_cutoff_at timestamp with time zone)
- RETURNS TABLE(eligible_count bigint, oldest_date date)
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO ''
-AS $function$
-BEGIN
-  IF pg_relation_size('cron.job_run_details'::regclass) > 64::bigint * 1024 * 1024 THEN
-    RETURN QUERY SELECT null::bigint, null::date;
-    RETURN;
-  END IF;
-  RETURN QUERY
-    SELECT count(*), (min(d.start_time) AT TIME ZONE 'Asia/Bangkok')::date
-    FROM cron.job_run_details d
-    WHERE d.status IN ('succeeded', 'failed') AND d.start_time < p_cutoff_at;
-END
-$function$;
-
-ALTER FUNCTION private.history_scheduler_preview(timestamptz) OWNER TO postgres;
-REVOKE ALL ON FUNCTION private.history_scheduler_preview(timestamptz) FROM PUBLIC, anon, authenticated;
-
-CREATE OR REPLACE FUNCTION private.history_retention_preview_rows(p_days integer)
- RETURNS TABLE(group_key text, eligible_count bigint, oldest_date date)
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO ''
-AS $function$
+CREATE OR REPLACE FUNCTION "private"."history_retention_preview_rows"("p_days" integer) RETURNS TABLE("group_key" "text", "eligible_count" bigint, "oldest_date" "date")
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
   with bounds as (
     select private.history_retention_cutoff_date(p_days) as cutoff,
       private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok' as cutoff_at
@@ -6387,9 +6430,30 @@ AS $function$
   from keys left join groups using (group_key)
   group by keys.group_key
   order by keys.group_key
-$function$;
+$$;
+
 
 ALTER FUNCTION "private"."history_retention_preview_rows"("p_days" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."history_scheduler_preview"("p_cutoff_at" timestamp with time zone) RETURNS TABLE("eligible_count" bigint, "oldest_date" "date")
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  IF pg_relation_size('cron.job_run_details'::regclass) > 64::bigint * 1024 * 1024 THEN
+    RETURN QUERY SELECT null::bigint, null::date;
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT count(*), (min(d.start_time) AT TIME ZONE 'Asia/Bangkok')::date
+    FROM cron.job_run_details d
+    WHERE d.status IN ('succeeded', 'failed') AND d.start_time < p_cutoff_at;
+END
+$$;
+
+
+ALTER FUNCTION "private"."history_scheduler_preview"("p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."history_terminal_row_visible"("p_status" "text", "p_completed_at" timestamp with time zone) RETURNS boolean
@@ -6724,6 +6788,193 @@ $$;
 
 
 ALTER FUNCTION "private"."income_expense_submission_fingerprint"("p_payload" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."individual_bonus_calculate"("p_input" "jsonb", "p_as_of" timestamp with time zone) RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare input jsonb:=private.individual_bonus_input(p_input); employee uuid; employee_name text;
+  b jsonb; loc uuid; loc_name text; d jsonb; state text; factor numeric; ds jsonb:='[]';
+  branches jsonb:='[]'; issues jsonb:='[]'; sources jsonb; counts jsonb; gaps jsonb;
+  q numeric; pending numeric; loss numeric; age numeric; age_complete boolean; adjustment numeric;
+  loss_adjust numeric; age_adjust numeric; base numeric; rubber numeric; cash numeric; total numeric:=0; result jsonb;
+begin
+  perform private.individual_bonus_require_manager();
+  employee:=(input->>'profileId')::uuid;
+  select name into employee_name from public.profiles where id=employee and is_active;
+  if not found then raise exception 'BONUS_INVALID: ไม่พบพนักงานที่ใช้งาน'; end if;
+  for d in select value from jsonb_array_elements(input->'days') loop
+    state:=private.individual_bonus_day(employee,(d->>'date')::date,p_as_of);
+    factor:=case state when 'FULL' then 1 when 'HALF_DAY' then .5 else 0 end;
+    if factor=0 then issues:=issues||jsonb_build_array('วันทำงานไม่พร้อม: '||(d->>'date')); end if;
+    if exists(select 1 from private.individual_bonus_days where profile_id=employee and work_date=(d->>'date')::date) then
+      issues:=issues||jsonb_build_array('วันที่ยืนยันโบนัสแล้ว: '||(d->>'date')); end if;
+    ds:=ds||jsonb_build_array(d||jsonb_build_object('status',state,'factor',factor));
+  end loop;
+  for b in select value from jsonb_array_elements(input->'branches') loop
+    loc:=(b->>'locationId')::uuid;
+    select name into loc_name from public.locations where id=loc and is_active;
+    if not found then raise exception 'BONUS_INVALID: สาขาไม่พร้อมใช้งาน'; end if;
+    with days as (select (v->>'date')::date work_date,(v->>'factor')::numeric f from jsonb_array_elements(ds) v where v->>'locationId'=loc::text),
+    rows as (
+      select rb.id,coalesce(rb.server_bill_no,rb.bill_no) bill_no,rb.bill_date,rb.net_weight,rb.net_weight*days.f weight,
+        e.id export_id,e.export_no,e.location_id export_location,e.age_cutoff_at,
+        case when e.original_weight_total>0 and e.current_weight>0 and e.current_weight<=e.original_weight_total
+          then (e.original_weight_total-e.current_weight)/e.original_weight_total*100 end loss,
+        case when e.age_cutoff_at is not null then private.rubber_export_item_age_hours(
+          i.bill_date,i.age_source_at,i.carried_age_hours,e.age_cutoff_at) end age_hours,i.age_is_estimated,
+        private.rubber_bill_is_export_reportable(rb.id) and not private.rubber_bill_has_pending_approval(rb.id)
+          and i.id is not null and private.branch_bonus_history(e.id)
+          and e.current_weight>0 and e.current_weight<=e.original_weight_total
+          and i.net_weight=rb.net_weight ready
+      from days join public.rubber_bills rb on rb.location_id=loc and rb.bill_date=days.work_date
+        and rb.record_status='active' and rb.source_rubber_export_id is null
+        and (rb.net_weight>0 or rb.weight>0)
+      left join public.rubber_export_items i on i.location_id=loc and i.source_bill_id=rb.id and i.active
+      left join public.rubber_exports e on e.id=i.export_id
+    ) select coalesce(jsonb_agg(jsonb_build_object('id',id,'billNo',bill_no,'date',bill_date,'netWeight',net_weight,
+        'weight',weight,'exportId',export_id,'exportNo',export_no,'exportLocationId',export_location,
+        'loss',r.loss,'ageHours',age_hours,'ageCutoffAt',age_cutoff_at,'ageEstimated',age_is_estimated,
+        'ready',coalesce(ready,false)) order by bill_date,id),'[]'::jsonb),
+      coalesce(sum(weight),0),coalesce(sum(weight) filter(where not coalesce(ready,false)),0),
+      sum(weight*r.loss)/nullif(sum(weight),0),sum(weight*age_hours)/nullif(sum(weight),0)/24,
+      coalesce(bool_and(age_hours is not null and age_hours>=0),true)
+      into sources,q,pending,loss,age,age_complete from rows r;
+    if exists(select 1 from jsonb_array_elements(sources) v where not (v->>'ready')::boolean) then
+      issues:=issues||jsonb_build_array('รอผลส่งออกครบทุกบิล: '||loc_name); end if;
+    if q>0 and (b->>'ageWeight')::numeric>0 and not age_complete then
+      issues:=issues||jsonb_build_array('อายุยางไม่ครบ: '||loc_name); end if;
+    -- Completed count date, never cutoff date or checker identity. Cap by day.
+    select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'date',v->>'date','countNo',c.count_no) order by c.created_at,c.id),'[]'::jsonb)
+      into counts from jsonb_array_elements(ds) v join public.cash_counts c
+      on c.location_id=loc and c.created_by_user_id=employee and c.status='active'
+      and c.created_at>=((v->>'date')::date::timestamp at time zone 'Asia/Bangkok')
+      and c.created_at<(((v->>'date')::date+1)::timestamp at time zone 'Asia/Bangkok')
+      where v->>'locationId'=loc::text and (v->>'factor')::numeric>0;
+    select coalesce(jsonb_agg(jsonb_build_object('date',g.business_date,'kind',g.kind) order by g.business_date,g.kind),'[]'::jsonb)
+      into gaps from private.branch_bonus_source_gaps g where g.location_id=loc and g.kind in ('purchase','count')
+      and exists(select 1 from jsonb_array_elements(ds) v where v->>'locationId'=loc::text and (v->>'date')::date=g.business_date);
+    if gaps<>'[]'::jsonb then issues:=issues||jsonb_build_array('ข้อมูลต้นทางไม่ครบ: '||loc_name); end if;
+    loss_adjust:=case when q>0 and (b->>'lossWeight')::numeric>0 then private.individual_bonus_tier(
+      ((b->>'lossTarget')::numeric-loss)/(b->>'lossTarget')::numeric*100) else 0 end;
+    age_adjust:=case when q>0 and age_complete and (b->>'ageWeight')::numeric>0 then private.individual_bonus_tier(
+      (age-(b->>'ageTarget')::numeric)/(b->>'ageTarget')::numeric*100) else 0 end;
+    adjustment:=coalesce(loss_adjust,0)*(b->>'lossWeight')::numeric/100+coalesce(age_adjust,0)*(b->>'ageWeight')::numeric/100;
+    base:=round(q*(b->>'rate')::numeric,2);
+    rubber:=round(q*(b->>'rate')::numeric*(1+adjustment/100),2);
+    select count(distinct v->>'date')*(b->>'countRate')::numeric into cash from jsonb_array_elements(counts) v;
+    total:=total+rubber+cash;
+    branches:=branches||jsonb_build_array(jsonb_build_object('locationId',loc,'locationName',loc_name,'settings',b,
+      'days',(select jsonb_agg(v order by v->>'date') from jsonb_array_elements(ds) v where v->>'locationId'=loc::text),
+      'purchases',sources,'counts',counts,'gaps',gaps,'weight',q,'pendingWeight',pending,'lossActual',loss,'ageActual',age,
+      'lossAdjustment',loss_adjust,'ageAdjustment',age_adjust,'adjustment',adjustment,
+      'base',base,'rubberAmount',rubber,'countAmount',cash,'amount',rubber+cash,
+      'countDays',(select count(distinct v->>'date') from jsonb_array_elements(counts) v)));
+  end loop;
+  if total>9999999999.99 then issues:=issues||jsonb_build_array('ยอดโบนัสเกินขอบเขตที่รองรับ'); end if;
+  result:=jsonb_build_object('input',input,'profileId',employee,'profileName',employee_name,'branches',branches,
+    'days',ds,'amount',total,'formulaVersion','individual-bonus-v1','canConfirm',issues='[]'::jsonb,'issues',issues);
+  return result||jsonb_build_object('asOf',p_as_of,'fingerprint',md5(result::text));
+end $$;
+
+
+ALTER FUNCTION "private"."individual_bonus_calculate"("p_input" "jsonb", "p_as_of" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."individual_bonus_day"("p_profile" "uuid", "p_day" "date", "p_as_of" timestamp with time zone) RETURNS "text"
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select case
+    when not exists(select 1 from public.time_payroll_active_periods a where a.profile_id=p_profile
+      and a.start_on<=p_day and (a.end_on is null or a.end_on>=p_day)) then 'INACTIVE'
+    when p_day>(p_as_of at time zone 'Asia/Bangkok')::date or (p_day=(p_as_of at time zone 'Asia/Bangkok')::date
+      and (p_as_of at time zone 'Asia/Bangkok')::time<(select workday_end_time from private.effective_time_payroll_settings())) then 'PENDING'
+    else coalesce((select status from public.time_payroll_attendance_exceptions where profile_id=p_profile and work_date=p_day),'FULL') end;
+$$;
+
+
+ALTER FUNCTION "private"."individual_bonus_day"("p_profile" "uuid", "p_day" "date", "p_as_of" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."individual_bonus_input"("p_input" "jsonb") RETURNS "jsonb"
+    LANGUAGE "plpgsql" IMMUTABLE
+    SET "search_path" TO ''
+    AS $_$
+declare d jsonb; b jsonb; ds jsonb; bs jsonb; k text; n numeric;
+begin
+  if jsonb_typeof(p_input) is distinct from 'object' or p_input - array['profileId','days','branches'] <> '{}'::jsonb
+    or jsonb_typeof(p_input->'days') is distinct from 'array' or jsonb_typeof(p_input->'branches') is distinct from 'array'
+    or not coalesce(p_input->>'profileId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',false) then
+    raise exception 'BONUS_INVALID: ข้อมูลประเมินไม่ถูกต้อง'; end if;
+  if jsonb_array_length(p_input->'days') not between 1 and 366
+    or jsonb_array_length(p_input->'branches') not between 1 and 50 then raise exception 'BONUS_INVALID: เลือกได้ไม่เกิน 366 วัน และ 50 สาขา'; end if;
+  for d in select value from jsonb_array_elements(p_input->'days') loop
+    if jsonb_typeof(d) is distinct from 'object' or d-array['date','locationId']<>'{}'::jsonb
+      or not coalesce(d->>'date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$',false)
+      or to_char((d->>'date')::date,'YYYY-MM-DD')<>d->>'date'
+      or not coalesce(d->>'locationId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',false) then
+      raise exception 'BONUS_INVALID: วันหรือสาขาไม่ถูกต้อง'; end if;
+  end loop;
+  if (select count(distinct value->>'date') from jsonb_array_elements(p_input->'days'))<>jsonb_array_length(p_input->'days') then
+    raise exception 'BONUS_INVALID: หนึ่งวันเลือกได้หนึ่งสาขา'; end if;
+  for b in select value from jsonb_array_elements(p_input->'branches') loop
+    if jsonb_typeof(b) is distinct from 'object' or b-array['locationId','rate','countRate','lossTarget','ageTarget','lossWeight','ageWeight']<>'{}'::jsonb
+      or not coalesce(b->>'locationId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',false) then
+      raise exception 'BONUS_INVALID: ค่ารายสาขาไม่ถูกต้อง'; end if;
+    foreach k in array array['rate','countRate','lossWeight','ageWeight','lossTarget','ageTarget'] loop
+      if jsonb_typeof(b->k) is distinct from 'number' then raise exception 'BONUS_INVALID: กรุณากรอกตัวเลข'; end if;
+      n:=(b->>k)::numeric;
+      if n<0 or n>99999999.99 or n<>round(n,2) or n::text in ('NaN','Infinity','-Infinity') then
+        raise exception 'BONUS_INVALID: ตัวเลขต้องไม่ติดลบและไม่เกินสองตำแหน่ง'; end if;
+    end loop;
+    if (b->>'rate')::numeric>1000 or (b->>'lossWeight')::numeric+(b->>'ageWeight')::numeric<>100
+      or ((b->>'lossWeight')::numeric>0 and (b->>'lossTarget')::numeric<=0)
+      or ((b->>'ageWeight')::numeric>0 and (b->>'ageTarget')::numeric<=0) then
+      raise exception 'BONUS_INVALID: ตรวจอัตรา เป้า และสัดส่วนรวม 100%%'; end if;
+  end loop;
+  select jsonb_agg(jsonb_build_object('date',value->>'date','locationId',(value->>'locationId')::uuid) order by value->>'date') into ds
+    from jsonb_array_elements(p_input->'days');
+  select jsonb_agg(value||jsonb_build_object('locationId',(value->>'locationId')::uuid) order by (value->>'locationId')::uuid) into bs
+    from jsonb_array_elements(p_input->'branches');
+  if (select count(distinct (value->>'locationId')::uuid) from jsonb_array_elements(bs))<>jsonb_array_length(bs)
+    or exists(select 1 from jsonb_array_elements(ds) x where not exists(select 1 from jsonb_array_elements(bs) y where x->>'locationId'=y->>'locationId'))
+    or exists(select 1 from jsonb_array_elements(bs) x where not exists(select 1 from jsonb_array_elements(ds) y where x->>'locationId'=y->>'locationId')) then
+    raise exception 'BONUS_INVALID: สาขาต้องตรงกับวันที่เลือก'; end if;
+  return jsonb_build_object('profileId',(p_input->>'profileId')::uuid,'days',ds,'branches',bs);
+exception when invalid_text_representation or datetime_field_overflow or numeric_value_out_of_range then
+  raise exception 'BONUS_INVALID: รูปแบบข้อมูลไม่ถูกต้อง';
+end $_$;
+
+
+ALTER FUNCTION "private"."individual_bonus_input"("p_input" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."individual_bonus_require_manager"() RETURNS "void"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  if auth.uid() is null or not coalesce(public.can_access_super_admin_features(),false) then
+    raise exception 'BONUS_FORBIDDEN: ไม่มีสิทธิ์จัดการโบนัส';
+  end if;
+end $$;
+
+
+ALTER FUNCTION "private"."individual_bonus_require_manager"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."individual_bonus_tier"("p_relative" numeric) RETURNS numeric
+    LANGUAGE "sql" IMMUTABLE
+    SET "search_path" TO ''
+    AS $$
+  select case when p_relative>=20 then 20 when p_relative>=5 then 10
+    when p_relative<=-20 then -20 when p_relative<=-5 then -10 else 0 end::numeric;
+$$;
+
+
+ALTER FUNCTION "private"."individual_bonus_tier"("p_relative" numeric) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."is_active_user"() RETURNS boolean
@@ -9931,6 +10182,33 @@ $$;
 ALTER FUNCTION "private"."rubber_actor_active"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select exists(select 1 from public.rubber_bill_approval_requests
+    where id=p_request and private.rubber_actor_can_approve(location_id))
+$$;
+
+
+ALTER FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select private.rubber_actor_location(p_location)
+    and exists(select 1 from public.locations where id=p_location and is_active)
+    and (private.rubber_actor_manager() or exists(
+      select 1 from public.profiles where id=(select private.rubber_execution_actor())
+        and is_active and role='admin' and can_approve_rubber_bills))
+$$;
+
+
+ALTER FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."rubber_actor_location"("p_location" "uuid") RETURNS boolean
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -10639,6 +10917,19 @@ end $$;
 
 
 ALTER FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."scheduler_history_cleanup_summary"() RETURNS "jsonb"
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select jsonb_build_object('checkedAt', checked_at, 'deletedCount', deleted_count,
+    'errorCode', error_code)
+  from private.scheduler_history_cleanup_status where singleton
+$$;
+
+
+ALTER FUNCTION "private"."scheduler_history_cleanup_summary"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."sms_access_allowed"() RETURNS boolean
@@ -12537,54 +12828,6 @@ $$;
 ALTER FUNCTION "private"."withdrawal_closed_floor"("p_withdrawal_id" "uuid") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."update_super_admin_self_name"("p_name" "text") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare actor public.profiles%rowtype; normalized text; audit_id uuid;
-begin
-  select * into actor from public.profiles where id=auth.uid() for update;
-  if actor.id is null or actor.role<>'super_admin' or not actor.is_active
-      or not private.is_active_user() then
-    raise exception 'FORBIDDEN: เฉพาะ Super Admin เท่านั้นที่แก้ชื่อบัญชีตัวเองได้';
-  end if;
-  normalized := btrim(regexp_replace(replace(coalesce(p_name,''),chr(65279),' '), '[[:space:]]+', ' ', 'g'));
-  if normalized='' or char_length(normalized)>100 then
-    raise exception 'ADMIN_PROFILE_INVALID: ชื่อต้องมี 1-100 ตัวอักษร';
-  end if;
-  update public.profiles set name=normalized, updated_at=now() where id=actor.id;
-  insert into public.admin_account_audit_logs(
-    actor_user_id,target_user_id,action,status,old_data,new_data,completed_at
-  ) values (actor.id,actor.id,'profile_update','succeeded',
-    jsonb_build_object('name',actor.name),jsonb_build_object('name',normalized),now())
-  returning id into audit_id;
-  return jsonb_build_object('id',actor.id,'name',normalized,'auditId',audit_id);
-end $$;
-
-
-ALTER FUNCTION "public"."update_super_admin_self_name"("p_name" "text") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-begin
-  perform 1 from public.profiles where id=auth.uid() for share;
-  if not private.is_active_user() or not private.can_access_super_admin_features() then
-    raise exception 'FORBIDDEN: ไม่มีสิทธิ์จัดการสิทธิ์อนุมัติบิลยาง';
-  end if;
-  if p_enabled is null then raise exception 'ADMIN_PROFILE_INVALID: ต้องระบุสิทธิ์'; end if;
-  update public.profiles set can_approve_rubber_bills=p_enabled, updated_at=now()
-  where id=p_user_id and role='admin' and is_active and not can_access_super_admin_features;
-  if not found then raise exception 'FORBIDDEN: ต้องเป็น Admin ที่ใช้งานอยู่และไม่ใช่ System Manager'; end if;
-  return p_enabled;
-end $$;
-
-
-ALTER FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "public"."activate_exception_attendance"() RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -13931,6 +14174,49 @@ end $$;
 
 
 ALTER FUNCTION "public"."confirm_branch_bonus_batch"("p_location" "uuid", "p_id" "uuid", "p_review" "text", "p_periods" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_input" "jsonb", "p_expected" "text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $_$
+declare input jsonb:=private.individual_bonus_input(p_input); employee uuid; snap jsonb;
+  receipt private.individual_bonus_receipts%rowtype; fingerprint text; locations uuid[];
+begin
+  perform private.individual_bonus_require_manager();
+  if p_id is null or p_expected is null or p_expected !~ '^[a-f0-9]{32}$' then raise exception 'BONUS_INVALID: ข้อมูลยืนยันไม่ถูกต้อง'; end if;
+  fingerprint:=md5(jsonb_build_object('input',input,'expected',p_expected)::text);
+  perform pg_advisory_xact_lock(hashtextextended('individual-bonus-request:'||p_id::text,0));
+  select * into receipt from private.individual_bonus_receipts where id=p_id;
+  if found then
+    if receipt.actor_id<>auth.uid() or receipt.fingerprint<>fingerprint then raise exception 'BONUS_CONFLICT: คำขอเดิมมีข้อมูลต่างกัน'; end if;
+    if receipt.bonus_id is null then raise exception 'BONUS_CONFLICT: ผลโบนัสนี้ถูกลบแล้ว กรุณาเริ่มใหม่'; end if;
+    return public.get_individual_bonus(receipt.bonus_id);
+  end if;
+  employee:=(input->>'profileId')::uuid;
+  -- Share the attendance writers' fence; don't invent a separate employee lock.
+  perform pg_advisory_xact_lock(hashtextextended('time-payroll-attendance:'||employee::text,0));
+  select array_agg((v->>'locationId')::uuid order by v->>'locationId') into locations from jsonb_array_elements(input->'branches') v;
+  perform private.lock_report_locations(locations);
+  -- STABLE calculator observes one statement snapshot at this capture point.
+  snap:=private.individual_bonus_calculate(input,clock_timestamp());
+  if snap->>'fingerprint'<>p_expected then raise exception 'BONUS_SOURCE_CHANGED: ข้อมูลเปลี่ยนแล้ว กรุณาคำนวณและตรวจยอดใหม่'; end if;
+  if not (snap->>'canConfirm')::boolean then raise exception 'BONUS_INVALID: %',
+    (select string_agg(value,'; ') from jsonb_array_elements_text(snap->'issues')); end if;
+  snap:=snap||jsonb_build_object('createdByName',(select name from public.profiles where id=auth.uid()));
+  insert into public.individual_bonuses(id,profile_id,snapshot,created_by) values(p_id,employee,snap,auth.uid());
+  insert into private.individual_bonus_days(bonus_id,profile_id,work_date,location_id)
+    select p_id,employee,(v->>'date')::date,(v->>'locationId')::uuid from jsonb_array_elements(input->'days') v;
+  insert into private.individual_bonus_exports(bonus_id,export_id)
+    select distinct p_id,(p->>'exportId')::uuid from jsonb_array_elements(snap->'branches') b
+    cross join lateral jsonb_array_elements(b->'purchases') p where p->>'exportId' is not null;
+  insert into private.individual_bonus_receipts values(p_id,auth.uid(),fingerprint,p_id);
+  return public.get_individual_bonus(p_id);
+exception when unique_violation then raise exception 'BONUS_CONFLICT: วันของพนักงานนี้ถูกยืนยันแล้ว กรุณาตรวจใหม่';
+end $_$;
+
+
+ALTER FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_input" "jsonb", "p_expected" "text") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") RETURNS "jsonb"
@@ -15962,23 +16248,29 @@ declare
   v_decider_phone text;
   v_locked_location_id uuid;
   v_locked_transfer_id uuid;
+  v_locked_target_location_id uuid;
+  v_comment text := nullif(btrim(p_comment), '');
 begin
   if not private.is_active_user() or not private.can_access_super_admin_features() then
     raise exception 'เฉพาะผู้จัดการระบบเท่านั้นที่อนุมัติหรือปฏิเสธได้';
   end if;
-  if p_decision not in ('approved', 'rejected') then
+  if p_decision is null or p_decision not in ('approved', 'rejected') then
     raise exception 'คำตัดสินไม่ถูกต้อง';
+  end if;
+  if char_length(v_comment) > 500 then
+    raise exception 'เหตุผลยาวเกินไป';
   end if;
 
   if p_decision = 'approved' then
-    select request.location_id, request.transfer_id
-    into v_locked_location_id, v_locked_transfer_id
+    select request.location_id, request.transfer_id, transfer.target_location_id
+    into v_locked_location_id, v_locked_transfer_id, v_locked_target_location_id
     from public.branch_transfer_delete_requests request
+    join public.money_transfers transfer on transfer.id = request.transfer_id
     where request.id = p_request_id;
     if v_locked_location_id is null or v_locked_transfer_id is null then
       raise exception 'ไม่พบคำขอลบรายการโอนเงิน';
     end if;
-    perform private.lock_report_locations(array[v_locked_location_id]);
+    perform private.lock_report_locations(array[v_locked_location_id, v_locked_target_location_id]);
   end if;
 
   select * into v_request
@@ -16006,6 +16298,10 @@ begin
     if v_transfer.id is null or v_transfer.record_status = 'deleted' then
       raise exception 'ไม่พบรายการโอนเงินต้นทาง';
     end if;
+    if v_transfer.location_id is distinct from v_locked_location_id
+      or v_transfer.target_location_id is distinct from v_locked_target_location_id then
+      raise exception 'คำขอลบถูกแก้ไขแล้ว กรุณาลองใหม่';
+    end if;
     if public.report_lock_no(v_transfer) is not null then
       raise exception 'MT_REPORT_LOCKED: รายการถูกล็อกโดยรายงาน';
     end if;
@@ -16023,7 +16319,7 @@ begin
     decided_by_name = coalesce(v_decider_name, ''),
     decided_by_phone = coalesce(v_decider_phone, ''),
     decided_at = statement_timestamp(),
-    decision_comment = nullif(btrim(p_comment), ''),
+    decision_comment = v_comment,
     updated_at = statement_timestamp()
   where request.id = p_request_id;
 
@@ -16150,7 +16446,7 @@ begin
     return jsonb_build_object('status', 'failed', 'errorMessage', 'เฉพาะผู้จัดการระบบเท่านั้นที่อนุมัติหรือปฏิเสธได้');
   end if;
 
-  if p_decision not in ('approved', 'rejected') then
+  if p_decision is null or p_decision not in ('approved', 'rejected') then
     return jsonb_build_object('status', 'failed', 'errorMessage', 'Invalid decision');
   end if;
 
@@ -17371,6 +17667,26 @@ $$;
 ALTER FUNCTION "public"."delete_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."delete_individual_bonus"("p_id" "uuid") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare employee uuid; locations uuid[];
+begin
+  perform private.individual_bonus_require_manager();
+  select profile_id into employee from public.individual_bonuses where id=p_id;
+  if employee is null then return jsonb_build_object('deleted',true); end if;
+  perform pg_advisory_xact_lock(hashtextextended('time-payroll-attendance:'||employee::text,0));
+  select array_agg(distinct location_id order by location_id) into locations from private.individual_bonus_days where bonus_id=p_id;
+  perform private.lock_report_locations(locations);
+  delete from public.individual_bonuses where id=p_id;
+  return jsonb_build_object('deleted',true);
+end $$;
+
+
+ALTER FUNCTION "public"."delete_individual_bonus"("p_id" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."delete_money_transfer"("p_transfer_id" "uuid") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -17422,41 +17738,39 @@ begin
 
   select transfer.location_id into v_locked_location_id
   from public.money_transfers transfer
-  where transfer.id = p_transfer_id;
+  where transfer.id = p_transfer_id
+    and private.can_access_location(transfer.location_id);
+  if not found then
+    raise exception 'MONEY_TRANSFER_DELETE_FORBIDDEN';
+  end if;
+  perform private.lock_report_locations(array[v_locked_location_id]);
 
-  if found then
-    if not private.can_access_location(v_locked_location_id) then
-      raise exception 'MONEY_TRANSFER_DELETE_FORBIDDEN';
-    end if;
-    perform private.lock_report_locations(array[v_locked_location_id]);
+  select * into v_transfer
+  from public.money_transfers transfer
+  where transfer.id = p_transfer_id
+    and private.can_access_location(transfer.location_id)
+  for update;
+  if not found then
+    raise exception 'MONEY_TRANSFER_DELETE_FORBIDDEN';
+  end if;
+  if v_transfer.location_id is distinct from v_locked_location_id then
+    raise exception 'MT_REVISION_CONFLICT: ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่';
+  end if;
 
-    select * into v_transfer
-    from public.money_transfers transfer
-    where transfer.id = p_transfer_id
-    for update;
+  if v_transfer.record_status <> 'deleted'
+    and v_transfer.transfer_type = 'branch'
+    and v_transfer.branch_receipt_contract_version = 1
+    and v_transfer.branch_receipt_status = 'pending_receipt'
+    and v_transfer.created_by_user_id is distinct from auth.uid()
+    and (v_transfer.created_by_user_id is null or not private.can_access_super_admin_features()) then
+    raise exception 'MT_DELETE_CREATOR_ONLY: เฉพาะผู้สร้างรายการเท่านั้นที่ลบได้';
+  end if;
 
-    if v_transfer.location_id is distinct from v_locked_location_id then
-      raise exception 'MT_REVISION_CONFLICT: ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่';
-    end if;
-
-    if v_transfer.id is not null
-      and v_transfer.record_status <> 'deleted'
-      and v_transfer.transfer_type = 'branch'
-      and v_transfer.branch_receipt_contract_version = 1
-      and v_transfer.branch_receipt_status = 'pending_receipt'
-      and v_transfer.created_by_user_id is distinct from auth.uid() then
-      raise exception 'MT_DELETE_CREATOR_ONLY: เฉพาะผู้สร้างรายการเท่านั้นที่ลบได้';
-    end if;
-
-    if v_transfer.id is not null
-      and v_transfer.record_status <> 'deleted'
-      and v_transfer.transfer_type = 'branch'
-      and not (
-        v_transfer.branch_receipt_contract_version = 1
-        and v_transfer.branch_receipt_status = 'pending_receipt'
-      ) then
-      raise exception 'MT_BRANCH_DELETE_REQUEST_REQUIRED: รายการที่รับเงินแล้วต้องส่งคำขอลบให้ผู้จัดการระบบ';
-    end if;
+  if v_transfer.record_status <> 'deleted'
+    and v_transfer.transfer_type = 'branch'
+    and v_transfer.branch_receipt_contract_version = 1
+    and v_transfer.branch_receipt_status is distinct from 'pending_receipt' then
+    raise exception 'MT_BRANCH_DELETE_REQUEST_REQUIRED: รายการที่รับเงินแล้วต้องส่งคำขอลบให้ผู้จัดการระบบ';
   end if;
 
   return public.delete_money_transfer_before_branch_receipt(p_transfer_id, p_expected_revision);
@@ -17488,7 +17802,7 @@ begin
   end if;
 
   if v_transfer.transfer_type = 'branch'
-    and v_transfer.target_location_id is distinct from v_transfer.location_id
+    and v_transfer.branch_receipt_contract_version is distinct from 1
   then
     raise exception 'MT_LEGACY_BRANCH_READ_ONLY: รายการโอนระหว่างสาขารุ่นเดิมลบไม่ได้';
   end if;
@@ -19862,9 +20176,10 @@ $$;
 ALTER FUNCTION "public"."get_export_vehicle_weigh_bill_options"("p_location_id" "uuid", "p_wex_id" "uuid") OWNER TO "postgres";
 
 
-create or replace function public.get_history_cleanup_status()
-returns jsonb language plpgsql stable security definer set search_path = ''
-as $$
+CREATE OR REPLACE FUNCTION "public"."get_history_cleanup_status"() RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
 begin
   if not private.is_active_user() or not private.can_access_super_admin_features() then
     raise exception 'FORBIDDEN: ไม่มีสิทธิ์จัดการระยะเก็บประวัติ';
@@ -19881,12 +20196,10 @@ $$;
 ALTER FUNCTION "public"."get_history_cleanup_status"() OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION public.get_history_retention_overview(p_retention_days integer DEFAULT NULL::integer)
- RETURNS jsonb
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO ''
-AS $function$
+CREATE OR REPLACE FUNCTION "public"."get_history_retention_overview"("p_retention_days" integer DEFAULT NULL::integer) RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
 declare
   v_settings public.history_retention_settings%rowtype;
   v_requested integer;
@@ -19923,7 +20236,7 @@ begin
     'schedulerCleanup', private.scheduler_history_cleanup_summary()
   );
 end
-$function$;
+$$;
 
 
 ALTER FUNCTION "public"."get_history_retention_overview"("p_retention_days" integer) OWNER TO "postgres";
@@ -21388,6 +21701,59 @@ $_$;
 ALTER FUNCTION "public"."get_income_expense_operational_feed_on_demand"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."get_individual_bonus"("p_id" "uuid") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result jsonb;
+begin
+  perform private.individual_bonus_require_manager();
+  select snapshot||jsonb_build_object('id',id,'createdAt',created_at) into result from public.individual_bonuses where id=p_id;
+  if result is null then raise exception 'BONUS_NOT_FOUND: ไม่พบผลโบนัส'; end if;
+  return result;
+end $$;
+
+
+ALTER FUNCTION "public"."get_individual_bonus"("p_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_individual_bonus_context"("p_profile" "uuid" DEFAULT NULL::"uuid", "p_month" "text" DEFAULT NULL::"text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $_$
+declare month date; calendar jsonb:='[]';
+begin
+  perform private.individual_bonus_require_manager();
+  if p_month is not null then
+    if p_month !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then raise exception 'BONUS_INVALID: เดือนไม่ถูกต้อง'; end if;
+    month:=(p_month||'-01')::date;
+  else month:=date_trunc('month',statement_timestamp() at time zone 'Asia/Bangkok')::date; end if;
+  if p_profile is not null then
+    if not exists(select 1 from public.profiles where id=p_profile and is_active) then raise exception 'BONUS_INVALID: ไม่พบพนักงาน'; end if;
+    select jsonb_agg(jsonb_build_object('date',day::date,'status',private.individual_bonus_day(p_profile,day::date,statement_timestamp()),
+      'bonusId',used.bonus_id,'locationId',used.location_id,'purchases',coalesce((
+        select jsonb_agg(jsonb_build_object('locationId',x.location_id,'weight',x.weight,'pendingWeight',x.pending_weight)) from (
+          select rb.location_id,sum(rb.net_weight) weight,sum(rb.net_weight) filter(where not exists(
+            select 1 from public.rubber_export_items i join public.rubber_exports e on e.id=i.export_id
+              where i.source_bill_id=rb.id and i.location_id=rb.location_id and i.active
+              and private.branch_bonus_history(e.id) and e.current_weight>0 and e.current_weight<=e.original_weight_total)) pending_weight
+          from public.rubber_bills rb where rb.bill_date=day::date and rb.record_status='active'
+            and rb.source_rubber_export_id is null and rb.net_weight>0 group by rb.location_id
+        ) x),'[]'::jsonb)) order by day)
+      into calendar from generate_series(month,month+interval '1 month'-interval '1 day',interval '1 day') day
+      left join private.individual_bonus_days used on used.profile_id=p_profile and used.work_date=day::date;
+  end if;
+  return jsonb_build_object('month',to_char(month,'YYYY-MM'),'calendar',calendar,
+    'employees',(select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'name',p.name) order by p.name,p.id),'[]'::jsonb)
+      from public.profiles p where p.is_active and exists(select 1 from public.time_payroll_active_periods a where a.profile_id=p.id)),
+    'locations',(select coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id),'[]'::jsonb) from public.locations where is_active));
+exception when datetime_field_overflow then raise exception 'BONUS_INVALID: เดือนไม่ถูกต้อง';
+end $_$;
+
+
+ALTER FUNCTION "public"."get_individual_bonus_context"("p_profile" "uuid", "p_month" "text") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."get_money_transfer_detail"("p_transfer_id" "uuid") RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -21400,9 +21766,10 @@ begin
     raise exception 'Money transfer module access denied';
   end if;
   select * into v_transfer from public.money_transfers transfer
-  where transfer.id = p_transfer_id and transfer.record_status <> 'deleted';
+  where transfer.id = p_transfer_id
+    and transfer.record_status <> 'deleted'
+    and private.can_access_location(transfer.location_id);
   if v_transfer.id is null then raise exception 'Money transfer not found'; end if;
-  if not private.can_access_location(v_transfer.location_id) then raise exception 'Location access denied'; end if;
   select to_jsonb(v_transfer) || jsonb_build_object(
     'report_lock_no', public.report_lock_no(v_transfer),
     'rubber_export_no', (select export.export_no from public.rubber_exports export where export.id = v_transfer.rubber_export_id),
@@ -21599,17 +21966,20 @@ CREATE OR REPLACE FUNCTION "public"."get_money_transfer_receipt_source_details"(
     SET "search_path" TO ''
     AS $$
 declare
-  v_location_id uuid;
   v_items jsonb;
 begin
   if not private.is_active_user() or not private.can_access_money_transfer_module() then
     raise exception 'Money transfer module access denied';
   end if;
-  select t.location_id into v_location_id
-  from public.money_transfers t
-  where t.id = p_transfer_id and t.record_status <> 'deleted';
-  if v_location_id is null then raise exception 'Money transfer not found'; end if;
-  if not private.can_access_location(v_location_id) then raise exception 'Location access denied'; end if;
+  if not exists (
+    select 1
+    from public.money_transfers t
+    where t.id = p_transfer_id
+      and t.record_status <> 'deleted'
+      and private.can_access_location(t.location_id)
+  ) then
+    raise exception 'Money transfer not found';
+  end if;
 
   select coalesce(jsonb_agg(jsonb_build_object(
     'itemId', i.id,
@@ -24163,6 +24533,27 @@ end $$;
 ALTER FUNCTION "public"."list_cash_count_alert_groups"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."list_individual_bonuses"("p_before" timestamp with time zone DEFAULT NULL::timestamp with time zone, "p_before_id" "uuid" DEFAULT NULL::"uuid") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result jsonb;
+begin
+  perform private.individual_bonus_require_manager();
+  if (p_before is null)<>(p_before_id is null) then raise exception 'BONUS_INVALID: หน้ารายการไม่ถูกต้อง'; end if;
+  with page as (select id,created_at,snapshot from public.individual_bonuses
+    where p_before is null or (created_at,id)<(p_before,p_before_id) order by created_at desc,id desc limit 51)
+  select jsonb_build_object('rows',coalesce((select jsonb_agg(row order by created_at desc,id desc) from
+    (select id,created_at,jsonb_build_object('id',id,'createdAt',created_at,'profileName',snapshot->>'profileName',
+      'amount',snapshot->'amount','days',snapshot->'days') row from page order by created_at desc,id desc limit 50) rows),'[]'::jsonb),
+    'hasMore',(select count(*)>50 from page)) into result;
+  return result;
+end $$;
+
+
+ALTER FUNCTION "public"."list_individual_bonuses"("p_before" timestamp with time zone, "p_before_id" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."list_rubber_approval_groups"() RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -24488,6 +24879,17 @@ end $$;
 
 
 ALTER FUNCTION "public"."preview_branch_bonus_batch"("p_location" "uuid", "p_review" "text", "p_periods" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."preview_individual_bonus"("p_input" "jsonb") RETURNS "jsonb"
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select private.individual_bonus_calculate(p_input,statement_timestamp());
+$$;
+
+
+ALTER FUNCTION "public"."preview_individual_bonus"("p_input" "jsonb") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."preview_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) RETURNS "jsonb"
@@ -24858,7 +25260,7 @@ begin
 
   if v_transfer.id is null or v_transfer.record_status = 'deleted'
     or v_transfer.transfer_type <> 'branch'
-    or v_transfer.branch_receipt_contract_version <> 1 then
+    or v_transfer.branch_receipt_contract_version is distinct from 1 then
     raise exception 'MT_NOT_FOUND: ไม่พบรายการโอนเงินรอยืนยัน';
   end if;
   if v_transfer.target_location_id is distinct from v_target_location_id then
@@ -24866,6 +25268,16 @@ begin
   end if;
   if not private.can_access_location(v_transfer.target_location_id) then
     raise exception 'MT_LOCATION_DENIED: ไม่มีสิทธิ์เข้าถึงสาขาผู้รับ';
+  end if;
+  if v_transfer.location_id is distinct from v_transfer.target_location_id then
+    raise exception 'MT_BRANCH_TARGET_MISMATCH: รายการโอนให้สาขาต้องเป็นของสาขาผู้รับ';
+  end if;
+  if not exists (
+    select 1
+    from public.money_transfer_slips slip
+    where slip.transfer_id = v_transfer.id
+  ) then
+    raise exception 'MT_SLIP_REQUIRED: ต้องมีสลิปอย่างน้อยหนึ่งใบก่อนยืนยันรับเงิน';
   end if;
 
   if v_transfer.branch_receipt_status = 'received' then
@@ -24876,14 +25288,18 @@ begin
     raise exception 'MT_REVISION_CONFLICT: ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่';
   end if;
 
-  select profile.name into v_actor_name
+  -- Use the same whitespace as String.trim() in the receipt route.
+  select nullif(btrim(
+    profile.name,
+    U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'
+  ), '') into v_actor_name
   from public.profiles profile
   where profile.id = auth.uid();
 
   update public.money_transfers transfer set
     branch_receipt_status = 'received',
     branch_received_by_user_id = auth.uid(),
-    branch_received_by_name = coalesce(nullif(btrim(v_actor_name), ''), 'ผู้ใช้งาน'),
+    branch_received_by_name = coalesce(v_actor_name, 'ผู้ใช้งาน'),
     branch_received_at = statement_timestamp(),
     accounting_date = (statement_timestamp() at time zone 'Asia/Bangkok')::date,
     revision_no = transfer.revision_no + 1,
@@ -25769,6 +26185,9 @@ declare
   v_actor_name text;
   v_actor_phone text;
   v_locked_location_id uuid;
+  v_locked_target_location_id uuid;
+  v_report_no text;
+  v_can_manage boolean;
 begin
   if not private.is_active_user() or not private.can_access_money_transfer_module() then
     raise exception 'MT_ACCESS_DENIED: ไม่มีสิทธิ์ลบรายการโอนเงิน';
@@ -25777,20 +26196,22 @@ begin
     raise exception 'MT_INVALID_PAYLOAD: ข้อมูลลบรายการโอนไม่ครบ';
   end if;
 
-  select transfer.location_id into v_locked_location_id
+  select transfer.location_id, transfer.target_location_id
+  into v_locked_location_id, v_locked_target_location_id
   from public.money_transfers transfer
-  where transfer.id = p_transfer_id;
+  where transfer.id = p_transfer_id
+    and transfer.record_status <> 'deleted'
+    and transfer.transfer_type = 'branch'
+    and private.can_access_location(transfer.location_id);
   if v_locked_location_id is null then
     raise exception 'MT_NOT_FOUND: ไม่พบรายการโอนเงิน';
   end if;
-  if not private.can_access_location(v_locked_location_id) then
-    raise exception 'MT_LOCATION_DENIED: ไม่มีสิทธิ์เข้าถึงสาขา';
-  end if;
-  perform private.lock_report_locations(array[v_locked_location_id]);
+  perform private.lock_report_locations(array[v_locked_location_id, v_locked_target_location_id]);
 
   select * into v_transfer
   from public.money_transfers transfer
   where transfer.id = p_transfer_id
+    and private.can_access_location(transfer.location_id)
   for update;
 
   if v_transfer.id is null or v_transfer.record_status = 'deleted'
@@ -25798,25 +26219,24 @@ begin
     raise exception 'MT_NOT_FOUND: ไม่พบรายการโอนเงิน';
   end if;
   if v_transfer.location_id is distinct from v_locked_location_id
+    or v_transfer.target_location_id is distinct from v_locked_target_location_id
     or v_transfer.revision_no <> p_expected_revision then
     raise exception 'MT_REVISION_CONFLICT: ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่';
   end if;
   if v_transfer.branch_receipt_contract_version is distinct from 1 then
     raise exception 'MT_LEGACY_BRANCH_READ_ONLY: รายการรุ่นเดิมดูได้อย่างเดียว';
   end if;
-  if v_transfer.created_by_user_id is distinct from auth.uid() then
+  v_can_manage := private.can_access_super_admin_features();
+  if v_transfer.created_by_user_id is null
+    or (v_transfer.created_by_user_id is distinct from auth.uid() and not v_can_manage) then
     raise exception 'MT_DELETE_CREATOR_ONLY: เฉพาะผู้สร้างรายการเท่านั้นที่ลบได้';
   end if;
-  if not private.can_access_location(v_transfer.location_id) then
-    raise exception 'MT_LOCATION_DENIED: ไม่มีสิทธิ์เข้าถึงสาขา';
+  v_report_no := public.report_lock_no(v_transfer);
+  if v_report_no is not null then
+    raise exception 'MT_REPORT_LOCKED:%', v_report_no;
   end if;
 
-  if public.report_lock_no(v_transfer) is not null then
-    raise exception 'MT_REPORT_LOCKED: รายการถูกล็อกโดยรายงาน';
-  end if;
-
-  if v_transfer.branch_receipt_contract_version = 1
-    and v_transfer.branch_receipt_status = 'pending_receipt' then
+  if v_transfer.branch_receipt_status = 'pending_receipt' then
     return public.delete_money_transfer_before_branch_receipt(v_transfer.id, v_transfer.revision_no);
   end if;
 
@@ -25825,6 +26245,14 @@ begin
   where request.transfer_id = v_transfer.id
     and request.request_status = 'pending'
   for update;
+
+  if v_can_manage and v_transfer.branch_receipt_status = 'received' then
+    if v_existing_request_id is not null then
+      perform public.decide_branch_transfer_delete_request(v_existing_request_id, 'approved', null);
+      return jsonb_build_object('transferId', v_transfer.id, 'status', 'deleted');
+    end if;
+    return public.delete_money_transfer_before_branch_receipt(v_transfer.id, v_transfer.revision_no);
+  end if;
 
   if v_existing_request_id is not null then
     return jsonb_build_object(
@@ -25874,13 +26302,11 @@ $$;
 ALTER FUNCTION "public"."request_branch_money_transfer_delete"("p_transfer_id" "uuid", "p_expected_revision" integer) OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION public.request_history_retention_cleanup(p_request_id uuid, p_expected_updated_at timestamp with time zone, p_expected_cutoff_date date)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- set search_path = ''
- SET lock_timeout TO '3s'
-AS $function$
+CREATE OR REPLACE FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "lock_timeout" TO '3s'
+    AS $$
 declare
   v_settings public.history_retention_settings%rowtype;
   v_run public.history_cleanup_runs%rowtype;
@@ -25910,7 +26336,7 @@ begin
   ) returning * into v_run;
   return jsonb_build_object('status', v_run.status, 'runId', v_run.id);
 end
-$function$;
+$$;
 
 
 ALTER FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") OWNER TO "postgres";
@@ -27557,20 +27983,18 @@ begin
   if v_operation = 'update' then
     select * into v_existing
     from public.money_transfers transfer
-    where transfer.id = v_id;
+    where transfer.id = v_id
+      and private.can_access_location(transfer.location_id);
 
     if v_existing.id is null or v_existing.record_status = 'deleted'
       or v_existing.transfer_type <> 'branch' then
       raise exception 'MT_NOT_FOUND: ไม่พบรายการโอนเงิน';
     end if;
-    if v_existing.branch_receipt_contract_version <> 1 then
+    if v_existing.branch_receipt_contract_version is distinct from 1 then
       raise exception 'MT_LEGACY_BRANCH_READ_ONLY: รายการรุ่นเดิมดูได้อย่างเดียว';
     end if;
-    if v_existing.branch_receipt_status <> 'pending_receipt' then
+    if v_existing.branch_receipt_status is distinct from 'pending_receipt' then
       raise exception 'MT_BRANCH_RECEIVED_IMMUTABLE: รายการที่ยืนยันรับแล้วแก้ไขไม่ได้';
-    end if;
-    if not private.can_access_location(v_existing.location_id) then
-      raise exception 'MT_LOCATION_DENIED: ไม่มีสิทธิ์เข้าถึงสาขาเดิม';
     end if;
     v_locked_location_id := v_existing.location_id;
     perform private.lock_report_locations(array[v_locked_location_id, v_requested_target_id]);
@@ -27578,6 +28002,7 @@ begin
     select * into v_existing
     from public.money_transfers transfer
     where transfer.id = v_id
+      and private.can_access_location(transfer.location_id)
     for update;
 
     if v_existing.id is null or v_existing.record_status = 'deleted'
@@ -27587,16 +28012,12 @@ begin
     if v_existing.location_id is distinct from v_locked_location_id then
       raise exception 'MT_REVISION_CONFLICT: ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่';
     end if;
-    if v_existing.branch_receipt_contract_version <> 1 then
+    if v_existing.branch_receipt_contract_version is distinct from 1 then
       raise exception 'MT_LEGACY_BRANCH_READ_ONLY: รายการรุ่นเดิมดูได้อย่างเดียว';
     end if;
-    if v_existing.branch_receipt_status <> 'pending_receipt' then
+    if v_existing.branch_receipt_status is distinct from 'pending_receipt' then
       raise exception 'MT_BRANCH_RECEIVED_IMMUTABLE: รายการที่ยืนยันรับแล้วแก้ไขไม่ได้';
     end if;
-    if not private.can_access_location(v_existing.location_id) then
-      raise exception 'MT_LOCATION_DENIED: ไม่มีสิทธิ์เข้าถึงสาขาเดิม';
-    end if;
-
     -- The legacy writer owns slip/source validation. Keep its same-location
     -- invariant intact, then move the still-pending branch row atomically.
     v_delegate_payload := jsonb_set(v_delegate_payload, '{locationId}', to_jsonb(v_existing.location_id::text), true);
@@ -28591,6 +29012,26 @@ $$;
 
 
 ALTER FUNCTION "public"."save_transport_staff_master_data"("payload" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) RETURNS boolean
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  perform 1 from public.profiles where id=auth.uid() for share;
+  if not private.is_active_user() or not private.can_access_super_admin_features() then
+    raise exception 'FORBIDDEN: ไม่มีสิทธิ์จัดการสิทธิ์อนุมัติบิลยาง';
+  end if;
+  if p_enabled is null then raise exception 'ADMIN_PROFILE_INVALID: ต้องระบุสิทธิ์'; end if;
+  update public.profiles set can_approve_rubber_bills=p_enabled, updated_at=now()
+  where id=p_user_id and role='admin' and is_active and not can_access_super_admin_features;
+  if not found then raise exception 'FORBIDDEN: ต้องเป็น Admin ที่ใช้งานอยู่และไม่ใช่ System Manager'; end if;
+  return p_enabled;
+end $$;
+
+
+ALTER FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."set_rubber_export_sold_out"("p_export_id" "uuid", "p_sold_out" boolean) RETURNS "jsonb"
@@ -31741,6 +32182,34 @@ $$;
 ALTER FUNCTION "public"."update_rubber_weight_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_kg" integer) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."update_super_admin_self_name"("p_name" "text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare actor public.profiles%rowtype; normalized text; audit_id uuid;
+begin
+  select * into actor from public.profiles where id=auth.uid() for update;
+  if actor.id is null or actor.role<>'super_admin' or not actor.is_active
+      or not private.is_active_user() then
+    raise exception 'FORBIDDEN: เฉพาะ Super Admin เท่านั้นที่แก้ชื่อบัญชีตัวเองได้';
+  end if;
+  normalized := btrim(regexp_replace(replace(coalesce(p_name,''),chr(65279),' '), '[[:space:]]+', ' ', 'g'));
+  if normalized='' or char_length(normalized)>100 then
+    raise exception 'ADMIN_PROFILE_INVALID: ชื่อต้องมี 1-100 ตัวอักษร';
+  end if;
+  update public.profiles set name=normalized, updated_at=now() where id=actor.id;
+  insert into public.admin_account_audit_logs(
+    actor_user_id,target_user_id,action,status,old_data,new_data,completed_at
+  ) values (actor.id,actor.id,'profile_update','succeeded',
+    jsonb_build_object('name',actor.name),jsonb_build_object('name',normalized),now())
+  returning id into audit_id;
+  return jsonb_build_object('id',actor.id,'name',normalized,'auditId',audit_id);
+end $$;
+
+
+ALTER FUNCTION "public"."update_super_admin_self_name"("p_name" "text") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."update_time_payroll_config"("p_workday_end_time" "text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -32117,6 +32586,109 @@ $$;
 ALTER FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid") OWNER TO "postgres";
 
 
+CREATE TABLE IF NOT EXISTS "public"."cash_count_bank_evidence" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "session_id" "uuid" NOT NULL,
+    "owner_user_id" "uuid" NOT NULL,
+    "image_sha256" "text" NOT NULL,
+    "amount" numeric(14,2) NOT NULL,
+    "balance_kind" "text" NOT NULL,
+    "drive_file_id" "text",
+    "count_id" "uuid",
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "drive_uploaded_at" timestamp with time zone,
+    "upload_started_at" timestamp with time zone,
+    "slot_id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "account_position" integer,
+    CONSTRAINT "cash_count_bank_attached_position" CHECK (((("count_id" IS NULL) AND ("account_position" IS NULL)) OR (("count_id" IS NOT NULL) AND ("account_position" IS NOT NULL)))),
+    CONSTRAINT "cash_count_bank_evidence_account_position_check" CHECK ((("account_position" >= 1) AND ("account_position" <= 4))),
+    CONSTRAINT "cash_count_bank_evidence_amount_check" CHECK (("amount" >= (0)::numeric)),
+    CONSTRAINT "cash_count_bank_evidence_balance_kind_check" CHECK (("balance_kind" = ANY (ARRAY['balance'::"text", 'available'::"text"]))),
+    CONSTRAINT "cash_count_bank_evidence_image_sha256_check" CHECK (("image_sha256" ~ '^[a-f0-9]{64}$'::"text"))
+);
+
+
+ALTER TABLE "public"."cash_count_bank_evidence" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."cash_count_sessions" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "location_id" "uuid" NOT NULL,
+    "cutoff_at" timestamp with time zone NOT NULL,
+    "expires_at" timestamp with time zone NOT NULL,
+    "status" "text" DEFAULT 'active'::"text" NOT NULL,
+    "started_by_user_id" "uuid" NOT NULL,
+    "started_by_name" "text" NOT NULL,
+    "started_by_phone" "text" NOT NULL,
+    "started_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "ended_at" timestamp with time zone,
+    "system_balance" numeric(14,2),
+    CONSTRAINT "cash_count_sessions_check" CHECK (("expires_at" = ("cutoff_at" + '00:30:00'::interval))),
+    CONSTRAINT "cash_count_sessions_check1" CHECK (((("status" = 'active'::"text") AND ("ended_at" IS NULL)) OR (("status" <> 'active'::"text") AND ("ended_at" IS NOT NULL)))),
+    CONSTRAINT "cash_count_sessions_status_check" CHECK (("status" = ANY (ARRAY['active'::"text", 'submitted'::"text", 'cancelled'::"text", 'expired'::"text"])))
+);
+
+
+ALTER TABLE "public"."cash_count_sessions" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."cash_counts" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "session_id" "uuid" NOT NULL,
+    "location_id" "uuid" NOT NULL,
+    "cutoff_at" timestamp with time zone NOT NULL,
+    "actual_counts" "jsonb" NOT NULL,
+    "actual_total" numeric(14,2) NOT NULL,
+    "difference_total" numeric(14,2) NOT NULL,
+    "formula_version" "text" NOT NULL,
+    "status" "text" DEFAULT 'active'::"text" NOT NULL,
+    "created_by_user_id" "uuid" NOT NULL,
+    "created_by_name" "text" NOT NULL,
+    "created_by_phone" "text" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "deleted_by_user_id" "uuid",
+    "deleted_by_name" "text",
+    "deleted_by_phone" "text",
+    "deleted_at" timestamp with time zone,
+    "count_no" "text" NOT NULL,
+    "system_balance" numeric(14,2),
+    "account_balance" numeric(14,2) DEFAULT 0 NOT NULL,
+    "counted_total" numeric(14,2) NOT NULL,
+    "checked_by_user_id" "uuid",
+    "checked_by_name" "text",
+    "checked_at" timestamp with time zone,
+    CONSTRAINT "cash_counts_account_balance_check" CHECK (("account_balance" >= (0)::numeric)),
+    CONSTRAINT "cash_counts_actual_matches_counts" CHECK (("actual_total" = "private"."cash_count_total"("actual_counts"))),
+    CONSTRAINT "cash_counts_actual_shape" CHECK ("private"."cash_count_counts_valid"("actual_counts")),
+    CONSTRAINT "cash_counts_actual_total_check" CHECK (("actual_total" >= (0)::numeric)),
+    CONSTRAINT "cash_counts_check1" CHECK (((("status" = 'active'::"text") AND ("deleted_at" IS NULL) AND ("deleted_by_user_id" IS NULL)) OR (("status" = 'deleted'::"text") AND ("deleted_at" IS NOT NULL) AND ("deleted_by_user_id" IS NOT NULL)))),
+    CONSTRAINT "cash_counts_counted_total_matches" CHECK (("counted_total" = ("actual_total" + "account_balance"))),
+    CONSTRAINT "cash_counts_ledger_difference_matches" CHECK ((("system_balance" IS NULL) OR ("difference_total" = ("counted_total" - "system_balance")))),
+    CONSTRAINT "cash_counts_status_check" CHECK (("status" = ANY (ARRAY['active'::"text", 'deleted'::"text"])))
+);
+
+
+ALTER TABLE "public"."cash_counts" OWNER TO "postgres";
+
+
+CREATE OR REPLACE VIEW "private"."abandoned_cash_count_rounds" WITH ("security_invoker"='true') AS
+ SELECT "id",
+    "location_id",
+        CASE
+            WHEN ("status" = 'cancelled'::"text") THEN "ended_at"
+            ELSE "expires_at"
+        END AS "finished_at"
+   FROM "public"."cash_count_sessions" "s"
+  WHERE (("status" = ANY (ARRAY['active'::"text", 'cancelled'::"text", 'expired'::"text"])) AND (NOT (EXISTS ( SELECT 1
+           FROM "public"."cash_counts" "c"
+          WHERE ("c"."session_id" = "s"."id")))) AND (NOT (EXISTS ( SELECT 1
+           FROM "public"."cash_count_bank_evidence" "e"
+          WHERE ("e"."session_id" = "s"."id")))));
+
+
+ALTER VIEW "private"."abandoned_cash_count_rounds" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "private"."approval_request_replay_guards" (
     "workflow" "text" NOT NULL,
     "request_key" "text" NOT NULL,
@@ -32246,45 +32818,6 @@ CREATE TABLE IF NOT EXISTS "private"."branch_bonus_source_gaps" (
 
 
 ALTER TABLE "private"."branch_bonus_source_gaps" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."cash_counts" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "session_id" "uuid" NOT NULL,
-    "location_id" "uuid" NOT NULL,
-    "cutoff_at" timestamp with time zone NOT NULL,
-    "actual_counts" "jsonb" NOT NULL,
-    "actual_total" numeric(14,2) NOT NULL,
-    "difference_total" numeric(14,2) NOT NULL,
-    "formula_version" "text" NOT NULL,
-    "status" "text" DEFAULT 'active'::"text" NOT NULL,
-    "created_by_user_id" "uuid" NOT NULL,
-    "created_by_name" "text" NOT NULL,
-    "created_by_phone" "text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "deleted_by_user_id" "uuid",
-    "deleted_by_name" "text",
-    "deleted_by_phone" "text",
-    "deleted_at" timestamp with time zone,
-    "count_no" "text" NOT NULL,
-    "system_balance" numeric(14,2),
-    "account_balance" numeric(14,2) DEFAULT 0 NOT NULL,
-    "counted_total" numeric(14,2) NOT NULL,
-    "checked_by_user_id" "uuid",
-    "checked_by_name" "text",
-    "checked_at" timestamp with time zone,
-    CONSTRAINT "cash_counts_account_balance_check" CHECK (("account_balance" >= (0)::numeric)),
-    CONSTRAINT "cash_counts_actual_matches_counts" CHECK (("actual_total" = "private"."cash_count_total"("actual_counts"))),
-    CONSTRAINT "cash_counts_actual_shape" CHECK ("private"."cash_count_counts_valid"("actual_counts")),
-    CONSTRAINT "cash_counts_actual_total_check" CHECK (("actual_total" >= (0)::numeric)),
-    CONSTRAINT "cash_counts_check1" CHECK (((("status" = 'active'::"text") AND ("deleted_at" IS NULL) AND ("deleted_by_user_id" IS NULL)) OR (("status" = 'deleted'::"text") AND ("deleted_at" IS NOT NULL) AND ("deleted_by_user_id" IS NOT NULL)))),
-    CONSTRAINT "cash_counts_counted_total_matches" CHECK (("counted_total" = ("actual_total" + "account_balance"))),
-    CONSTRAINT "cash_counts_ledger_difference_matches" CHECK ((("system_balance" IS NULL) OR ("difference_total" = ("counted_total" - "system_balance")))),
-    CONSTRAINT "cash_counts_status_check" CHECK (("status" = ANY (ARRAY['active'::"text", 'deleted'::"text"])))
-);
-
-
-ALTER TABLE "public"."cash_counts" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."money_transfer_slips" (
@@ -32462,6 +32995,16 @@ CREATE SEQUENCE IF NOT EXISTS "private"."cash_count_number_seq"
 ALTER SEQUENCE "private"."cash_count_number_seq" OWNER TO "postgres";
 
 
+CREATE TABLE IF NOT EXISTS "private"."cash_count_retention_scan" (
+    "singleton" boolean DEFAULT true NOT NULL,
+    "after_id" "uuid",
+    CONSTRAINT "cash_count_retention_scan_singleton_check" CHECK ("singleton")
+);
+
+
+ALTER TABLE "private"."cash_count_retention_scan" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "private"."dashboard_money_event_projection" (
     "source_type" "text" NOT NULL,
     "source_id" "uuid" NOT NULL,
@@ -32539,6 +33082,37 @@ CREATE TABLE IF NOT EXISTS "private"."income_expense_suffix_counters" (
 
 
 ALTER TABLE "private"."income_expense_suffix_counters" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."individual_bonus_days" (
+    "bonus_id" "uuid" NOT NULL,
+    "profile_id" "uuid" NOT NULL,
+    "work_date" "date" NOT NULL,
+    "location_id" "uuid" NOT NULL
+);
+
+
+ALTER TABLE "private"."individual_bonus_days" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."individual_bonus_exports" (
+    "bonus_id" "uuid" NOT NULL,
+    "export_id" "uuid" NOT NULL
+);
+
+
+ALTER TABLE "private"."individual_bonus_exports" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."individual_bonus_receipts" (
+    "id" "uuid" NOT NULL,
+    "actor_id" "uuid" NOT NULL,
+    "fingerprint" "text" NOT NULL,
+    "bonus_id" "uuid"
+);
+
+
+ALTER TABLE "private"."individual_bonus_receipts" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "private"."legacy_bill_issuer_refs" (
@@ -32680,6 +33254,21 @@ CREATE TABLE IF NOT EXISTS "private"."rubber_queue_heads" (
 
 
 ALTER TABLE "private"."rubber_queue_heads" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."scheduler_history_cleanup_status" (
+    "singleton" boolean DEFAULT true NOT NULL,
+    "checked_at" timestamp with time zone NOT NULL,
+    "retention_days" integer NOT NULL,
+    "deleted_count" integer NOT NULL,
+    "error_code" "text",
+    "scan_after_runid" bigint,
+    CONSTRAINT "scheduler_history_cleanup_status_deleted_count_check" CHECK (("deleted_count" >= 0)),
+    CONSTRAINT "scheduler_history_cleanup_status_singleton_check" CHECK ("singleton")
+);
+
+
+ALTER TABLE "private"."scheduler_history_cleanup_status" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "private"."sms_account_security" (
@@ -33086,52 +33675,6 @@ CREATE TABLE IF NOT EXISTS "public"."cash_count_alert_members" (
 
 
 ALTER TABLE "public"."cash_count_alert_members" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."cash_count_bank_evidence" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "session_id" "uuid" NOT NULL,
-    "owner_user_id" "uuid" NOT NULL,
-    "image_sha256" "text" NOT NULL,
-    "amount" numeric(14,2) NOT NULL,
-    "balance_kind" "text" NOT NULL,
-    "drive_file_id" "text",
-    "count_id" "uuid",
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "drive_uploaded_at" timestamp with time zone,
-    "upload_started_at" timestamp with time zone,
-    "slot_id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "account_position" integer,
-    CONSTRAINT "cash_count_bank_attached_position" CHECK (((("count_id" IS NULL) AND ("account_position" IS NULL)) OR (("count_id" IS NOT NULL) AND ("account_position" IS NOT NULL)))),
-    CONSTRAINT "cash_count_bank_evidence_account_position_check" CHECK ((("account_position" >= 1) AND ("account_position" <= 4))),
-    CONSTRAINT "cash_count_bank_evidence_amount_check" CHECK (("amount" >= (0)::numeric)),
-    CONSTRAINT "cash_count_bank_evidence_balance_kind_check" CHECK (("balance_kind" = ANY (ARRAY['balance'::"text", 'available'::"text"]))),
-    CONSTRAINT "cash_count_bank_evidence_image_sha256_check" CHECK (("image_sha256" ~ '^[a-f0-9]{64}$'::"text"))
-);
-
-
-ALTER TABLE "public"."cash_count_bank_evidence" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."cash_count_sessions" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "location_id" "uuid" NOT NULL,
-    "cutoff_at" timestamp with time zone NOT NULL,
-    "expires_at" timestamp with time zone NOT NULL,
-    "status" "text" DEFAULT 'active'::"text" NOT NULL,
-    "started_by_user_id" "uuid" NOT NULL,
-    "started_by_name" "text" NOT NULL,
-    "started_by_phone" "text" NOT NULL,
-    "started_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "ended_at" timestamp with time zone,
-    "system_balance" numeric(14,2),
-    CONSTRAINT "cash_count_sessions_check" CHECK (("expires_at" = ("cutoff_at" + '00:30:00'::interval))),
-    CONSTRAINT "cash_count_sessions_check1" CHECK (((("status" = 'active'::"text") AND ("ended_at" IS NULL)) OR (("status" <> 'active'::"text") AND ("ended_at" IS NOT NULL)))),
-    CONSTRAINT "cash_count_sessions_status_check" CHECK (("status" = ANY (ARRAY['active'::"text", 'submitted'::"text", 'cancelled'::"text", 'expired'::"text"])))
-);
-
-
-ALTER TABLE "public"."cash_count_sessions" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."cash_transfer_delete_requests" (
@@ -33620,6 +34163,18 @@ CREATE TABLE IF NOT EXISTS "public"."income_sale_items" (
 
 
 ALTER TABLE "public"."income_sale_items" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."individual_bonuses" (
+    "id" "uuid" NOT NULL,
+    "profile_id" "uuid" NOT NULL,
+    "snapshot" "jsonb" NOT NULL,
+    "created_by" "uuid" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL
+);
+
+
+ALTER TABLE "public"."individual_bonuses" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."locations" (
@@ -34423,6 +34978,11 @@ ALTER TABLE ONLY "private"."browser_session_approvals"
 
 
 
+ALTER TABLE ONLY "private"."cash_count_retention_scan"
+    ADD CONSTRAINT "cash_count_retention_scan_pkey" PRIMARY KEY ("singleton");
+
+
+
 ALTER TABLE ONLY "private"."dashboard_money_event_projection"
     ADD CONSTRAINT "dashboard_money_event_projection_pkey" PRIMARY KEY ("source_type", "source_id", "event_key");
 
@@ -34455,6 +35015,21 @@ ALTER TABLE ONLY "private"."income_expense_number_bindings"
 
 ALTER TABLE ONLY "private"."income_expense_suffix_counters"
     ADD CONSTRAINT "income_expense_suffix_counters_pkey" PRIMARY KEY ("location_id", "base_number");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_days"
+    ADD CONSTRAINT "individual_bonus_days_pkey" PRIMARY KEY ("profile_id", "work_date");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_exports"
+    ADD CONSTRAINT "individual_bonus_exports_pkey" PRIMARY KEY ("bonus_id", "export_id");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_receipts"
+    ADD CONSTRAINT "individual_bonus_receipts_pkey" PRIMARY KEY ("id");
 
 
 
@@ -34530,6 +35105,11 @@ ALTER TABLE ONLY "private"."rubber_queue_heads"
 
 ALTER TABLE ONLY "private"."rubber_queue_jobs"
     ADD CONSTRAINT "rubber_queue_jobs_pkey" PRIMARY KEY ("command_id");
+
+
+
+ALTER TABLE ONLY "private"."scheduler_history_cleanup_status"
+    ADD CONSTRAINT "scheduler_history_cleanup_status_pkey" PRIMARY KEY ("singleton");
 
 
 
@@ -34830,6 +35410,11 @@ ALTER TABLE ONLY "public"."income_expense_sale_lines"
 
 ALTER TABLE ONLY "public"."income_sale_items"
     ADD CONSTRAINT "income_sale_items_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."individual_bonuses"
+    ADD CONSTRAINT "individual_bonuses_pkey" PRIMARY KEY ("id");
 
 
 
@@ -35222,6 +35807,14 @@ CREATE INDEX "income_background_pending_request_idx" ON "private"."income_expens
 
 
 
+CREATE INDEX "individual_bonus_days_result" ON "private"."individual_bonus_days" USING "btree" ("bonus_id");
+
+
+
+CREATE INDEX "individual_bonus_exports_source" ON "private"."individual_bonus_exports" USING "btree" ("export_id");
+
+
+
 CREATE UNIQUE INDEX "rubber_bill_issuer_device_branch_unique" ON "private"."rubber_bill_issuers" USING "btree" ("device_id", "location_id") WHERE ("device_id" IS NOT NULL);
 
 
@@ -35283,6 +35876,14 @@ CREATE UNIQUE INDEX "cash_count_bank_slot_image" ON "public"."cash_count_bank_ev
 
 
 CREATE UNIQUE INDEX "cash_count_number_unique" ON "public"."cash_counts" USING "btree" ("location_id", "count_no");
+
+
+
+CREATE INDEX "cash_count_sessions_history_cleanup" ON "public"."cash_count_sessions" USING "btree" ((
+CASE
+    WHEN ("status" = 'cancelled'::"text") THEN "ended_at"
+    ELSE "expires_at"
+END), "id") WHERE ("status" = ANY (ARRAY['active'::"text", 'cancelled'::"text", 'expired'::"text"]));
 
 
 
@@ -35466,6 +36067,10 @@ CREATE UNIQUE INDEX "income_sale_items_name_active_idx" ON "public"."income_sale
 
 
 
+CREATE INDEX "individual_bonuses_page" ON "public"."individual_bonuses" USING "btree" ("created_at" DESC, "id" DESC);
+
+
+
 CREATE UNIQUE INDEX "locations_code_case_insensitive_key" ON "public"."locations" USING "btree" ("upper"("code")) WHERE ("code" IS NOT NULL);
 
 
@@ -35595,6 +36200,10 @@ CREATE UNIQUE INDEX "rubber_bills_device_final_number_unique" ON "public"."rubbe
 
 
 CREATE INDEX "rubber_bills_feed_active_idx" ON "public"."rubber_bills" USING "btree" ("location_id", "bill_date" DESC, "id") WHERE (("record_status" = 'active'::"public"."record_status") AND ("net_total" > (0)::numeric));
+
+
+
+CREATE INDEX "rubber_bills_individual_bonus_date" ON "public"."rubber_bills" USING "btree" ("bill_date", "location_id") WHERE (("record_status" = 'active'::"public"."record_status") AND ("source_rubber_export_id" IS NULL) AND ("net_weight" > (0)::numeric));
 
 
 
@@ -36078,6 +36687,22 @@ CREATE OR REPLACE TRIGGER "income_expense_number_identity" BEFORE INSERT OR UPDA
 
 
 
+CREATE CONSTRAINT TRIGGER "individual_bonus_history_guard" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "private"."guard_individual_bonus_history"();
+
+
+
+CREATE CONSTRAINT TRIGGER "individual_bonus_history_guard" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_exports" DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "private"."guard_individual_bonus_history"();
+
+
+
+CREATE OR REPLACE TRIGGER "individual_bonus_truncate" BEFORE TRUNCATE ON "public"."rubber_bills" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_individual_bonus_truncate"();
+
+
+
+CREATE OR REPLACE TRIGGER "individual_bonus_truncate" BEFORE TRUNCATE ON "public"."rubber_exports" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_individual_bonus_truncate"();
+
+
+
 CREATE OR REPLACE TRIGGER "locations_code_immutable" BEFORE UPDATE OF "code" ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."prevent_location_code_change"();
 
 
@@ -36313,6 +36938,31 @@ ALTER TABLE ONLY "private"."browser_session_approvals"
 
 ALTER TABLE ONLY "private"."document_number_counters"
     ADD CONSTRAINT "document_number_counters_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_days"
+    ADD CONSTRAINT "individual_bonus_days_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_days"
+    ADD CONSTRAINT "individual_bonus_days_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_days"
+    ADD CONSTRAINT "individual_bonus_days_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_exports"
+    ADD CONSTRAINT "individual_bonus_exports_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_receipts"
+    ADD CONSTRAINT "individual_bonus_receipts_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE SET NULL;
 
 
 
@@ -36783,6 +37433,16 @@ ALTER TABLE ONLY "public"."income_sale_items"
 
 ALTER TABLE ONLY "public"."income_sale_items"
     ADD CONSTRAINT "income_sale_items_stock_product_id_fkey" FOREIGN KEY ("stock_product_id") REFERENCES "public"."stock_products"("id");
+
+
+
+ALTER TABLE ONLY "public"."individual_bonuses"
+    ADD CONSTRAINT "individual_bonuses_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."individual_bonuses"
+    ADD CONSTRAINT "individual_bonuses_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
 
 
 
@@ -37261,10 +37921,16 @@ ALTER TABLE ONLY "public"."user_locations"
 
 
 
+ALTER TABLE "private"."cash_count_retention_scan" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "private"."money_transfer_delete_context" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "private"."rubber_export_weight_context" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "private"."scheduler_history_cleanup_status" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "Allow all authenticated users to read active items" ON "public"."income_sale_items" FOR SELECT TO "authenticated" USING ((("is_active" = true) AND "private"."can_access_business_modules"()));
@@ -37589,6 +38255,13 @@ CREATE POLICY "income_expense_select_location_scope" ON "public"."income_expense
 ALTER TABLE "public"."income_sale_items" ENABLE ROW LEVEL SECURITY;
 
 
+ALTER TABLE "public"."individual_bonuses" ENABLE ROW LEVEL SECURITY;
+
+
+CREATE POLICY "individual_bonuses_manager_read" ON "public"."individual_bonuses" FOR SELECT TO "authenticated" USING ("public"."can_access_super_admin_features"());
+
+
+
 ALTER TABLE "public"."locations" ENABLE ROW LEVEL SECURITY;
 
 
@@ -37726,6 +38399,10 @@ ALTER TABLE "public"."report_batches" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."report_items" ENABLE ROW LEVEL SECURITY;
 
 
+CREATE POLICY "rubber approvers read assigned requests" ON "public"."rubber_bill_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_approve_rubber_bills"("location_id") AND "private"."history_terminal_row_visible"("request_status", COALESCE("approved_at", "requested_at"))));
+
+
+
 CREATE POLICY "rubber bill items select scoped through bill" ON "public"."rubber_bill_items" FOR SELECT USING ((EXISTS ( SELECT 1
    FROM "public"."rubber_bills" "b"
   WHERE (("b"."id" = "rubber_bill_items"."bill_id") AND "public"."can_access_location"("b"."location_id")))));
@@ -37764,7 +38441,6 @@ ALTER TABLE "public"."rubber_bill_approval_requests" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."rubber_bill_approval_settings" ENABLE ROW LEVEL SECURITY;
-
 
 
 ALTER TABLE "public"."rubber_bill_item_evidence_files" ENABLE ROW LEVEL SECURITY;
@@ -38119,10 +38795,6 @@ CREATE POLICY "stock_product_approval_requests_read" ON "public"."stock_product_
 
 
 ALTER TABLE "public"."stock_products" ENABLE ROW LEVEL SECURITY;
-
-
-CREATE POLICY "rubber approvers read assigned requests" ON "public"."rubber_bill_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_approve_rubber_bills"("location_id") AND "private"."history_terminal_row_visible"("request_status", COALESCE("approved_at", "requested_at"))));
-
 
 
 CREATE POLICY "system managers read telegram badge catalog" ON "public"."telegram_badge_catalog" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "public"."can_access_super_admin_features"()));
@@ -39175,6 +39847,11 @@ REVOKE ALL ON FUNCTION "private"."can_approve_browser"("p_actor" "uuid", "p_targ
 
 
 
+REVOKE ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "private"."can_manage_location"("target_location" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_manage_location"("target_location" "uuid") TO "authenticated";
 
@@ -39253,6 +39930,10 @@ REVOKE ALL ON FUNCTION "private"."cash_count_lock_state"("p_location_id" "uuid",
 
 
 
+REVOKE ALL ON FUNCTION "private"."cash_count_retention_has_work"("p_days" integer) FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."cash_count_start_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
@@ -39266,8 +39947,16 @@ REVOKE ALL ON FUNCTION "private"."claim_dashboard_branch"() FROM PUBLIC;
 
 
 
+REVOKE ALL ON FUNCTION "private"."cleanup_abandoned_cash_count_rounds"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "private"."cleanup_scheduler_history"("p_batch_size" integer) FROM PUBLIC;
 
 
 
@@ -39412,6 +40101,14 @@ REVOKE ALL ON FUNCTION "private"."guard_cash_count_movement"() FROM PUBLIC;
 
 
 
+REVOKE ALL ON FUNCTION "private"."guard_individual_bonus_history"() FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."guard_individual_bonus_truncate"() FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."guard_payment_bundle_slip"() FROM PUBLIC;
 
 
@@ -39469,6 +40166,10 @@ REVOKE ALL ON FUNCTION "private"."history_retention_preview_rows"("p_days" integ
 
 
 
+REVOKE ALL ON FUNCTION "private"."history_scheduler_preview"("p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."history_terminal_row_visible"("p_status" "text", "p_completed_at" timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."history_terminal_row_visible"("p_status" "text", "p_completed_at" timestamp with time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "private"."history_terminal_row_visible"("p_status" "text", "p_completed_at" timestamp with time zone) TO "service_role";
@@ -39488,6 +40189,26 @@ REVOKE ALL ON FUNCTION "private"."income_expense_pending_fields"("p_location_id"
 
 
 REVOKE ALL ON FUNCTION "private"."income_expense_submission_fingerprint"("p_payload" "jsonb") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."individual_bonus_calculate"("p_input" "jsonb", "p_as_of" timestamp with time zone) FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."individual_bonus_day"("p_profile" "uuid", "p_day" "date", "p_as_of" timestamp with time zone) FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."individual_bonus_input"("p_input" "jsonb") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."individual_bonus_require_manager"() FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."individual_bonus_tier"("p_relative" numeric) FROM PUBLIC;
 
 
 
@@ -39733,6 +40454,14 @@ REVOKE ALL ON FUNCTION "private"."rubber_actor_active"() FROM PUBLIC;
 
 
 
+REVOKE ALL ON FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."rubber_actor_location"("p_location" "uuid") FROM PUBLIC;
 
 
@@ -39806,6 +40535,10 @@ REVOKE ALL ON FUNCTION "private"."rubber_queue_view"("j" "private"."rubber_queue
 
 
 REVOKE ALL ON FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."scheduler_history_cleanup_summary"() FROM PUBLIC;
 
 
 
@@ -40059,6 +40792,11 @@ GRANT ALL ON FUNCTION "public"."confirm_branch_bonus_batch"("p_location" "uuid",
 
 
 
+REVOKE ALL ON FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_input" "jsonb", "p_expected" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_input" "jsonb", "p_expected" "text") TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") TO "authenticated";
 
@@ -40257,6 +40995,11 @@ GRANT ALL ON FUNCTION "public"."delete_cash_count_alert_group"("p_group_id" "uui
 
 REVOKE ALL ON FUNCTION "public"."delete_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer) TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."delete_individual_bonus"("p_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delete_individual_bonus"("p_id" "uuid") TO "authenticated";
 
 
 
@@ -40537,6 +41280,16 @@ REVOKE ALL ON FUNCTION "public"."get_income_expense_operational_feed_before_wadj
 
 
 REVOKE ALL ON FUNCTION "public"."get_income_expense_operational_feed_on_demand"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_individual_bonus"("p_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_individual_bonus"("p_id" "uuid") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_individual_bonus_context"("p_profile" "uuid", "p_month" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_individual_bonus_context"("p_profile" "uuid", "p_month" "text") TO "authenticated";
 
 
 
@@ -40831,6 +41584,11 @@ GRANT ALL ON FUNCTION "public"."list_cash_count_alert_groups"() TO "authenticate
 
 
 
+REVOKE ALL ON FUNCTION "public"."list_individual_bonuses"("p_before" timestamp with time zone, "p_before_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."list_individual_bonuses"("p_before" timestamp with time zone, "p_before_id" "uuid") TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."list_rubber_approval_groups"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."list_rubber_approval_groups"() TO "authenticated";
 
@@ -40879,6 +41637,11 @@ GRANT ALL ON FUNCTION "public"."preview_branch_bonus"("p_location" "uuid", "p_in
 
 REVOKE ALL ON FUNCTION "public"."preview_branch_bonus_batch"("p_location" "uuid", "p_review" "text", "p_periods" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."preview_branch_bonus_batch"("p_location" "uuid", "p_review" "text", "p_periods" "jsonb") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."preview_individual_bonus"("p_input" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."preview_individual_bonus"("p_input" "jsonb") TO "authenticated";
 
 
 
@@ -41445,6 +42208,11 @@ GRANT ALL ON FUNCTION "public"."save_transport_staff_master_data"("payload" "jso
 
 
 
+REVOKE ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."set_rubber_export_sold_out"("p_export_id" "uuid", "p_sold_out" boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."set_rubber_export_sold_out"("p_export_id" "uuid", "p_sold_out" boolean) TO "authenticated";
 
@@ -41625,6 +42393,11 @@ GRANT ALL ON FUNCTION "public"."update_rubber_weight_alert_group"("p_group_id" "
 
 
 
+REVOKE ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."update_time_payroll_config"("p_workday_end_time" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."update_time_payroll_config"("p_workday_end_time" "text") TO "authenticated";
 
@@ -41685,12 +42458,20 @@ GRANT ALL ON FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p
 
 
 
-GRANT ALL ON TABLE "private"."approval_request_replay_guards" TO "service_role";
+GRANT ALL ON TABLE "public"."cash_count_bank_evidence" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."cash_count_sessions" TO "service_role";
 
 
 
 GRANT ALL ON TABLE "public"."cash_counts" TO "service_role";
 GRANT SELECT ON TABLE "public"."cash_counts" TO "authenticated";
+
+
+
+GRANT ALL ON TABLE "private"."approval_request_replay_guards" TO "service_role";
 
 
 
@@ -41807,14 +42588,6 @@ GRANT ALL ON TABLE "public"."cash_count_alert_members" TO "service_role";
 
 
 
-GRANT ALL ON TABLE "public"."cash_count_bank_evidence" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."cash_count_sessions" TO "service_role";
-
-
-
 GRANT ALL ON TABLE "public"."cash_transfer_delete_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."cash_transfer_delete_requests" TO "authenticated";
 
@@ -41921,6 +42694,11 @@ GRANT ALL ON TABLE "public"."income_sale_items" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."individual_bonuses" TO "service_role";
+GRANT SELECT ON TABLE "public"."individual_bonuses" TO "authenticated";
+
+
+
 GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."locations" TO "anon";
 GRANT ALL ON TABLE "public"."locations" TO "authenticated";
 GRANT ALL ON TABLE "public"."locations" TO "service_role";
@@ -41988,6 +42766,10 @@ GRANT SELECT("can_manage_time_payroll") ON TABLE "public"."profiles" TO "authent
 
 
 GRANT SELECT("can_manage_rubber_exports") ON TABLE "public"."profiles" TO "authenticated";
+
+
+
+GRANT SELECT("can_approve_rubber_bills") ON TABLE "public"."profiles" TO "authenticated";
 
 
 
@@ -42153,188 +42935,3 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLES TO "service_role";
-
-
---
--- Name: cash_count_retention_has_work(integer); Type: FUNCTION; Schema: private; Owner: postgres
---
-
-CREATE FUNCTION private.cash_count_retention_has_work(p_days integer) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO ''
-    AS $$
-  select exists (select 1 from private.abandoned_cash_count_rounds
-      where finished_at < private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok')
-    or exists (select 1 from public.cash_count_sessions s
-      where s.status = 'active' and s.expires_at <= now()
-        and not exists (select 1 from public.cash_counts c where c.session_id = s.id))
-$$;
-
-
-ALTER FUNCTION private.cash_count_retention_has_work(p_days integer) OWNER TO postgres;
-
-
---
--- Name: cleanup_abandoned_cash_count_rounds(integer, integer); Type: FUNCTION; Schema: private; Owner: postgres
---
-
-CREATE FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) RETURNS bigint
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO ''
-    AS $$
-declare
-  v_after uuid;
-  v_last uuid;
-  v_cutoff timestamptz;
-  v_candidate record;
-  v_session public.cash_count_sessions%rowtype;
-  v_deleted bigint := 0;
-  v_count bigint;
-begin
-  if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
-  if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
-  v_cutoff := private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
-  -- The shared app-worker advisory/settings locks serialize this cursor.
-  select after_id into v_after from private.cash_count_retention_scan where singleton;
-  for v_candidate in
-    with candidates as not materialized (
-      select s.id, s.location_id from public.cash_count_sessions s
-      where s.status in ('active','cancelled','expired')
-        and not exists (select 1 from public.cash_counts c where c.session_id = s.id)
-        and ((s.status = 'active' and s.expires_at <= now())
-          or exists (select 1 from private.abandoned_cash_count_rounds r
-            where r.id = s.id and r.finished_at < v_cutoff))
-    ), scan_window as (
-      (select * from candidates where v_after is null or id > v_after order by id limit p_batch_size)
-      union all
-      (select * from candidates where id <= v_after order by id limit p_batch_size)
-    )
-    select * from scan_window
-    order by case when v_after is null or id > v_after then 0 else 1 end, id
-    limit p_batch_size
-  loop
-    v_last := v_candidate.id;
-    -- Same key/order as lock_report_locations: branch before session. A row
-    -- SKIP LOCKED cannot by itself skip a busy branch advisory lock.
-    if not pg_try_advisory_xact_lock(hashtextextended(v_candidate.location_id::text, 0)) then continue; end if;
-    select * into v_session from public.cash_count_sessions
-      where id = v_candidate.id for update skip locked;
-    if not found or v_session.status = 'submitted' then continue; end if;
-    if exists (select 1 from public.cash_counts where session_id = v_session.id) then continue; end if;
-    if v_session.status = 'active' and v_session.expires_at <= clock_timestamp() then
-      update public.cash_count_sessions set status = 'expired', ended_at = expires_at where id = v_session.id;
-    end if;
-    -- The parent row lock serializes FK inserts from late OCR/evidence writes.
-    -- Recheck dependencies after locking; never delete child evidence.
-    delete from public.cash_count_sessions s
-    where s.id = v_session.id and s.status in ('cancelled', 'expired')
-      and exists (select 1 from private.abandoned_cash_count_rounds r
-        where r.id = s.id and r.finished_at < v_cutoff);
-    get diagnostics v_count = row_count;
-    v_deleted := v_deleted + v_count;
-  end loop;
-  insert into private.cash_count_retention_scan(singleton, after_id) values(true, v_last)
-  on conflict(singleton) do update set after_id = excluded.after_id;
-  return v_deleted;
-end $$;
-
-
-ALTER FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) OWNER TO postgres;
-
-
---
--- Name: abandoned_cash_count_rounds; Type: VIEW; Schema: private; Owner: postgres
---
-
-CREATE VIEW private.abandoned_cash_count_rounds WITH (security_invoker='true') AS
- SELECT id,
-    location_id,
-        CASE
-            WHEN (status = 'cancelled'::text) THEN ended_at
-            ELSE expires_at
-        END AS finished_at
-   FROM public.cash_count_sessions s
-  WHERE ((status = ANY (ARRAY['active'::text, 'cancelled'::text, 'expired'::text])) AND (NOT (EXISTS ( SELECT 1
-           FROM public.cash_counts c
-          WHERE (c.session_id = s.id)))) AND (NOT (EXISTS ( SELECT 1
-           FROM public.cash_count_bank_evidence e
-          WHERE (e.session_id = s.id)))));
-
-
-ALTER VIEW private.abandoned_cash_count_rounds OWNER TO postgres;
-
-
---
--- Name: cash_count_retention_scan; Type: TABLE; Schema: private; Owner: postgres
---
-
-CREATE TABLE private.cash_count_retention_scan (
-    singleton boolean DEFAULT true NOT NULL,
-    after_id uuid,
-    CONSTRAINT cash_count_retention_scan_singleton_check CHECK (singleton)
-);
-
-
-ALTER TABLE private.cash_count_retention_scan OWNER TO postgres;
-
-
---
--- Name: cash_count_retention_scan cash_count_retention_scan_pkey; Type: CONSTRAINT; Schema: private; Owner: postgres
---
-
-ALTER TABLE ONLY private.cash_count_retention_scan
-    ADD CONSTRAINT cash_count_retention_scan_pkey PRIMARY KEY (singleton);
-
-
-
---
--- Name: cash_count_sessions_history_cleanup; Type: INDEX; Schema: public; Owner: postgres
---
-
-CREATE INDEX cash_count_sessions_history_cleanup ON public.cash_count_sessions USING btree ((
-CASE
-    WHEN (status = 'cancelled'::text) THEN ended_at
-    ELSE expires_at
-END), id) WHERE (status = ANY (ARRAY['active'::text, 'cancelled'::text, 'expired'::text]));
-
-
-
---
--- Name: cash_count_retention_scan; Type: ROW SECURITY; Schema: private; Owner: postgres
---
-
-ALTER TABLE private.cash_count_retention_scan ENABLE ROW LEVEL SECURITY;
-
-
---
--- Name: FUNCTION cash_count_retention_has_work(p_days integer); Type: ACL; Schema: private; Owner: postgres
---
-
-REVOKE ALL ON FUNCTION private.cash_count_retention_has_work(p_days integer) FROM PUBLIC;
-
-
-
---
--- Name: FUNCTION cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer); Type: ACL; Schema: private; Owner: postgres
---
-
-REVOKE ALL ON FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) FROM PUBLIC;
-
-
-REVOKE ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") FROM PUBLIC;
-
-GRANT ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") TO "authenticated";
-
-REVOKE ALL ON FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") FROM PUBLIC;
-
-REVOKE ALL ON FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") FROM PUBLIC;
-
-REVOKE ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) FROM PUBLIC;
-
-GRANT ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) TO "authenticated";
-
-REVOKE ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") FROM PUBLIC;
-
-GRANT ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") TO "authenticated";
-
-GRANT SELECT("can_approve_rubber_bills") ON TABLE "public"."profiles" TO "authenticated";

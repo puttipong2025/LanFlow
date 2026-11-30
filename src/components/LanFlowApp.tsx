@@ -125,7 +125,7 @@ const CashCountModule = dynamic(
   () => import("@/components/cash-counts/CashCountModule").then((module) => module.CashCountModule),
   { loading: ModuleLoadingState },
 );
-const BranchBonusModule = dynamic(() => import("@/components/branch-bonus/BranchBonusModule").then(m => m.BranchBonusModule), { loading: ModuleLoadingState });
+const BranchBonusModule = dynamic(() => import("@/components/branch-bonus/IndividualBonusModule").then(m => m.IndividualBonusModule), { loading: ModuleLoadingState });
 export function LanFlowApp() {
   const auth = useAuthContext();
   if (auth.profile?.role === "user") return <UserTimePayrollApp />;
@@ -733,7 +733,7 @@ function BusinessLanFlowApp() {
             online={online}
           />
         )}
-        {activeTab === "branch-bonus" && canManageSystemFeatures(profile) && <BranchBonusModule key={`${profile.id}:${selectedLocation.id}`} selectedLocation={selectedLocation} profile={profile} online={online} onOpenSource={id => withBonusLeaveGuard(() => openRubberExportSource(id,selectedLocation.id))} />}
+        {activeTab === "branch-bonus" && canManageSystemFeatures(profile) && <BranchBonusModule key={profile.id} profile={profile} online={online} onOpenSource={(id,locationId) => withBonusLeaveGuard(() => openRubberExportSource(id,locationId))} />}
         {activeTab === "acid-stock" && (
           <AcidStockModule
             selectedLocation={selectedLocation}

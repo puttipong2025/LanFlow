@@ -1,5 +1,42 @@
 # Branch bonus verification and review
 
+## Individual bonuses v1 — implemented and Cloud migrated, 2026-11-30
+
+The user authorized completing all six Phases of codingDO `10_Daily/2026-11-30.md`, including release. The main route now uses the three-step individual workflow: employee/attendance dates/branches → independent branch settings → review/confirm. Expense burden, reference branches and final overrides are absent. Counts are a separate baht-per-completed-day amount.
+
+### Trace and review
+
+The smaller compatible approach reuses manager authorization, payroll day semantics, report-location locks, official export-item age, history predicates, decimal fields and AlertDialog. It adds one public snapshot table and three private day/reference/receipt tables; no branch-detail tables, server draft archive or payment pipeline. Legacy tables/RPCs and receipt tests remain for existing evidence. The main UI imports IndividualBonusModule.
+
+Trace: LanFlowApp → IndividualBonusModule → model=individual API → authorized RPC → canonical days/factors → active original purchases → active export item/history/loss/per-bill age → selected-day count creator → branch calculation → snapshot. Confirm serializes request identity, the existing attendance employee fence and sorted branch fences, then captures once and writes every day/reference/receipt atomically. Detail/replay read that snapshot. Deletion releases only that result and retains its receipt tombstone. History stays protected while any employee references the REX. No financial row is created.
+
+The review reproduced a real UI failure: the calendar reload erased the source-change conflict message. Removing its unconditional error reset preserved the message and assessment; the stale-count browser rerun passed. Release probes also needed two diagnostic corrections: converting psql boolean text to JSON and querying the actual calendar-index name. Neither required a product/Cloud schema change.
+
+### Verification
+
+To reproduce the dedicated browser target: `node scripts/prepare-individual-bonus-tests.mjs`, then `npx.cmd playwright test --config playwright.individual-bonus.config.ts`. Preparation pins the CLI, copies migrations to a dedicated temporary project, disables seed, creates only its synthetic auth baseline and keeps credentials out of output. Its full SQL target is `postgresql://postgres:postgres@127.0.0.1:55532/postgres?sslmode=disable`; never substitute a production URL. The ordinary Local remains separate.
+
+- Fresh dedicated Local replayed the migration chain through the new commands; the same calendar index was then applied separately. Synthetic fixtures/auth, isolated ports and a container allowlist avoid resetting/seeding ordinary Local. The schema snapshot is an actual Local export via CLI 2.118.0. Its refresh also includes previously applied money-transfer/retention definitions missing from the old generated snapshot; migrations remain authoritative.
+- Full SQL: **97 files / 2,527 assertions passed** on the clean target. Final focused individual SQL: **46 assertions passed**, including eight later selected-attendance/late-bill/snapshot/recalculation/no-financial-row checks. Ordinary-user RLS is tested while a confirmed row exists. Coverage includes loss0, known-zero versus missing data, half days, selected-bill age, outside bills, different REX ratios, count cap, exact replay/tombstones and tier boundaries.
+- Full concurrency initially passed **43/48** on ordinary Local. Five existing cash-retention/central-queue failures came from accumulated data and disabled cron. Those **two files / 15 tests passed** on the dedicated clean target with the required worker active, retaining every assertion. All 48 scenarios therefore have passing evidence across runs, including four new individual transaction cases; the initial single command did not pass.
+- API auth/routing **109 passed**; focused new+legacy bonus routes **31 passed**. New specs are included in isolated/database testMatch; CI retains both gates and its pinned CLI.
+- Real SQL/API/browser **6 workflows passed**: save/delete; committed-response loss/reload/exact retry; Header change and 320/390/1280px layouts; correct cross-branch source and draft return; source change requiring review without stale writes; keyboard selection/recipient reset/linked field errors. Screenshot inspected; no horizontal overflow. Source navigation carries its actual location.
+- `npm.cmd run verify` passed **1,714 tests / 2 existing skips**, lint/types/source-size/import/auth-outage/build/SW/budget. After final UI validation/copy changes: lint/types, six browser workflows, focused SQL and production build passed again. Manifest **164 assets**, initial JS **309.5 / 320 kB**; inactive business modules stay out of the initial bundle.
+- Initial `verify:full` stopped on ordinary-Local fixture assumptions. Its SQL/concurrency failures were investigated on the clean target above; API/web gates ran separately. Ignored `output/individual-bonus/` retains both failures and successful receipts; no claim that the initial full-gate command passed.
+- Calendar query on **34,175 Local bills**: seq scan **16.16 ms / 2,563 buffers** → partial date/location index **0.107 ms / 2 pages**. This measures a Local query, not production latency.
+
+### Release and recovery
+
+Linked Cloud ref `psxwhhwjmolqperxrlzj` matched production configuration. Current legacy results/batches/receipts were **0/0/0**. Consistent full archive: ignored `output/production-backups/individual-bonus-20261130/pre.dump`, **63,051,164 bytes**, SHA-256 `a2ae96f087ed23a811f1402658a8f6e21e5bbd288a88d593630a7d675be67130`; `pg_restore --list` validated **2,208 entries**. Backup progress inspection found no blocking database lock.
+
+Dry-run/apply selected exactly `20261130030000_individual_bonus_model.sql`, `20261130031000_individual_bonus_calculation.sql`, `20261130032000_individual_bonus_commands.sql`, `20261130033000_individual_bonus_calendar_index.sql`. No seed/role/other migration. Post-dry-run reports **Remote database is up to date**. All **13 function definitions match Local** after line-ending normalization; employee-day primary key, calendar index, manager reads, anonymous denial, direct-day write denial and RLS are checked. New Cloud bonus rows remain zero; no production bonus or payment was created for testing.
+
+Count/sorted-row hashes cover **143 existing public/private/auth tables**: **142 match exactly**. Only the existing scheduler cleanup status row changed during live background work (one row before/after). All compared business/bonus/Auth tables match. Four new model tables are empty. Backup/catalog/role/hash proofs remain ignored; no credentials or user rows are committed.
+
+Rollout is DB first, then matching main client/API. The exact commit, GitHub/Vercel URLs and observed outcomes are recorded in the Daily release entry and canonical vault note. Recovery is to pause new assessments and apply a forward fix; preserve snapshots, day claims and receipts. Do not drop tables/reset the schema to conceal a failure. A full database restore requires a separately assessed recovery.
+
+---
+
 ## Cloud release — System-wide reference targets, 2026-11-12
 
 After the second Business/Route scan (65 focused cases, 34 reference SQL assertions, strict unused checks and ESLint passed), the user explicitly authorized `push main` and Supabase DB push. Source commit `4494c4233aba967eab33783bb37e7557267efcd2` contains the reference-target implementation. Linked project **LanFlow**, ref `psxwhhwjmolqperxrlzj`, matched production configuration and was active/healthy. Deployment environment and staged credential checks passed; ignored backups/artifacts/environment files were excluded from Git.

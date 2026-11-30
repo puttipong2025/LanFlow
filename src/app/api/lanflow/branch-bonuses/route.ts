@@ -3,6 +3,7 @@ import { isUuid, isIsoTimestamp, isNonNegativeNumeric12Scale2, isNonNegativePost
 import { parseBonusSettings } from "@/lib/branch-bonus/input";
 import { parseBonusBatch, parseBonusReference } from "@/lib/branch-bonus/batch";
 import { bonusError, bonusResponse } from "@/lib/server/branch-bonus-response";
+import { individualBonusGet, individualBonusPost } from "@/lib/server/individual-bonus-api";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,7 @@ export async function GET(request: Request) {
     const auth = await requireSystemManager(request);
     if (!auth.ok) return auth.response;
     const params = new URL(request.url).searchParams;
+    if (params.get("model") === "individual") return await individualBonusGet(auth.supabase, params);
     const location = params.get("locationId"), id = params.get("id"), view = params.get("view") ?? "list";
     const before = params.get("before"), beforeId = params.get("beforeId");
     if (!isUuid(location) || (id !== null && !isUuid(id))
@@ -37,6 +39,7 @@ export async function POST(request: Request) {
     const auth = await requireSystemManager(request);
     if (!auth.ok) return auth.response;
     const body = await request.json().catch(() => null);
+    if (body && !Array.isArray(body) && body.model === "individual") return await individualBonusPost(auth.supabase, body);
     if (!body || Array.isArray(body) || !isUuid(body.locationId)) return bonusResponse({ error: "ข้อมูลคำขอไม่ถูกต้อง" }, 400);
     const location = body.locationId;
     if (body.action === "delete") {

@@ -26,6 +26,6 @@ export const tabs: Array<{ id: Tab; label: string; icon: React.ComponentType<{ s
   { id: "transport", label: "ขนส่งและพนักงาน", icon: ArrowDownUp },
   { id: "reports", label: "รายงาน", icon: Printer },
   { id: "cash-count", label: "นับเงิน", icon: CircleDollarSign },
-  { id: "branch-bonus", label: "โบนัสสาขา", icon: Banknote },
+  { id: "branch-bonus", label: "โบนัสรายบุคคล", icon: Banknote },
   { id: "admin", label: "Admin", icon: ShieldCheck }
 ];
