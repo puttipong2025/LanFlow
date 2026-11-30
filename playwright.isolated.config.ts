@@ -63,7 +63,6 @@ export default defineConfig({
     '**/cash-counts/cash-count-pdf.spec.ts',
     '**/cash-counts/cash-count-upload-recovery.spec.ts',
     '**/cash-counts/cash-count-submission-errors.spec.ts',
-    '**/cash-counts/cash-count-camera-recovery-ui.spec.ts',
     '**/operator-money-history-route.spec.ts',
     '**/history-retention-route-failures.spec.ts',
     '**/dashboard-freshness.spec.ts',
