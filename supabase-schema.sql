@@ -2364,6 +2364,11 @@ begin
   -- Authenticated business corrections retain their existing deletion semantics.
   -- A future bulk purge must call the explicit gap marker even with an actor.
   if auth.uid() is not null then return old; end if;
+  if tg_table_name in ('rubber_bills','rubber_bill_items')
+    and (private.rubber_execution_job()).command_id is not null
+    and (private.rubber_execution_job()).location_id=(j->>'location_id')::uuid then
+    return old;
+  end if;
   if exists(select 1 from public.document_deletion_audits where source_id=(j->>'id')::uuid) then return old; end if;
   if tg_table_name='income_expense' and (j->>'type'<>'expense' or j->>'sync_status'<>'synced' or coalesce((j->>'cost')::numeric,0)<=0) then return old; end if;
   if tg_table_name in ('rubber_bills','rubber_bill_items') and (j->>'source_rubber_export_id' is not null

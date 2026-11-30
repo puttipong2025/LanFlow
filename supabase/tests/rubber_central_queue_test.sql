@@ -104,6 +104,31 @@ select extensions.is((select effective_price_cap_snapshot from public.rubber_bil
 select extensions.is((select created_by_user_id::text from public.rubber_bills where client_temp_id='central-priced-create'),
  'ac000000-0000-4000-8000-000000000002','created bill actor survives empty JWT');
 
+
+-- A protected worker replaces weigh lines as an authenticated correction.
+savepoint bonus_worker_correction;
+
+update public.rubber_bill_approval_settings set central_price=50,ungrouped_price_allowance=0,non_current_date_requires_approval=false where id=true;
+select set_config('request.jwt.claim.sub','ac000000-0000-4000-8000-000000000002',true);
+select public.submit_rubber_queue(jsonb_build_object('centralQueue',true,'contractVersion',2,'operation','update','commandId','ac000000-0000-4000-8000-000000000099','idempotencyKey','ac000000-0000-4000-8000-000000000099','expectedCommandGeneration',1,'expectedQueueVersion',(select version from private.rubber_queue_heads where client_temp_id='central-priced-create' and location_id='ac000000-0000-4000-8000-000000000001'),'expectedRevisionNo',(select revision_no from public.rubber_bills where client_temp_id='central-priced-create'),'clientTempId','central-priced-create','locationId','ac000000-0000-4000-8000-000000000001','localBillNo','CQ-CREATE','billDate',(clock_timestamp() at time zone 'Asia/Bangkok')::date,'billType','weighing','customerName','Normal corrected customer','inputMethod','manual','deductWeight',0,'acidPackCount',0,'items',jsonb_build_array(jsonb_build_object('itemType','weigh','title','Weigh','netWeight',100,'inWeight',100,'outWeight',0,'unitPrice',40,'sequenceNo',1))));
+select set_config('request.jwt.claim.sub','',true);select set_config('request.jwt.claims','{}',true);
+select private.process_rubber_queue(20);
+
+select result->>'status' as bonus_worker_status from private.rubber_queue_jobs where command_id='ac000000-0000-4000-8000-000000000099' \gset
+select b.net_weight=100 and (select sum(i.net_weight) from public.rubber_bill_items i where i.bill_id=b.id and i.item_type='weigh')=100 as bonus_worker_complete from public.rubber_bills b where client_temp_id='central-priced-create' \gset
+select not exists(select 1 from private.branch_bonus_source_gaps where location_id='ac000000-0000-4000-8000-000000000001' and business_date=(clock_timestamp() at time zone 'Asia/Bangkok')::date and kind='purchase') as bonus_worker_no_gap \gset
+select private.rubber_execution_actor() is null as bonus_worker_actor_cleared \gset
+-- Disproof: an unauthenticated physical purge still must mark unknown coverage.
+delete from private.branch_bonus_source_gaps where location_id='ac000000-0000-4000-8000-000000000001';
+delete from public.rubber_bill_items where bill_id=(select id from public.rubber_bills where client_temp_id='central-priced-create');
+select exists(select 1 from private.branch_bonus_source_gaps where location_id='ac000000-0000-4000-8000-000000000001' and business_date=(clock_timestamp() at time zone 'Asia/Bangkok')::date and kind='purchase') as bonus_raw_purge_gap \gset
+rollback to bonus_worker_correction;
+select extensions.is(:'bonus_worker_status'::text,'synced'::text,'worker correction succeeds with no browser JWT');
+select extensions.ok(:'bonus_worker_complete'::boolean,'worker correction retains complete purchase weigh lines');
+select extensions.ok(:'bonus_worker_no_gap'::boolean,'normal worker correction never marks purchase data missing');
+select extensions.ok(:'bonus_worker_actor_cleared'::boolean,'worker identity cannot leak into later source-loss checks');
+select extensions.ok(:'bonus_raw_purge_gap'::boolean,'real unauthenticated weigh-line purge still marks unknown coverage');
+
 create function pg_temp.create_payload(key uuid,client text,price numeric default 5) returns jsonb language sql as $$
 select jsonb_build_object('centralQueue',true,'contractVersion',2,'commandId',key,'idempotencyKey',key,
  'operation','create','expectedCommandGeneration',0,'expectedQueueVersion',0,'expectedRevisionNo',0,

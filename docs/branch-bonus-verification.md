@@ -1,5 +1,17 @@
 # Branch bonus verification and review
 
+## False purchase-source gaps from worker corrections — 2026-12-01
+
+Reported case: Nadon Yai, 2026-11-07. Read-only Cloud preview returned only the purchase-gap issue, with **25 active original bills / 7,405 kg / one history REX / zero unready bills / zero line-weight mismatches**. The gap timestamp falls inside a successful central-worker update. A rolled-back Local reproduction proved that an accepted update keeps complete weight but creates a purchase gap: the source-loss trigger checked only `auth.uid()`, while this worker uses the protected `private.rubber_queue_execution` actor context and legitimately replaces weigh lines.
+
+Forward `20261201010000_bonus_source_gap_queue_actor.sql` changes only `private.capture_branch_bonus_source_loss()`: Rubber source corrections from an actual protected job in the same location retain authenticated-correction semantics. JWT handling, other source kinds, explicit gap markers and genuine unauthenticated physical-purge detection remain intact. No caller-supplied GUC, JWT impersonation or calculator bypass is introduced.
+
+Regression added to `rubber_central_queue_test.sql` uses real queue admission/execution without browser claims, verifies complete lines/no false gap, proves worker identity is cleared, and then proves a raw unauthenticated line purge still creates a gap. A savepoint restores fixture settings, versions and bill state before existing cases continue. The regression failed before the fix; the focused central-queue/legacy-bonus/individual-bonus suite passed **3 files / 218 assertions** afterward. Local schema snapshot adds only the five guard lines. No UI/API payload/formula change.
+
+Cloud dry-run/apply selected only this forward migration; post-dry-run is up to date. Historical repair was restricted to **11 purchase markers in November 2026 for the two reported branches**. Each had exactly one successful worker update overlapping its timestamp; all current selected purchase lines and linked history REX were complete. Under sorted branch locks, the repair rechecked marker identity, source hashes and evidence before removing only those markers. Function/marker backup: ignored `output/production-backups/bonus-source-gap-20261201/before.json`, SHA-256 `a8a592de5b167acbbef6aa94a105b13aa3b3e23cc4b5fbc605b125e4cb38ab87`. A receipt confirms all compared bills, lines, REX/items and existing individual results/receipts have unchanged hashes. Other coverage markers were retained; no bonus or payment was created.
+
+Read-only post-repair preview of Nadon Yai 2026-11-07 has **no issues, no pending weight, canConfirm=true, weight=7,405 kg**. The existing assessment must be recalculated to obtain a current fingerprint. Commit and final CI outcomes are recorded in the Daily follow-up and canonical bonus note.
+
 ## Individual bonuses v1 — implemented and Cloud migrated, 2026-11-30
 
 The user authorized completing all six Phases of codingDO `10_Daily/2026-11-30.md`, including release. The main route now uses the three-step individual workflow: employee/attendance dates/branches → independent branch settings → review/confirm. Expense burden, reference branches and final overrides are absent. Counts are a separate baht-per-completed-day amount.
