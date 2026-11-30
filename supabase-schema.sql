@@ -158,6 +158,49 @@ CREATE TYPE "public"."transaction_type" AS ENUM (
 ALTER TYPE "public"."transaction_type" OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select exists(select 1 from public.rubber_bill_approval_requests
+    where id=p_request and private.rubber_actor_can_approve(location_id))
+$$;
+
+
+ALTER FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select private.rubber_actor_location(p_location)
+    and exists(select 1 from public.locations where id=p_location and is_active)
+    and (private.rubber_actor_manager() or exists(
+      select 1 from public.profiles where id=(select private.rubber_execution_actor())
+        and is_active and role='admin' and can_approve_rubber_bills))
+$$;
+
+
+ALTER FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select private.is_active_user()
+    and exists(select 1 from public.locations where id=p_location and is_active)
+    and private.can_access_location(p_location)
+    and (private.can_access_super_admin_features() or exists(
+      select 1 from public.profiles where id=(select auth.uid())
+        and role='admin' and can_approve_rubber_bills))
+$$;
+
+
+ALTER FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."active_report_no"("p_entity_type" "text", "p_entity_id" "uuid") RETURNS "text"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public', 'private'
@@ -8194,7 +8237,7 @@ begin
     begin
       if not exists(select 1 from auth.users where id=j.actor_user_id)
         or not private.rubber_actor_location(j.location_id)
-        or (j.action in ('approve','cancel') and not private.rubber_actor_manager())
+        or (j.action in ('approve','cancel') and not private.rubber_actor_can_approve(j.location_id))
         or not exists(select 1 from public.locations where id=j.location_id and is_active) then
         code:='ACTOR_PERMISSION_PAUSED'; next_state:='paused';
       elsif exists(select 1 from public.cash_count_sessions where location_id=j.location_id and status='active' and expires_at>clock_timestamp())
@@ -12494,6 +12537,54 @@ $$;
 ALTER FUNCTION "private"."withdrawal_closed_floor"("p_withdrawal_id" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."update_super_admin_self_name"("p_name" "text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare actor public.profiles%rowtype; normalized text; audit_id uuid;
+begin
+  select * into actor from public.profiles where id=auth.uid() for update;
+  if actor.id is null or actor.role<>'super_admin' or not actor.is_active
+      or not private.is_active_user() then
+    raise exception 'FORBIDDEN: เฉพาะ Super Admin เท่านั้นที่แก้ชื่อบัญชีตัวเองได้';
+  end if;
+  normalized := btrim(regexp_replace(replace(coalesce(p_name,''),chr(65279),' '), '[[:space:]]+', ' ', 'g'));
+  if normalized='' or char_length(normalized)>100 then
+    raise exception 'ADMIN_PROFILE_INVALID: ชื่อต้องมี 1-100 ตัวอักษร';
+  end if;
+  update public.profiles set name=normalized, updated_at=now() where id=actor.id;
+  insert into public.admin_account_audit_logs(
+    actor_user_id,target_user_id,action,status,old_data,new_data,completed_at
+  ) values (actor.id,actor.id,'profile_update','succeeded',
+    jsonb_build_object('name',actor.name),jsonb_build_object('name',normalized),now())
+  returning id into audit_id;
+  return jsonb_build_object('id',actor.id,'name',normalized,'auditId',audit_id);
+end $$;
+
+
+ALTER FUNCTION "public"."update_super_admin_self_name"("p_name" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) RETURNS boolean
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  perform 1 from public.profiles where id=auth.uid() for share;
+  if not private.is_active_user() or not private.can_access_super_admin_features() then
+    raise exception 'FORBIDDEN: ไม่มีสิทธิ์จัดการสิทธิ์อนุมัติบิลยาง';
+  end if;
+  if p_enabled is null then raise exception 'ADMIN_PROFILE_INVALID: ต้องระบุสิทธิ์'; end if;
+  update public.profiles set can_approve_rubber_bills=p_enabled, updated_at=now()
+  where id=p_user_id and role='admin' and is_active and not can_access_super_admin_features;
+  if not found then raise exception 'FORBIDDEN: ต้องเป็น Admin ที่ใช้งานอยู่และไม่ใช่ System Manager'; end if;
+  return p_enabled;
+end $$;
+
+
+ALTER FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."activate_exception_attendance"() RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -12606,7 +12697,7 @@ CREATE OR REPLACE FUNCTION "public"."approve_rubber_bill_approval_request"("p_re
     AS $$
 declare v_request public.rubber_bill_approval_requests%rowtype; v_result jsonb;
 begin
-  if not private.rubber_actor_active() or not private.rubber_actor_manager() then raise exception 'ไม่มีสิทธิ์อนุมัติคำขอบิลยาง'; end if;
+  if not private.rubber_actor_active() or not private.rubber_actor_approves_request(p_request_id) then raise exception 'ไม่มีสิทธิ์อนุมัติคำขอบิลยาง'; end if;
   select * into v_request from public.rubber_bill_approval_requests where id=p_request_id;
   if v_request.id is null then raise exception 'คำขอไม่มีอยู่หรือถูกแทนแล้ว'; end if;
   perform pg_advisory_xact_lock(hashtextextended(v_request.location_id::text,0));
@@ -12638,7 +12729,7 @@ declare
   v_created_bill_id uuid;
   v_report_no text;
 begin
-  if not private.rubber_actor_active() or not private.rubber_actor_manager() then
+  if not private.rubber_actor_active() or not private.rubber_actor_approves_request(p_request_id) then
     raise exception 'ไม่มีสิทธิ์อนุมัติคำขอบิลยาง';
   end if;
   select * into v_request from public.rubber_bill_approval_requests
@@ -17563,7 +17654,7 @@ CREATE OR REPLACE FUNCTION "public"."delete_rubber_bill_approval_request"("p_req
     AS $$
 declare v_request public.rubber_bill_approval_requests%rowtype;
 begin
-  if not private.rubber_actor_active() or not private.rubber_actor_manager() then raise exception 'ไม่มีสิทธิ์ลบคำขอบิลยาง'; end if;
+  if not private.rubber_actor_active() or not private.rubber_actor_approves_request(p_request_id) then raise exception 'ไม่มีสิทธิ์ลบคำขอบิลยาง'; end if;
   select * into v_request from public.rubber_bill_approval_requests where id=p_request_id;
   if v_request.id is null then raise exception 'ไม่พบคำขอที่รออนุมัติ'; end if;
   perform pg_advisory_xact_lock(hashtextextended(v_request.location_id::text,0));
@@ -17588,7 +17679,7 @@ declare
   v_request_fingerprint text;
   v_upload_id uuid;
 begin
-  if not private.rubber_actor_active() or not private.rubber_actor_manager() then
+  if not private.rubber_actor_active() or not private.rubber_actor_approves_request(p_request_id) then
     raise exception 'ไม่มีสิทธิ์ลบคำขอบิลยาง';
   end if;
 
@@ -18182,7 +18273,7 @@ CREATE OR REPLACE FUNCTION "public"."get_actionable_badge_counts"() RETURNS TABL
       and exists(select 1 from public.locations l where l.id=j.location_id and l.is_active)
       and not exists(
         select 1 from private.rubber_bill_current_work_items(j.location_id) w
-        where (w.work_kind='unpriced' or (private.can_access_super_admin_features() and w.work_kind='pending_approval'))
+        where (w.work_kind='unpriced' or (private.can_approve_rubber_bills(j.location_id) and w.work_kind='pending_approval'))
           and (w.bill_id in(select b.id from public.rubber_bills b where b.location_id=j.location_id and b.client_temp_id=j.client_temp_id)
             or (j.target_request_id is not null and w.work_identity like '%'||j.target_request_id::text)))
     group by j.location_id
@@ -18344,7 +18435,7 @@ begin
     select al.location_id, 'rubber'::text module_id, count(distinct w.work_identity)::bigint item_count
     from accessible_locations al
     cross join lateral private.rubber_bill_current_work_items(al.location_id) w
-    where w.work_kind = 'unpriced' or (v_can_manage_system and w.work_kind = 'pending_approval')
+    where w.work_kind = 'unpriced' or (private.can_approve_rubber_bills(al.location_id) and w.work_kind = 'pending_approval')
     group by al.location_id
 
     union all
@@ -22498,7 +22589,7 @@ begin
     raise exception 'Rubber Bill cursor is incomplete';
   end if;
 
-  select p.role = 'super_admin' or p.can_access_super_admin_features = true
+  select private.can_approve_rubber_bills(p_location_id)
   into v_can_manage
   from public.profiles p
   where p.id = auth.uid() and p.is_active = true;
@@ -22736,7 +22827,7 @@ begin
     raise exception 'Location access denied';
   end if;
 
-  select p.role = 'super_admin' or p.can_access_super_admin_features = true
+  select private.can_approve_rubber_bills(p_location_id)
   into v_can_manage
   from public.profiles p
   where p.id = auth.uid() and p.is_active = true;
@@ -29074,7 +29165,7 @@ begin
     or payload->>'contractVersion' is distinct from '2' or payload->>'idempotencyKey' is distinct from cmd::text
     or action not in ('create','update','delete','approve','cancel')
     or not private.rubber_actor_location(loc) then raise exception 'FORBIDDEN_OR_INVALID_COMMAND'; end if;
-  if action in ('approve','cancel') and not private.rubber_actor_manager() then raise exception 'FORBIDDEN'; end if;
+  if action in ('approve','cancel') and not private.rubber_actor_can_approve(loc) then raise exception 'FORBIDDEN'; end if;
   perform pg_advisory_xact_lock(hashtextextended(loc::text,0));
   -- Canonical fingerprint ignores only transport fields. Identity/version changes are not retries.
   if action in ('create','update','delete') then
@@ -33653,7 +33744,9 @@ CREATE TABLE IF NOT EXISTS "public"."profiles" (
     "current_password_plaintext" "text",
     "current_password_auth_version" "text",
     "can_manage_rubber_exports" boolean DEFAULT false NOT NULL,
+    "can_approve_rubber_bills" boolean DEFAULT false NOT NULL,
     CONSTRAINT "profiles_admin_only_elevated_access" CHECK ((("role" = 'admin'::"public"."app_role") OR (("can_access_super_admin_features" = false) AND ("can_access_money_transfer" = false) AND ("can_manage_time_payroll" = false) AND ("can_manage_rubber_exports" = false)))),
+    CONSTRAINT "profiles_admin_only_rubber_approval" CHECK ((("role" = 'admin'::"public"."app_role") OR (NOT "can_approve_rubber_bills"))),
     CONSTRAINT "profiles_daily_wage_precision" CHECK ((("daily_wage" >= (0)::numeric) AND ("daily_wage" = "trunc"("daily_wage", 4))))
 );
 
@@ -38028,7 +38121,7 @@ CREATE POLICY "stock_product_approval_requests_read" ON "public"."stock_product_
 ALTER TABLE "public"."stock_products" ENABLE ROW LEVEL SECURITY;
 
 
-CREATE POLICY "system managers read rubber bill approval requests" ON "public"."rubber_bill_approval_requests" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "public"."can_access_super_admin_features"() AND "private"."history_terminal_row_visible"("request_status", COALESCE("approved_at", "requested_at"))));
+CREATE POLICY "rubber approvers read assigned requests" ON "public"."rubber_bill_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_approve_rubber_bills"("location_id") AND "private"."history_terminal_row_visible"("request_status", COALESCE("approved_at", "requested_at"))));
 
 
 
@@ -42226,3 +42319,22 @@ REVOKE ALL ON FUNCTION private.cash_count_retention_has_work(p_days integer) FRO
 --
 
 REVOKE ALL ON FUNCTION private.cleanup_abandoned_cash_count_rounds(p_days integer, p_batch_size integer) FROM PUBLIC;
+
+
+REVOKE ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") FROM PUBLIC;
+
+GRANT ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") TO "authenticated";
+
+REVOKE ALL ON FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") FROM PUBLIC;
+
+REVOKE ALL ON FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") FROM PUBLIC;
+
+REVOKE ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) FROM PUBLIC;
+
+GRANT ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) TO "authenticated";
+
+REVOKE ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") FROM PUBLIC;
+
+GRANT ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") TO "authenticated";
+
+GRANT SELECT("can_approve_rubber_bills") ON TABLE "public"."profiles" TO "authenticated";

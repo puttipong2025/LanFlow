@@ -2,7 +2,7 @@ import type { Profile } from "@/types";
 
 type CapabilityProfile = Pick<
   Profile,
-  "role" | "canAccessSystemManager" | "canAccessMoneyTransfer" | "canManageTimePayroll" | "canManageRubberExports"
+  "role" | "canAccessSystemManager" | "canAccessMoneyTransfer" | "canManageTimePayroll" | "canManageRubberExports" | "canApproveRubberBills"
 >;
 
 export function deriveEffectiveCapabilities(profile: CapabilityProfile | null | undefined) {
@@ -18,6 +18,8 @@ export function deriveEffectiveCapabilities(profile: CapabilityProfile | null | 
       canManageSystem || (isAdmin && profile?.canManageTimePayroll === true),
     canManageRubberExports:
       canManageSystem || (isAdmin && profile?.canManageRubberExports === true),
+    canApproveRubberBills:
+      canManageSystem || (isAdmin && profile?.canApproveRubberBills === true),
   };
 }
 
@@ -27,6 +29,16 @@ export function canManageSystemFeatures(profile: Profile | null | undefined) {
 
 export function canManageFeatureAccess(profile: Profile | null | undefined) {
   return profile?.role === "super_admin";
+}
+
+export function canApproveRubberBills(profile: CapabilityProfile | null | undefined) {
+  return deriveEffectiveCapabilities(profile).canApproveRubberBills;
+}
+
+export function profileRoleLabel(profile: CapabilityProfile) {
+  if (profile.role === "super_admin") return "Super Admin";
+  if (profile.role === "admin") return profile.canAccessSystemManager ? "System Manager" : "Admin";
+  return "User";
 }
 
 export function canUseMoneyTransfer(profile: Profile | null | undefined) {

@@ -15,6 +15,7 @@ import type {
   RubberBill,
 } from "@/types";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
+import { canManageSystemFeatures } from "@/lib/permissions";
 import { formatNumber } from "@/lib/format";
 import { rubberOwnerWork } from "@/lib/rubber-bills/central-sync";
 
@@ -40,6 +41,7 @@ export function RubberBillApprovalModal({
   onClose: () => void;
 }) {
   const isOnline = useOnlineStatus();
+  const canManageSettings = canManageSystemFeatures(profile);
   const [locationFilter, setLocationFilter] = useState("all");
   const allLocations = locationFilter === "all";
   const { locations, isLoading: locationsLoading, error: locationsError } = useLocations();
@@ -201,7 +203,7 @@ export function RubberBillApprovalModal({
 
   return (
     <ModalShell
-      title="ตั้งค่าและอนุมัติบิลยาง"
+      title={canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง"}
       subtitle={queue.error ? `โหลดแล้ว ${queue.bills.length} รายการ` : `รออนุมัติ ${queue.bills.length} รายการ`}
       onClose={onClose}
       closeDisabled={isSaving}
@@ -343,12 +345,14 @@ export function RubberBillApprovalModal({
           )}
         </section>
 
-        <RubberApprovalPolicyPanel
-          locations={locations}
-          locationsLoading={locationsLoading}
-          locationsError={locationsError instanceof Error ? locationsError : null}
-          dateRule={dateRule}
-        />
+        {canManageSettings && (
+          <RubberApprovalPolicyPanel
+            locations={locations}
+            locationsLoading={locationsLoading}
+            locationsError={locationsError instanceof Error ? locationsError : null}
+            dateRule={dateRule}
+          />
+        )}
 
       </div>
       <AlertDialog

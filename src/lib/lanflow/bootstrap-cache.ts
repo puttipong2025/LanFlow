@@ -103,3 +103,8 @@ export function clearBusinessBootstrapCache(userId: string) {
     localStorage.removeItem(lastLocationPreferenceKey(userId));
   } catch { /* skip */ }
 }
+
+export function updateBootstrapProfileName(userId: string, name: string) {
+  const cached = readBootstrapCache(userId);
+  if (cached) writeBootstrapCache(userId, { ...cached, profile: { ...cached.profile, name } });
+}

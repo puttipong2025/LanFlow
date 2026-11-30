@@ -30,6 +30,7 @@ test("pending approval feed rejects a non-pending bill returned by the RPC", asy
     {
       "@/lib/server/auth": {
         hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
         requireAuth: async () => ({
           ok: true,
           auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
@@ -92,6 +93,7 @@ test("pending approval feed rejects a deleted bill returned by the RPC", async (
     {
       "@/lib/server/auth": {
         hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
         requireAuth: async () => ({
           ok: true,
           auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
@@ -138,6 +140,7 @@ test("unpriced feed rejects a bill whose weigh rows are already priced", async (
     {
       "@/lib/server/auth": {
         hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
         requireAuth: async () => ({
           ok: true,
           auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
@@ -186,6 +189,7 @@ test("editable feed rejects a pending create returned by the RPC", async () => {
     {
       "@/lib/server/auth": {
         hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
         requireAuth: async () => ({
           ok: true,
           auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
@@ -247,6 +251,7 @@ test("report-locked feed rejects an empty report lock number", async () => {
     {
       "@/lib/server/auth": {
         hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
         requireAuth: async () => ({
           ok: true,
           auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },

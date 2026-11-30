@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isoTimestampMicros, isPostgresText } from "@/lib/validation/primitives";
 import { isPendingRubberApprovalIdentity } from "@/lib/rubber-bills/approval";
 
-import { hasSystemManagerAccess, requireAuth } from "@/lib/server/auth";
+import { hasRubberApprovalAccess, hasSystemManagerAccess, requireAuth } from "@/lib/server/auth";
 import {
   isValidRubberPriceAdjustmentTarget,
 } from "@/lib/rubber-bills/calculations";
@@ -302,7 +302,7 @@ async function getFeed(request: NextRequest) {
   if (!hasSystemManagerAccess(result.auth) && !result.auth.locationIds.includes(locationId)) {
     return NextResponse.json({ error: "ไม่มีสิทธิ์เข้าถึงสาขา" }, { status: 403 });
   }
-  if (mode === "pending_approval" && !hasSystemManagerAccess(result.auth)) {
+  if (mode === "pending_approval" && !hasRubberApprovalAccess(result.auth)) {
     return NextResponse.json({ error: "ไม่มีสิทธิ์เข้าถึงงานอนุมัติ" }, { status: 403 });
   }
   if (!["latest", "unpriced", "pending_approval"].includes(mode)

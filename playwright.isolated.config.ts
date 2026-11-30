@@ -69,6 +69,8 @@ export default defineConfig({
     '**/dashboard-branch-summaries-route.spec.ts',
     '**/action-column-contract.spec.ts',
     '**/admin-content-accessibility.spec.ts',
+    '**/admin-rubber-approval-access.spec.ts',
+    '**/admin-permission-scrutiny.spec.ts',
     '**/admin-users-route-response.spec.ts',
     '**/admin-profile-draft.spec.ts',
     '**/auth-bearer-identity.spec.ts',

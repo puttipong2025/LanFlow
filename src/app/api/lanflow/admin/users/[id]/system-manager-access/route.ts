@@ -34,7 +34,7 @@ export async function PATCH(
       .eq("id", userId)
       .eq("role", "admin")
       .eq("is_active", true)
-      .select("can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports")
+      .select("can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports, can_approve_rubber_bills")
       .maybeSingle();
 
     if (error) throw error;
@@ -54,6 +54,7 @@ export async function PATCH(
         body.canAccessSystemManager || updated.can_manage_time_payroll === true,
       canManageRubberExports:
         body.canAccessSystemManager || updated.can_manage_rubber_exports === true,
+      canApproveRubberBills: body.canAccessSystemManager || updated.can_approve_rubber_bills === true,
     });
   } catch (error) {
     if (error instanceof SyntaxError) {

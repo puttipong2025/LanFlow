@@ -20,6 +20,7 @@ export async function GET(request: NextRequest) {
         canAccessMoneyTransfer: result.auth.canAccessMoneyTransfer,
         canManageTimePayroll: result.auth.canManageTimePayroll,
         canManageRubberExports: result.auth.canManageRubberExports,
+        canApproveRubberBills: result.auth.canApproveRubberBills,
         primaryLocationId: result.auth.primaryLocationId
       }
     });

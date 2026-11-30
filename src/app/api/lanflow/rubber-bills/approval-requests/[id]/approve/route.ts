@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { requireSystemManager } from "@/lib/server/auth";
+import { requireRubberApprover } from "@/lib/server/auth";
 import {
   isIsoTimestamp,
   isJsonObject,
@@ -36,7 +36,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const authCheck = await requireSystemManager(request);
+    const authCheck = await requireRubberApprover(request);
     if (!authCheck.ok) return managementAuthFailure(authCheck.response);
 
     const { id } = await params;

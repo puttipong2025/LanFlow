@@ -9,7 +9,7 @@ for (const method of ["POST", "DELETE"] as const) {
       type Handler = (request: never, options: { params: Promise<{ id: string }> }) => Promise<Response>;
       const path = method === "POST" ? "approval-requests/[id]/approve" : "approval-requests/[id]";
       const route = loadSourceModule<Record<typeof method, Handler>>(`src/app/api/lanflow/rubber-bills/${path}/route.ts`, {
-        "@/lib/server/auth": { requireSystemManager: async () => {
+        "@/lib/server/auth": { requireRubberApprover: async () => {
           if (fault === "authentication") throw new Error("private auth diagnostic");
           return { ok: true, supabase: { rpc: async () => { throw new Error("private database diagnostic"); } } };
         } },
@@ -80,6 +80,7 @@ function routeDependencies(data: unknown) {
   const supabase = { rpc: async () => ({ data, error: null }) };
   return {
     "@/lib/server/auth": {
+      requireRubberApprover: async () => ({ ok: true, auth: { role: "super_admin" }, supabase }),
       requireAuth: async () => ({
         ok: true,
         auth: { role: "super_admin" },
@@ -103,6 +104,7 @@ function rpcErrorRouteDependencies(message: string, code: string) {
   const supabase = { rpc: async () => ({ data: null, error: { code, message }, status: 400 }) };
   return {
     "@/lib/server/auth": {
+      requireRubberApprover: async () => ({ ok: true, auth: { role: "super_admin" }, supabase }),
       requireSystemManager: async () => ({
         ok: true,
         auth: { role: "super_admin" },
@@ -136,6 +138,7 @@ test("installed Supabase RPC resolves transport failures through its error resul
 function authFailureRouteDependencies() {
   return {
     "@/lib/server/auth": {
+      requireRubberApprover: async () => ({ ok: false, response: Response.json({ error: "ไม่ได้เข้าสู่ระบบ หรือ session หมดอายุ" }, { status: 401 }) }),
       requireSystemManager: async () => ({
         ok: false,
         response: Response.json(
@@ -1699,7 +1702,7 @@ test("rubber approval request approve does not classify a transport failure as b
     "src/app/api/lanflow/rubber-bills/approval-requests/[id]/approve/route.ts",
     {
       "@/lib/server/auth": {
-        requireSystemManager: async () => ({
+        requireRubberApprover: async () => ({
           ok: true,
           auth: { role: "super_admin" },
           supabase: transportFailingSupabaseClient(),
@@ -1756,7 +1759,7 @@ test("rubber approval request approve canonicalizes a valid uppercase request id
     "src/app/api/lanflow/rubber-bills/approval-requests/[id]/approve/route.ts",
     {
       "@/lib/server/auth": {
-        requireSystemManager: async () => ({
+        requireRubberApprover: async () => ({
           ok: true,
           auth: { role: "super_admin" },
           supabase: {
@@ -1830,7 +1833,7 @@ test("rubber approval request delete canonicalizes a valid uppercase request id"
     "src/app/api/lanflow/rubber-bills/approval-requests/[id]/route.ts",
     {
       "@/lib/server/auth": {
-        requireSystemManager: async () => ({
+        requireRubberApprover: async () => ({
           ok: true,
           auth: { role: "super_admin" },
           supabase: {

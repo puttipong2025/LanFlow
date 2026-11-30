@@ -29,8 +29,8 @@ export type Profile = { smsRequired?: boolean;
   canAccessMoneyTransfer?: boolean;
   canManageTimePayroll?: boolean;
   canManageRubberExports?: boolean;
+  canApproveRubberBills?: boolean;
 };
-
 export type AdminUserProfileUpdateRequest = {
   name: string;
   locationIds: string[];

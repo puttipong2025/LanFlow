@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { AdminContent } from "@/components/admin/AdminContent";
 import { authFetch } from "@/lib/auth-fetch";
+import { updateBootstrapProfileName } from "@/lib/lanflow/bootstrap-cache";
 import { canManageFeatureAccess, canManageSystemFeatures } from "@/lib/permissions";
 import appSwal from "@/lib/swal";
 import type { RubberWeightAlertConfig } from "@/lib/lanflow/rubber-weight-alert";
@@ -37,9 +38,10 @@ function showAdminFeedback(kind: "success" | "error", message: string, target?: 
   });
 }
 
-export function AdminModule({ locations, profile, confirmationMinutes, rubberWeightAlertConfig, onAddLocation, onRubberWeightAlertSaved }: {
+export function AdminModule({ locations, profile, confirmationMinutes, rubberWeightAlertConfig, onAddLocation, onRubberWeightAlertSaved, onSelfNameSaved }: {
   locations: Location[];
   profile: Profile;
+  onSelfNameSaved?: (name: string) => void;
   confirmationMinutes: number;
   rubberWeightAlertConfig: RubberWeightAlertConfig;
   onAddLocation: (request: { name: string; code: string; requestId: string }) => Promise<boolean>;
@@ -193,24 +195,35 @@ export function AdminModule({ locations, profile, confirmationMinutes, rubberWei
     confirmationMinutes={confirmationMinutes} rubberWeightAlertConfig={rubberWeightAlertConfig}
     canManageSystem={canManageSystem} canManagePermissions={canManagePermissions}
     onCreateUser={createUser} onCreateLocation={createLocation}
-    onUserSecuritySaved={(id, patch) => setUsers(current => current.map(user => user.id === id ? { ...user, ...patch } : user))}
+    onUserSecuritySaved={(id, patch) => {
+      setUsers(current => current.map(user => user.id === id ? { ...user, ...patch } : user));
+      if (id === profile.id && patch.name) {
+        updateBootstrapProfileName(id, patch.name);
+        onSelfNameSaved?.(patch.name);
+      }
+    }}
     onSaveProfile={saveProfile} onResetPassword={resetPassword} onLoadCurrentPassword={loadCurrentPassword}
     onRubberWeightAlertSaved={onRubberWeightAlertSaved}
     onToggleRole={(id, role) => {
       const nextRole = role === "admin" ? "user" : "admin";
       void confirmedPatch(id, "role", { role: nextRole }, "เปลี่ยนบทบาท?", () => nextRole === "user"
-        ? { role: nextRole, canAccessSystemManager: false, canAccessMoneyTransfer: false, canManageTimePayroll: false, canManageRubberExports: false }
+        ? { role: nextRole, canAccessSystemManager: false, canAccessMoneyTransfer: false, canManageTimePayroll: false, canManageRubberExports: false, canApproveRubberBills: false }
         : { role: nextRole });
     }}
     onToggleStatus={(id, active) => void confirmedPatch(id, "status", { isActive: !active }, active ? "ระงับการใช้งาน?" : "กู้คืนการใช้งาน?", () => ({ isActive: !active }))}
-    onToggleSystemManager={(id, value) => void confirmedPatch(id, "system-manager-access", { canAccessSystemManager: !value }, value ? "ปิดสิทธิ์ผู้จัดการระบบ?" : "เปิดสิทธิ์ผู้จัดการระบบ?", (data) => ({
+    onToggleSystemManager={(id, value) => void confirmedPatch(id, "system-manager-access", { canAccessSystemManager: !value }, value ? "ปิดสิทธิ์ System Manager?" : "เปิดสิทธิ์ System Manager?", (data) => ({
       canAccessSystemManager: data.canAccessSystemManager === true,
       canAccessMoneyTransfer: data.canAccessMoneyTransfer === true,
       canManageTimePayroll: data.canManageTimePayroll === true,
       canManageRubberExports: data.canManageRubberExports === true,
+      canApproveRubberBills: data.canApproveRubberBills === true,
     }))}
     onToggleMoneyTransfer={(id, value) => void confirmedPatch(id, "money-transfer-access", { canAccessMoneyTransfer: !value }, value ? "ปิดสิทธิ์โอนเงิน?" : "เปิดสิทธิ์โอนเงิน?", () => ({ canAccessMoneyTransfer: !value }))}
     onToggleTimePayroll={(id, value) => void confirmedPatch(id, "time-payroll-access", { canManageTimePayroll: !value }, value ? "ปิดสิทธิ์เวลาและเงินเดือน?" : "เปิดสิทธิ์เวลาและเงินเดือน?", () => ({ canManageTimePayroll: !value }))}
+    onToggleRubberApprovals={(id, value) => void confirmedPatch(id, "rubber-approval-access", { canApproveRubberBills: !value }, value ? "ปิดสิทธิ์อนุมัติบิลยาง?" : "เปิดสิทธิ์อนุมัติบิลยาง?", (data) => {
+      if (typeof data.canApproveRubberBills !== "boolean") throw new Error("ระบบไม่ตอบกลับสิทธิ์อนุมัติบิลยาง");
+      return { canApproveRubberBills: data.canApproveRubberBills };
+    })}
     onToggleRubberExports={(id, value) => void confirmedPatch(id, "rubber-export-access", { canManageRubberExports: !value }, value ? "ปิดสิทธิ์จัดการส่งออกยาง?" : "เปิดสิทธิ์จัดการส่งออกยาง?", () => ({ canManageRubberExports: !value }))}
   />;
 }

@@ -22,6 +22,7 @@ export type AuthTokenPayload = {
   canAccessMoneyTransfer: boolean;
   canManageTimePayroll: boolean;
   canManageRubberExports: boolean;
+  canApproveRubberBills?: boolean;
 };
 
 type AuthSuccess = {
@@ -100,7 +101,7 @@ export async function requireAuth(
       await Promise.all([
         supabase
           .from("profiles")
-          .select("id, phone, name, role, is_active, can_access_super_admin_features, can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports")
+          .select("id, phone, name, role, is_active, can_access_super_admin_features, can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports, can_approve_rubber_bills")
           .eq("id", userId)
           .maybeSingle(),
         supabase.rpc("get_my_effective_active_location_scope")
@@ -148,6 +149,7 @@ export async function requireAuth(
       canAccessMoneyTransfer: activeProfile.can_access_money_transfer === true,
       canManageTimePayroll: activeProfile.can_manage_time_payroll === true,
       canManageRubberExports: activeProfile.can_manage_rubber_exports === true,
+      canApproveRubberBills: activeProfile.can_approve_rubber_bills === true,
     });
 
     return {
@@ -164,6 +166,7 @@ export async function requireAuth(
         canAccessMoneyTransfer: capabilities.canUseMoneyTransfer,
         canManageTimePayroll: capabilities.canManageTimePayroll,
         canManageRubberExports: capabilities.canManageRubberExports,
+        canApproveRubberBills: capabilities.canApproveRubberBills,
       },
       supabase,
     };
@@ -180,7 +183,20 @@ export async function requireAuth(
 }
 
 export function hasSystemManagerAccess(auth: AuthTokenPayload) {
-  return auth.role === "super_admin" || auth.canAccessSystemManager === true;
+  return deriveEffectiveCapabilities(auth).canManageSystem;
+}
+
+export function hasRubberApprovalAccess(auth: AuthTokenPayload) {
+  return deriveEffectiveCapabilities(auth).canApproveRubberBills;
+}
+
+export async function requireRubberApprover(request: Request): Promise<AuthResult> {
+  const result = await requireAuth(request);
+  if (!result.ok) return result;
+  if (!hasRubberApprovalAccess(result.auth)) {
+    return { ok: false, response: NextResponse.json({ error: "ไม่มีสิทธิ์อนุมัติบิลยาง" }, { status: 403 }) };
+  }
+  return result;
 }
 
 export async function requireSystemManager(request: Request): Promise<AuthResult> {

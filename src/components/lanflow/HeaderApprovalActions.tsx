@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { useIncomeExpensePendingApprovalCount } from "@/hooks/useIncomeExpenseApprovals";
 import { useRubberPendingApprovalCount } from "@/hooks/useRubberApprovalQueue";
+import { canApproveRubberBills, canManageSystemFeatures } from "@/lib/permissions";
 import type { Location, Profile } from "@/types";
 
 const RubberBillApprovalModal = dynamic(() => import("@/components/rubber-bills/RubberBillApprovalModal")
@@ -20,16 +21,18 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
   online: boolean;
 }) {
   const [open, setOpen] = useState<"rubber" | "incomeExpense" | null>(null);
-  const rubberCount = useRubberPendingApprovalCount(profile.id, locations, online);
-  const incomeExpenseCount = useIncomeExpensePendingApprovalCount(online);
+  const canManageSettings = canManageSystemFeatures(profile);
+  const canApproveRubber = canApproveRubberBills(profile);
+  const rubberCount = useRubberPendingApprovalCount(profile.id, locations, online && canApproveRubber);
+  const incomeExpenseCount = useIncomeExpensePendingApprovalCount(online && canManageSettings);
   const actions = [
-    { id: "rubber", label: "ตั้งค่าและอนุมัติบิลยาง", count: rubberCount },
+    { id: "rubber", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง", count: rubberCount },
     { id: "incomeExpense", label: "ตั้งค่าและอนุมัติรับ-จ่าย", count: incomeExpenseCount },
   ] as const;
 
   return (
     <>
-      {actions.map(({ id, label, count }) => {
+      {actions.filter(({ id }) => id === "rubber" ? canApproveRubber : canManageSettings).map(({ id, label, count }) => {
         const countUnavailable = online && count.isError;
         const pending = online && !countUnavailable ? count.data ?? 0 : 0;
         const accessibleLabel = pending > 0 ? `${label} รออนุมัติ ${pending} รายการ` : label;

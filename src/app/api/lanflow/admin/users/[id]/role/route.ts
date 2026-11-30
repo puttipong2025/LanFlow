@@ -33,6 +33,7 @@ export async function PATCH(
           can_access_money_transfer: false,
           can_manage_time_payroll: false,
           can_manage_rubber_exports: false,
+          can_approve_rubber_bills: false,
           updated_at: new Date().toISOString(),
         }
       : { role, updated_at: new Date().toISOString() };

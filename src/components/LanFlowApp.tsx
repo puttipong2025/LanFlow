@@ -756,7 +756,7 @@ function BusinessLanFlowApp() {
         {activeTab === "admin" && (
           <AdminModule
             locations={managedLocations}
-            profile={profile}
+            profile={profile} onSelfNameSaved={name => { setProfile(current => ({ ...current, name })); void auth.refreshProfile(); }}
             confirmationMinutes={confirmationMinutes}
             rubberWeightAlertConfig={rubberWeightAlertConfig}
             onRubberWeightAlertSaved={updateRubberWeightAlertConfig}

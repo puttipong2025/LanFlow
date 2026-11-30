@@ -17,7 +17,7 @@ import { usePerRecordSyncRetry } from "@/hooks/usePerRecordSyncRetry";
 import { useRubberBillApprovals } from "@/hooks/useRubberBillApprovals";
 import { useRubberBillPolicyGate } from "@/hooks/useRubberBillPolicyGate";
 import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
-import { canManageSystemFeatures } from "@/lib/permissions";
+import { canApproveRubberBills } from "@/lib/permissions";
 import {
   getOfflineSyncedActionBlockReason,
   getPendingServerActionBlockReason,
@@ -80,7 +80,7 @@ export function RubberBillsModule({
   queuePrintRef.current = handlePrint;
   useEffect(() => registerRubberQueuePrinter(profile.id, selectedLocation.id,
     (bill, current) => queuePrintRef.current(bill, current, true), pdfShare.isBusy), [profile.id, selectedLocation.id, pdfShare.isBusy]);
-  const canManageApprovals = canManageSystemFeatures(profile);
+  const canManageApprovals = canApproveRubberBills(profile);
   const { settings: approvalSettings, refreshSettings: refreshApprovalSettings } = useRubberBillApprovals({
     locationId: selectedLocation.id,
     ownerUserId: profile.id,

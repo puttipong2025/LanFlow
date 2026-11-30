@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Building2, Check, ChevronDown, Clock3, Search, Wifi, WifiOff } from "lucide-react";
 import type { Location, Profile } from "@/types";
-import { canManageSystemFeatures } from "@/lib/permissions";
+import { canApproveRubberBills, canManageSystemFeatures } from "@/lib/permissions";
 import { TelegramBadgeConfigModal } from "@/components/lanflow/TelegramBadgeConfigModal";
 import { HeaderApprovalActions } from "@/components/lanflow/HeaderApprovalActions";
 import { AccountActions } from "@/components/lanflow/AccountActions";
@@ -450,7 +450,7 @@ export function AppHeader({
             )}
           </div>
 
-          {canManageSystemFeatures(profile) && (
+          {canApproveRubberBills(profile) && (
             <HeaderApprovalActions profile={profile} locations={accessibleLocations} locationId={selectedLocationId} online={online} />
           )}
           <div className="min-w-0 space-y-1">

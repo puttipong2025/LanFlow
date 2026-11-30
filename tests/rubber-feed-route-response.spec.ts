@@ -11,6 +11,7 @@ function feedRouteDependencies(data: unknown) {
   return {
     "@/lib/server/auth": {
       hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
       requireAuth: async () => ({
         ok: true,
         auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
@@ -28,6 +29,7 @@ function sequencedFeedRouteDependencies(dataByCall: unknown[]) {
   return {
     "@/lib/server/auth": {
       hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
       requireAuth: async () => ({
         ok: true,
         auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
@@ -50,6 +52,7 @@ test("feed transport exceptions return private JSON instead of rejecting the rou
       "src/app/api/lanflow/rubber-bills/feed/route.ts", {
         "@/lib/server/auth": {
           hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
           requireAuth: async () => {
             if (failureAt === "auth") throw new Error("private upstream credential detail");
             return { ok: true, auth: { sub: "user-1", locationIds: [locationId] },
@@ -230,6 +233,7 @@ test("rubber bill feed rejects oversized search and NUL before calling the RPC",
     {
       "@/lib/server/auth": {
         hasSystemManagerAccess: () => true,
+      hasRubberApprovalAccess: () => true,
         requireAuth: async () => ({
           ok: true,
           auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
