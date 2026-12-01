@@ -5,11 +5,11 @@ import { pendingIndividualBonus, saveIndividualIntent } from "../src/lib/branch-
 
 const employee = "ba010000-0000-4000-8000-000000000002", a = "ba020000-0000-4000-8000-000000000001", b = "ba020000-0000-4000-8000-000000000002";
 const input = () => ({ profileId: employee, days: [{ date: "2020-01-01", locationId: a }], branches: [{ ...individualBranch(a), lossTarget: 2, ageTarget: 4 }] });
-function harness(status?: number, error?: string) {
+function harness(status?: number, error?: string, data: unknown = {}) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/branch-bonuses/route")>("src/app/api/lanflow/branch-bonuses/route.ts", {
     "@/lib/server/auth": { requireSystemManager: async () => status ? { ok: false, response: Response.json({}, { status }) } : {
-      ok: true, supabase: { rpc: async (name: string, args: unknown) => { calls.push({ name, args }); return { data: {}, error: error ? { message: error } : null }; } },
+      ok: true, supabase: { rpc: async (name: string, args: unknown) => { calls.push({ name, args }); return { data, error: error ? { message: error } : null }; } },
     } },
   });
   return { calls, post: (body: unknown) => route.POST(new Request("http://localhost/api/lanflow/branch-bonuses", { method: "POST", body: JSON.stringify(body) })),
@@ -48,18 +48,58 @@ test("context/details/cursors do not require a Header location", async () => {
   expect((await h.get("view=detail&id=bad")).status).toBe(400); expect((await h.get(`beforeId=${employee}`)).status).toBe(400);
   expect((await h.get("view=list")).status).toBe(200);
 });
+test("invalid calendar months are rejected before SQL, including PostgreSQL's absent year zero", async () => {
+  const h = harness();
+  for (const month of ["0000-01", "2020-00", "2020-13", "2020-1", "10000-01"]) {
+    expect((await h.get(`view=context&month=${month}`)).status).toBe(400);
+  }
+  expect(h.calls).toEqual([]);
+  for (const month of ["0001-01", "2020-02", "9999-12"]) expect((await h.get(`view=context&month=${month}`)).status).toBe(200);
+});
 test("stale is a recoverable conflict; internal failures stay opaque", async () => {
   const stale = harness(undefined, "BONUS_SOURCE_CHANGED: ตรวจใหม่");
   const response = await stale.post({ model: "individual", action: "previewIndividual", input: input() });
   expect(response.status).toBe(409); expect((await response.json()).code).toBe("BONUS_SOURCE_CHANGED");
   const failure = harness(undefined, "private sql details"); expect((await failure.get("view=list")).status).toBe(503);
 });
-test("pending request survives employee/header changes, retains identity and canonical payload", () => {
+
+test("missing or invalid delete acknowledgement is unavailable, never reported as success", async () => {
+  for (const acknowledgement of [null, {}, false, { deleted: false }, { deleted: "true" }]) {
+    const missing = harness(undefined, undefined, acknowledgement);
+    const response = await missing.post({ model: "individual", action: "deleteIndividual", id: employee });
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  }
+  const confirmed = harness(undefined, undefined, { deleted: true });
+  expect((await confirmed.post({ model: "individual", action: "deleteIndividual", id: employee })).status).toBe(200);
+});
+test("pending request survives employee/header changes, retains identity and canonical payload", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage"); const data = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) } });
   try {
     const intent = { id: crypto.randomUUID(), input: input(), expected: "a".repeat(32) };
-    saveIndividualIntent(employee, intent); expect(pendingIndividualBonus(employee)).toEqual(intent);
-    expect(pendingIndividualBonus(a)).toBeNull(); saveIndividualIntent(employee, null); expect(pendingIndividualBonus(employee)).toBeNull();
+    await saveIndividualIntent(employee, intent); expect(pendingIndividualBonus(employee)).toEqual(intent);
+    expect(pendingIndividualBonus(a)).toBeNull(); await saveIndividualIntent(employee, null, intent.id); expect(pendingIndividualBonus(employee)).toBeNull();
+  } finally { if (original) Object.defineProperty(globalThis, "localStorage", original); else Reflect.deleteProperty(globalThis, "localStorage"); }
+});
+
+test("another tab cannot overwrite an unresolved request or clear a different identity", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage"), data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) } });
+  try {
+    const first = { id: crypto.randomUUID(), input: input(), expected: "a".repeat(32) };
+    const second = { ...first, id: crypto.randomUUID() };
+    await saveIndividualIntent(employee, first);
+    await expect(saveIndividualIntent(employee, second)).rejects.toThrow(/คำขอ/);
+    expect(pendingIndividualBonus(employee)).toEqual(first);
+    await saveIndividualIntent(employee, null, second.id);
+    expect(pendingIndividualBonus(employee)).toEqual(first);
+    await expect(saveIndividualIntent(employee, { ...first, expected: "b".repeat(32) })).rejects.toThrow(/คำขอ/);
+    await saveIndividualIntent(employee, first);
+    await saveIndividualIntent(employee, null, first.id);
+    expect(pendingIndividualBonus(employee)).toBeNull();
+    await saveIndividualIntent(employee, second);
+    await saveIndividualIntent(employee, null, first.id);
+    expect(pendingIndividualBonus(employee)).toEqual(second);
   } finally { if (original) Object.defineProperty(globalThis, "localStorage", original); else Reflect.deleteProperty(globalThis, "localStorage"); }
 });

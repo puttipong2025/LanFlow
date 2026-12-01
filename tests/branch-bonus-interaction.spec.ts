@@ -326,10 +326,19 @@ for(const text of [",",",,","1,,2","1,23","123,","1,234,56","1,234.5,6"])
     }finally{h.close();}
   });
 test("decimal input retains valid grouping, rounding and deliberate blank-zero behavior",()=>{
-  for(const [text,expected] of [["",0],["  ",0],["0",0],[".5",.5],["1234.56",1234.56],["1,234.56",1234.56],["+1,000.50",1000.5],["1,234,567.89",1234567.89],["1.236",1.24]] as const){
+  for(const [text,expected] of [["",0],["  ",0],["0",0],[".5",.5],["1234.56",1234.56],["1,234.56",1234.56],["+1,000.50",1000.5],["1,234,567.89",1234567.89],["1.236",1.24],
+    ["1.005",1.01],["10.075",10.08],["10.074999",10.07],["10.075001",10.08],["1,000.075",1000.08],["-10.075",-10.07],["-10.076",-10.08]] as const){
     const h=decimalHarness();
     try{const tree=h.edit(text);expect(h.value(),text).toBe(expected);expect(nodes(tree).find(n=>n.type==="input").props["aria-invalid"]).toBe(false);}finally{h.close();}
   }
+});
+test("finite decimal text whose scaled value overflows remains invalid and visible",()=>{
+  const h=decimalHarness(), text="1"+"0".repeat(307);
+  try {
+    const tree=h.edit(text), field=nodes(tree).find(n=>n.type==="input");
+    expect(Number.isNaN(h.value())).toBe(true);
+    expect(field.props["aria-invalid"]).toBe(true);expect(field.props.value).toBe(text);
+  } finally {h.close();}
 });
 test("invalid decimal text stays invalid when refocused without a correction",()=>{
   const h=decimalHarness();

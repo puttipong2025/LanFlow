@@ -7,7 +7,7 @@ export function IndividualBonusReview({ result, openSource }: { result: Individu
     {result.issues.map(issue => <p key={issue} role="alert" className="text-pretty rounded-lg bg-sand p-3 text-sm text-clay">{issue}</p>)}
     {result.branches.map(b => <section key={b.locationId} className="space-y-3 rounded-xl border border-black/10 bg-white p-4">
       <h3 className="text-balance text-lg font-semibold">{b.locationName} · <span className="tabular-nums">{bonusNumber(b.amount)}</span> บาท</h3>
-      <p className="text-pretty text-sm tabular-nums">{b.days.map(d => `${d.date}${d.status === "HALF_DAY" ? " (ครึ่งวัน)" : ""}`).join(" · ")}</p>
+      <p className="text-pretty text-sm tabular-nums">{b.days.map(d => d.date).join(" · ")}</p>
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         <div><dt className="text-ink/60">น้ำหนักที่คิดโบนัส</dt><dd className="tabular-nums">{bonusNumber(b.weight)} กก. × {bonusNumber(b.settings.rate)} บาท</dd></div>
         <div><dt className="text-ink/60">น้ำหนักรอผลส่งออก</dt><dd className="tabular-nums">{bonusNumber(b.pendingWeight)} กก.</dd></div>

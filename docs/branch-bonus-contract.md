@@ -1,5 +1,47 @@
 # Branch bonus implementation contract
 
+## Numeric field correction — Local only, 2026-12-01
+
+Bonus decimal controls round validated decimal text on blur before parent state/API input. Shift text by two decimal places before rounding instead of multiplying an already parsed binary Number;10.075 must become10.08. Check finiteness after rounding so scaled overflow retains invalid text rather than clearing it or propagatingInfinity. Grouping, deliberate blank-zero, existing negative-tie behavior and read-only behavior stay unchanged.
+
+API/SQL still require finite two-decimal inputs, valid positive enabled targets and100percent weights. No formula or saved-snapshot recalculation.
+
+## Browser storage recovery — Local only, 2026-12-01
+
+Session drafts return success/failure. Navigation into a source requires saving the draft first; failure preserves the current assessment and provides a retry message. Draft removal is best effort and cannot mask a committed result. Durable pending-intent persistence before POST remains mandatory and unchanged.
+
+An authoritative confirm response is rendered before cleanup. Pending identity is retained until matching-key deletion succeeds. A cleanup failure therefore shows the known saved result and exact-request retry, with conflicting deletion still disabled. Retry replays the same receipt, never creates another bonus; unknown HTTP outcomes retain the original pending recovery path. No storage format, endpoint, SQL or formula change.
+
+## Informational attendance badges — Local only, 2026-12-01
+
+Forward `20261201040000_individual_bonus_calendar_badges.sql` changes context only. Calendar days expose optional `attendanceStatus` (`FULL`, `HALF_DAY`, `OFF`, `NO_DATA`), using the selected employee’s active periods/exceptions and the existing Bangkok workday-end eligibility cutoff. The card shows “มาครึ่งวัน”, “หยุด” or “ไม่มีข้อมูล”; known full days have no extra badge. Outside active periods and dates not yet completed use `NO_DATA`. Descriptions are associated with their day button for assistive technology.
+
+This supersedes earlier statements that context never reads payroll: it now reads attendance for display only. Calendar selection, full purchase weight, count amount, formula/fingerprint/snapshot and bonus employee/branch locks remain independent. No payroll writes, attendance factors, new permissions or restoration of the retired day helper. “เลือกทั้งหมด” still fills unselected/unconfirmed days and clears only the visible month; all three badge states remain selectable. User still holds Production.
+
+## Second scrutiny and month selection — Local only, 2026-12-01
+
+List fetch errors belong only to list mode and clear after successful list retry; they never clear business/source-change feedback. Context fetch failure removes the stale calendar, preserving selected inputs for retry. Fetch errors clear only after successful context reload; business/source-change errors remain independent. Actor pending intents are canonicalized and compared under an actor-scoped Web Lock before HTTP. A different unresolved request or changed payload cannot overwrite the key; exact replay is permitted. Completion/rejection removes only the matching request ID. The lock covers storage only. Browsers without Web Locks retain identity checks with the existing synchronous fallback, without an atomic cross-tab guarantee.
+
+The month checkbox fills unselected, unconfirmed dates using the current branch, preserves prior branch assignments and other months, and clears only the displayed month when unchecked. Its native mixed state and selected/available count reflect manual day selections. Every bulk change updates days/used branches once and invalidates the previous preview. Confirmed dates stay disabled. No new persistence/API/SQL is introduced.
+
+HTTP context months reuse the shared real-calendar validator, rejecting year zero before RPC instead of relying on the existing SQL invalid-month guard. Production hold remains.
+
+## Scrutiny follow-up — Local only, 2026-12-01
+
+`20261201030000_individual_bonus_exact_loss_tiers.sql` preserves exact loss tier boundaries when selected bills span REX with repeating loss ratios. Ordinary cases retain the numeric fast path; near a boundary the private helper compares reduced rational sums by cross-multiplication, without rounding legitimate values into another tier. Purchase evidence records original/current REX weights. Existing snapshots/receipt replay stay immutable. The unused `private.individual_bonus_day` helper and unimported legacy `BranchBonusModule.tsx` entry point are removed; legacy API/receipt paths and tested helpers remain.
+
+`deleteIndividual` requires an RPC acknowledgement object with `deleted: true`; missing, false or malformed acknowledgements return private/no-store 503 and retain the UI error/retry path. No public endpoint or request input shape changes. Production remains on hold: neither Local forward migration is applied to Cloud.
+
+## Selected dates v2 — Local only, 2026-12-01
+
+The user explicitly instructed not to push Production. The new migration and matching UI are Local working-tree changes only; no Cloud apply, commit/push or deployment for v2. The previously deployed source-gap fix is a separate completed release.
+
+The current individual model uses arbitrary selected dates, independently of payroll/attendance. Every active employee is selectable without an active payroll period. Any valid date (including future dates) can be chosen, subject to the existing one-employee/date claim and source readiness/coverage rules. Each selected purchase contributes its complete net weight; there are no FULL/HALF_DAY/OFF states or factors in new calendar/snapshot days. Count money remains creator + submitted Bangkok date + selected location, capped once per date.
+
+Forward `20261201020000_individual_bonus_selected_dates.sql` updates context/calculator/confirm/delete without changing RPC signatures, tables or grants. Formula `individual-bonus-v2` excludes payroll from eligibility/fingerprints. Confirm/delete use `individual-bonus-employee:<employee>` before sorted branch locks; request identity locks and unique employee/date constraints remain. Payroll changes/locks no longer invalidate or delay bonus work. Source changes still require review. Saved v1 snapshots and exact committed receipt replays retain their recorded amount/evidence; unresolved old previews return source-changed and must recalculate. The earlier v1 sections below are historical where they mention attendance factors/fences.
+
+The calendar has no separate month dropdown or year field. It shows the current Thai month and Buddhist year between explicit previous/next month buttons, with a Monday-first seven-column grid. Step navigation labels and helper text are Thai. No payroll status or half-day amount is shown in the workflow.
+
 ## Individual bonus v1 — implemented and Cloud migrated 2026-11-30
 
 The new main UI evaluates one employee across selected purchase dates and locations. API `/api/lanflow/branch-bonuses?model=individual` retains the system-manager boundary and private/no-store responses. GET `context`, `list`, `detail`; POST `previewIndividual`, `confirmIndividual`, `deleteIndividual`. Request input is `{profileId, days:[{date,locationId}], branches:[{locationId,rate,countRate,lossTarget,ageTarget,lossWeight,ageWeight}]}`. Each date occurs once, at most 366 dates and 50 branches; each used branch must have dates. Amounts/targets use two decimals; weights total 100 per branch; disabled targets may be zero. Final-amount overrides are rejected.

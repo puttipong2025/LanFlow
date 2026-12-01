@@ -15,9 +15,10 @@ export function BonusDecimalField({ label, value, change, readOnly = false, aria
       onChange={e => setDraft(e.target.value)} onBlur={() => {
         if(readOnly)return;
         const raw = (draft ?? String(value)).trim();
-        const number = raw === "" ? 0 : /^[-+]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(raw) ? Number(raw.replaceAll(",", "")) : Number.NaN;
+        // Shift the decimal text before rounding; binary multiplication can move a half-cent below its boundary.
+        const number = raw === "" ? 0 : /^[-+]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(raw) ? Math.round(Number(`${raw.replaceAll(",", "")}e2`)) / 100 : Number.NaN;
         setInvalid(!Number.isFinite(number));
-        change?.(Number.isFinite(number) ? Math.round((number + Number.EPSILON) * 100) / 100 : Number.NaN);
+        change?.(Number.isFinite(number) ? number : Number.NaN);
         if (Number.isFinite(number)) setDraft(null);
       }} /></label>
     {invalid && <p id={errorId} role="alert" className="mt-1 text-pretty text-sm text-clay">กรอกตัวเลขให้ถูกต้อง</p>}

@@ -7,8 +7,9 @@ export type IndividualBonusInput = {
   branches: IndividualBonusBranchInput[];
 };
 export type IndividualBonusDay = {
-  date: string; status: "FULL" | "HALF_DAY" | "OFF" | "INACTIVE" | "PENDING";
-  bonusId?: string | null; locationId?: string | null; factor?: number;
+  date: string;
+  attendanceStatus?: "FULL" | "HALF_DAY" | "OFF" | "NO_DATA";
+  bonusId?: string | null; locationId?: string | null;
   purchases?: Array<{ locationId: string; weight: number; pendingWeight: number | null }>;
 };
 export type IndividualBonusContext = {
@@ -18,6 +19,7 @@ export type IndividualBonusContext = {
 export type IndividualBonusPurchase = {
   id: string; billNo: string; date: string; netWeight: number; weight: number;
   exportId: string | null; exportNo: string | null; exportLocationId: string | null;
+  originalWeight?: number | null; currentWeight?: number | null;
   loss: number | null; ageHours: number | null; ageEstimated: boolean | null; ready: boolean;
 };
 export type IndividualBonusPreview = {

@@ -18,7 +18,7 @@ export function IndividualBonusSettings({ input, context, change }: {
       <BonusDecimalField label="อัตราโบนัสต่อกิโลกรัม (บาท)" value={branch.rate} ariaInvalid={rateInvalid} ariaDescribedBy={rateInvalid ? `${hint}-rate` : undefined} change={v => change(branch.locationId, "rate", v)} />
       <BonusDecimalField label="เงินนับครบต่อวัน (บาท)" value={branch.countRate} ariaInvalid={countInvalid} ariaDescribedBy={countInvalid ? `${hint}-count` : undefined} change={v => change(branch.locationId, "countRate", v)} />
     </div>
-    <p className="text-pretty text-sm text-ink/65">นับครบวันละอย่างน้อยหนึ่งครั้ง ได้เงินเพิ่มเท่ากันทั้งวันเต็มและครึ่งวัน</p>
+    <p className="text-pretty text-sm text-ink/65">นับครบอย่างน้อยหนึ่งครั้งในวันที่เลือก ได้เงินเพิ่มตามอัตราต่อวันของสาขานี้</p>
     <div className="grid gap-3 sm:grid-cols-2">
       <BonusDecimalField label="เป้าน้ำหนักลดลง (%)" value={branch.lossTarget} ariaInvalid={lossInvalid} ariaDescribedBy={lossInvalid ? `${hint}-loss` : undefined} change={v => change(branch.locationId, "lossTarget", v)} />
       <BonusDecimalField label="สัดส่วนน้ำหนักลดลง (%)" value={branch.lossWeight} ariaInvalid={weightsInvalid} ariaDescribedBy={weightsInvalid ? `${hint}-weights` : undefined} change={v => change(branch.locationId, "lossWeight", v)} />

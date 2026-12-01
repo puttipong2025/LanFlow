@@ -60,13 +60,13 @@ test.describe.serial("individual bonus real database races", () => {
     expect(query(`select count(*) from private.individual_bonus_days where profile_id='${individualOther}'`)).toBe("2");
     expect(() => query(`begin;${auth}select public.set_rubber_export_sold_out('ba030000-0000-4000-8000-000000000001',false);rollback;`)).toThrow(/BONUS_HISTORY_LOCKED/);
   });
-  test("attendance committed before a waiting confirmation requires another review", async () => {
+  test("a held payroll attendance lock does not block bonus confirmation", async () => {
     const result = preview(), holder = session();
     holder.send(`select pg_advisory_xact_lock(hashtextextended('time-payroll-attendance:${individualEmployee}',0));select 'HELD';`); await holder.wait("HELD");
-    const save = session(); save.finish(confirm(crypto.randomUUID(), result) + "commit;");
-    holder.finish(`update public.time_payroll_attendance_exceptions set status='OFF' where profile_id='${individualEmployee}' and work_date='2020-01-02';commit;`);
-    await holder.done; const r = await save.done; expect(r.code).not.toBe(0); expect(r.stderr).toContain("BONUS_SOURCE_CHANGED");
-    expect(query("select count(*) from public.individual_bonuses")).toBe("0");
-    query(`update public.time_payroll_attendance_exceptions set status='HALF_DAY' where profile_id='${individualEmployee}' and work_date='2020-01-02';`);
+    try {
+      const save = session(); save.finish(confirm(crypto.randomUUID(), result) + "commit;");
+      const r = await save.done; expect(r.code, r.stderr).toBe(0);
+      expect(query("select count(*) from public.individual_bonuses")).toBe("1");
+    } finally { holder.finish("rollback;"); await holder.done; }
   });
 });

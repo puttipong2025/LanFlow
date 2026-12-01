@@ -6800,7 +6800,7 @@ CREATE OR REPLACE FUNCTION "private"."individual_bonus_calculate"("p_input" "jso
     SET "search_path" TO ''
     AS $$
 declare input jsonb:=private.individual_bonus_input(p_input); employee uuid; employee_name text;
-  b jsonb; loc uuid; loc_name text; d jsonb; state text; factor numeric; ds jsonb:='[]';
+  b jsonb; loc uuid; loc_name text; d jsonb; ds jsonb:='[]';
   branches jsonb:='[]'; issues jsonb:='[]'; sources jsonb; counts jsonb; gaps jsonb;
   q numeric; pending numeric; loss numeric; age numeric; age_complete boolean; adjustment numeric;
   loss_adjust numeric; age_adjust numeric; base numeric; rubber numeric; cash numeric; total numeric:=0; result jsonb;
@@ -6810,21 +6810,19 @@ begin
   select name into employee_name from public.profiles where id=employee and is_active;
   if not found then raise exception 'BONUS_INVALID: ไม่พบพนักงานที่ใช้งาน'; end if;
   for d in select value from jsonb_array_elements(input->'days') loop
-    state:=private.individual_bonus_day(employee,(d->>'date')::date,p_as_of);
-    factor:=case state when 'FULL' then 1 when 'HALF_DAY' then .5 else 0 end;
-    if factor=0 then issues:=issues||jsonb_build_array('วันทำงานไม่พร้อม: '||(d->>'date')); end if;
     if exists(select 1 from private.individual_bonus_days where profile_id=employee and work_date=(d->>'date')::date) then
       issues:=issues||jsonb_build_array('วันที่ยืนยันโบนัสแล้ว: '||(d->>'date')); end if;
-    ds:=ds||jsonb_build_array(d||jsonb_build_object('status',state,'factor',factor));
+    ds:=ds||jsonb_build_array(d);
   end loop;
   for b in select value from jsonb_array_elements(input->'branches') loop
     loc:=(b->>'locationId')::uuid;
     select name into loc_name from public.locations where id=loc and is_active;
     if not found then raise exception 'BONUS_INVALID: สาขาไม่พร้อมใช้งาน'; end if;
-    with days as (select (v->>'date')::date work_date,(v->>'factor')::numeric f from jsonb_array_elements(ds) v where v->>'locationId'=loc::text),
+    with days as (select (v->>'date')::date work_date from jsonb_array_elements(ds) v where v->>'locationId'=loc::text),
     rows as (
-      select rb.id,coalesce(rb.server_bill_no,rb.bill_no) bill_no,rb.bill_date,rb.net_weight,rb.net_weight*days.f weight,
+      select rb.id,coalesce(rb.server_bill_no,rb.bill_no) bill_no,rb.bill_date,rb.net_weight,rb.net_weight weight,
         e.id export_id,e.export_no,e.location_id export_location,e.age_cutoff_at,
+        e.original_weight_total original_weight,e.current_weight,
         case when e.original_weight_total>0 and e.current_weight>0 and e.current_weight<=e.original_weight_total
           then (e.original_weight_total-e.current_weight)/e.original_weight_total*100 end loss,
         case when e.age_cutoff_at is not null then private.rubber_export_item_age_hours(
@@ -6840,7 +6838,7 @@ begin
       left join public.rubber_exports e on e.id=i.export_id
     ) select coalesce(jsonb_agg(jsonb_build_object('id',id,'billNo',bill_no,'date',bill_date,'netWeight',net_weight,
         'weight',weight,'exportId',export_id,'exportNo',export_no,'exportLocationId',export_location,
-        'loss',r.loss,'ageHours',age_hours,'ageCutoffAt',age_cutoff_at,'ageEstimated',age_is_estimated,
+        'originalWeight',original_weight,'currentWeight',current_weight,'loss',r.loss,'ageHours',age_hours,'ageCutoffAt',age_cutoff_at,'ageEstimated',age_is_estimated,
         'ready',coalesce(ready,false)) order by bill_date,id),'[]'::jsonb),
       coalesce(sum(weight),0),coalesce(sum(weight) filter(where not coalesce(ready,false)),0),
       sum(weight*r.loss)/nullif(sum(weight),0),sum(weight*age_hours)/nullif(sum(weight),0)/24,
@@ -6856,13 +6854,12 @@ begin
       on c.location_id=loc and c.created_by_user_id=employee and c.status='active'
       and c.created_at>=((v->>'date')::date::timestamp at time zone 'Asia/Bangkok')
       and c.created_at<(((v->>'date')::date+1)::timestamp at time zone 'Asia/Bangkok')
-      where v->>'locationId'=loc::text and (v->>'factor')::numeric>0;
+      where v->>'locationId'=loc::text;
     select coalesce(jsonb_agg(jsonb_build_object('date',g.business_date,'kind',g.kind) order by g.business_date,g.kind),'[]'::jsonb)
       into gaps from private.branch_bonus_source_gaps g where g.location_id=loc and g.kind in ('purchase','count')
       and exists(select 1 from jsonb_array_elements(ds) v where v->>'locationId'=loc::text and (v->>'date')::date=g.business_date);
     if gaps<>'[]'::jsonb then issues:=issues||jsonb_build_array('ข้อมูลต้นทางไม่ครบ: '||loc_name); end if;
-    loss_adjust:=case when q>0 and (b->>'lossWeight')::numeric>0 then private.individual_bonus_tier(
-      ((b->>'lossTarget')::numeric-loss)/(b->>'lossTarget')::numeric*100) else 0 end;
+    loss_adjust:=case when q>0 and (b->>'lossWeight')::numeric>0 then private.individual_bonus_loss_tier(sources,(b->>'lossTarget')::numeric,loss) else 0 end;
     age_adjust:=case when q>0 and age_complete and (b->>'ageWeight')::numeric>0 then private.individual_bonus_tier(
       (age-(b->>'ageTarget')::numeric)/(b->>'ageTarget')::numeric*100) else 0 end;
     adjustment:=coalesce(loss_adjust,0)*(b->>'lossWeight')::numeric/100+coalesce(age_adjust,0)*(b->>'ageWeight')::numeric/100;
@@ -6879,28 +6876,12 @@ begin
   end loop;
   if total>9999999999.99 then issues:=issues||jsonb_build_array('ยอดโบนัสเกินขอบเขตที่รองรับ'); end if;
   result:=jsonb_build_object('input',input,'profileId',employee,'profileName',employee_name,'branches',branches,
-    'days',ds,'amount',total,'formulaVersion','individual-bonus-v1','canConfirm',issues='[]'::jsonb,'issues',issues);
+    'days',ds,'amount',total,'formulaVersion','individual-bonus-v2','canConfirm',issues='[]'::jsonb,'issues',issues);
   return result||jsonb_build_object('asOf',p_as_of,'fingerprint',md5(result::text));
 end $$;
 
 
 ALTER FUNCTION "private"."individual_bonus_calculate"("p_input" "jsonb", "p_as_of" timestamp with time zone) OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."individual_bonus_day"("p_profile" "uuid", "p_day" "date", "p_as_of" timestamp with time zone) RETURNS "text"
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  select case
-    when not exists(select 1 from public.time_payroll_active_periods a where a.profile_id=p_profile
-      and a.start_on<=p_day and (a.end_on is null or a.end_on>=p_day)) then 'INACTIVE'
-    when p_day>(p_as_of at time zone 'Asia/Bangkok')::date or (p_day=(p_as_of at time zone 'Asia/Bangkok')::date
-      and (p_as_of at time zone 'Asia/Bangkok')::time<(select workday_end_time from private.effective_time_payroll_settings())) then 'PENDING'
-    else coalesce((select status from public.time_payroll_attendance_exceptions where profile_id=p_profile and work_date=p_day),'FULL') end;
-$$;
-
-
-ALTER FUNCTION "private"."individual_bonus_day"("p_profile" "uuid", "p_day" "date", "p_as_of" timestamp with time zone) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."individual_bonus_input"("p_input" "jsonb") RETURNS "jsonb"
@@ -6954,6 +6935,51 @@ end $_$;
 
 
 ALTER FUNCTION "private"."individual_bonus_input"("p_input" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."individual_bonus_loss_tier"("p_sources" "jsonb", "p_target" numeric, "p_actual" numeric) RETURNS numeric
+    LANGUAGE "plpgsql" IMMUTABLE
+    SET "search_path" TO ''
+    AS $$
+declare
+  relative numeric; r record; numerator numeric:=0; denominator numeric:=1;
+  total_weight numeric:=0; term numeric; shared numeric;
+begin
+  if p_actual is null then return 0; end if;
+  relative:=(p_target-p_actual)/p_target*100;
+  -- Ordinary cases use the existing numeric path. Only the narrow boundary
+  -- neighbourhood needs exact rational comparisons, never an epsilon score.
+  if least(abs(relative-5),abs(relative+5),abs(relative-20),abs(relative+20))>0.00000001 then
+    return private.individual_bonus_tier(relative);
+  end if;
+  -- Source weights have two decimals. Scale to integers, aggregate equal REX
+  -- ratios, and reduce at each step to avoid redundant denominator growth.
+  for r in
+    select sum((s->>'weight')::numeric)*100 weight,
+      (s->>'originalWeight')::numeric*100 original,
+      (s->>'currentWeight')::numeric*100 current
+    from jsonb_array_elements(p_sources) s group by 2,3
+  loop
+    if r.original is null or r.current is null or r.original<=0 then return 0; end if;
+    total_weight:=total_weight+r.weight;
+    term:=r.weight*(r.original-r.current);
+    shared:=gcd(denominator,r.original);
+    numerator:=numerator*div(r.original,shared)+term*div(denominator,shared);
+    denominator:=denominator*div(r.original,shared);
+    shared:=gcd(numerator,denominator);
+    numerator:=div(numerator,shared); denominator:=div(denominator,shared);
+  end loop;
+  if total_weight=0 then return 0; end if;
+  return case
+    when 100*numerator<=p_target*0.80*total_weight*denominator then 20
+    when 100*numerator<=p_target*0.95*total_weight*denominator then 10
+    when 100*numerator>=p_target*1.20*total_weight*denominator then -20
+    when 100*numerator>=p_target*1.05*total_weight*denominator then -10
+    else 0 end;
+end $$;
+
+
+ALTER FUNCTION "private"."individual_bonus_loss_tier"("p_sources" "jsonb", "p_target" numeric, "p_actual" numeric) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."individual_bonus_require_manager"() RETURNS "void"
@@ -14199,8 +14225,8 @@ begin
     return public.get_individual_bonus(receipt.bonus_id);
   end if;
   employee:=(input->>'profileId')::uuid;
-  -- Share the attendance writers' fence; don't invent a separate employee lock.
-  perform pg_advisory_xact_lock(hashtextextended('time-payroll-attendance:'||employee::text,0));
+  -- Serialize bonus claims for this employee independently of payroll.
+  perform pg_advisory_xact_lock(hashtextextended('individual-bonus-employee:'||employee::text,0));
   select array_agg((v->>'locationId')::uuid order by v->>'locationId') into locations from jsonb_array_elements(input->'branches') v;
   perform private.lock_report_locations(locations);
   -- STABLE calculator observes one statement snapshot at this capture point.
@@ -17681,7 +17707,7 @@ begin
   perform private.individual_bonus_require_manager();
   select profile_id into employee from public.individual_bonuses where id=p_id;
   if employee is null then return jsonb_build_object('deleted',true); end if;
-  perform pg_advisory_xact_lock(hashtextextended('time-payroll-attendance:'||employee::text,0));
+  perform pg_advisory_xact_lock(hashtextextended('individual-bonus-employee:'||employee::text,0));
   select array_agg(distinct location_id order by location_id) into locations from private.individual_bonus_days where bonus_id=p_id;
   perform private.lock_report_locations(locations);
   delete from public.individual_bonuses where id=p_id;
@@ -21726,7 +21752,8 @@ CREATE OR REPLACE FUNCTION "public"."get_individual_bonus_context"("p_profile" "
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $_$
-declare month date; calendar jsonb:='[]';
+declare month date; calendar jsonb:='[]'; eligible_through date;
+  bangkok_now timestamp:=statement_timestamp() at time zone 'Asia/Bangkok';
 begin
   perform private.individual_bonus_require_manager();
   if p_month is not null then
@@ -21735,7 +21762,13 @@ begin
   else month:=date_trunc('month',statement_timestamp() at time zone 'Asia/Bangkok')::date; end if;
   if p_profile is not null then
     if not exists(select 1 from public.profiles where id=p_profile and is_active) then raise exception 'BONUS_INVALID: ไม่พบพนักงาน'; end if;
-    select jsonb_agg(jsonb_build_object('date',day::date,'status',private.individual_bonus_day(p_profile,day::date,statement_timestamp()),
+    select case when bangkok_now::time>=s.workday_end_time then bangkok_now::date
+      else bangkok_now::date-1 end into eligible_through from private.effective_time_payroll_settings() s;
+    select jsonb_agg(jsonb_build_object('date',day::date,
+      'attendanceStatus',case when day::date>eligible_through or not exists(
+        select 1 from public.time_payroll_active_periods ap where ap.profile_id=p_profile
+          and ap.start_on<=day::date and (ap.end_on is null or ap.end_on>=day::date)) then 'NO_DATA'
+        else coalesce(attendance.status,'FULL') end,
       'bonusId',used.bonus_id,'locationId',used.location_id,'purchases',coalesce((
         select jsonb_agg(jsonb_build_object('locationId',x.location_id,'weight',x.weight,'pendingWeight',x.pending_weight)) from (
           select rb.location_id,sum(rb.net_weight) weight,sum(rb.net_weight) filter(where not exists(
@@ -21746,11 +21779,12 @@ begin
             and rb.source_rubber_export_id is null and rb.net_weight>0 group by rb.location_id
         ) x),'[]'::jsonb)) order by day)
       into calendar from generate_series(month,month+interval '1 month'-interval '1 day',interval '1 day') day
-      left join private.individual_bonus_days used on used.profile_id=p_profile and used.work_date=day::date;
+      left join private.individual_bonus_days used on used.profile_id=p_profile and used.work_date=day::date
+      left join public.time_payroll_attendance_exceptions attendance on attendance.profile_id=p_profile and attendance.work_date=day::date;
   end if;
   return jsonb_build_object('month',to_char(month,'YYYY-MM'),'calendar',calendar,
     'employees',(select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'name',p.name) order by p.name,p.id),'[]'::jsonb)
-      from public.profiles p where p.is_active and exists(select 1 from public.time_payroll_active_periods a where a.profile_id=p.id)),
+      from public.profiles p where p.is_active),
     'locations',(select coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id),'[]'::jsonb) from public.locations where is_active));
 exception when datetime_field_overflow then raise exception 'BONUS_INVALID: เดือนไม่ถูกต้อง';
 end $_$;
@@ -40201,11 +40235,11 @@ REVOKE ALL ON FUNCTION "private"."individual_bonus_calculate"("p_input" "jsonb",
 
 
 
-REVOKE ALL ON FUNCTION "private"."individual_bonus_day"("p_profile" "uuid", "p_day" "date", "p_as_of" timestamp with time zone) FROM PUBLIC;
-
-
-
 REVOKE ALL ON FUNCTION "private"."individual_bonus_input"("p_input" "jsonb") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."individual_bonus_loss_tier"("p_sources" "jsonb", "p_target" numeric, "p_actual" numeric) FROM PUBLIC;
 
 
 
