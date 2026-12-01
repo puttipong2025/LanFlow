@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronUp, Settings2, ShieldCheck } from "lucide-react";
+import { ChevronDown, ChevronUp, ShieldCheck } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
@@ -9,8 +9,10 @@ import type { RubberCentralPriceSetting, RubberMaxPriceAllowanceSetting } from "
 export function RubberApprovalSystemSettings({
   central, maximum, centralPrice, maxPriceAllowance, centralChanged, maximumChanged,
   isSaving, canEditMaximum, maximumError, onCentralChange, onMaximumChange,
-  onCentralSubmit, onMaximumSubmit, dateRule, autoResetControl, disabled,
+  onCentralSubmit, onMaximumSubmit, dateRule, autoResetControl, disabled, controls, resetLocks,
 }: {
+  controls?: ReactNode;
+  resetLocks?: ReactNode;
   central: RubberCentralPriceSetting;
   maximum: RubberMaxPriceAllowanceSetting;
   centralPrice: string;
@@ -40,19 +42,9 @@ export function RubberApprovalSystemSettings({
           <h3 className="text-balance font-bold text-ink">การตั้งค่าทั้งระบบ</h3>
           <p className="mt-1 text-pretty text-sm text-ink/60">ราคากลาง เพดานราคา และกฎวันที่ ใช้ร่วมกันทุกสาขา</p>
         </div>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={contentId}
-          onClick={() => setOpen(!open)}
-          className="focus-ring inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-river/25 bg-white px-4 text-sm font-semibold text-river hover:bg-field"
-        >
-          <Settings2 size={17} aria-hidden="true" />
-          {open ? "ซ่อนการตั้งค่าระบบ" : "ตั้งค่าระบบ"}
-          {open ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
-        </button>
+
       </div>
-      <div id={contentId} hidden={!open}>
+      <div>
         <fieldset disabled={disabled} className="grid min-w-0 gap-4 border-t border-black/10 p-4 sm:p-5">
           <section className="min-w-0 rounded-lg border border-black/10 bg-white p-4">
             <h4 className="text-balance font-bold text-ink">ราคากลางยางทั้งระบบ</h4>
@@ -69,13 +61,24 @@ export function RubberApprovalSystemSettings({
           </section>
 
           <section className="min-w-0 rounded-lg border border-black/10 bg-white p-4">
-            <div className="flex items-start gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <ShieldCheck size={19} className="mt-0.5 shrink-0 text-river" aria-hidden="true" />
               <div>
-                <h4 className="text-balance font-bold text-ink">เพดานราคาและกฎวันที่บิล</h4>
+                <h4 className="text-balance font-bold text-ink">ตั้งค่าเฉพาะ Super Admin</h4>
                 <p className="mt-1 text-pretty text-xs text-ink/60">แก้ไขได้เฉพาะ Super Admin</p>
               </div>
+              <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={contentId}
+          onClick={() => setOpen(!open)}
+          className="focus-ring inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-river/25 bg-white px-4 text-sm font-semibold text-river hover:bg-field"
+        >
+          {open ? "พับการตั้งค่า" : "เปิดการตั้งค่า"}
+          {open ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+        </button>
             </div>
+            <div id={contentId} hidden={!open}>
             <div className="mt-4">
               <h5 className="text-balance text-sm font-semibold text-ink">ราคายางที่กำหนดสูงสุด</h5>
               <p className="mt-2 text-pretty text-sm text-ink/60">ส่วนต่างสูงสุด <strong className="tabular-nums text-ink">{maximum.value.toFixed(2)} บาท/กก.</strong></p>
@@ -102,8 +105,11 @@ export function RubberApprovalSystemSettings({
                 </form>
               ) : <p className="mt-3 rounded-lg bg-field/55 p-3 text-pretty text-sm text-ink/60">เฉพาะ Superadmin เท่านั้นที่เปลี่ยนค่านี้ได้</p>}
             </div>
+            {controls}
             <div className="mt-4 border-t border-black/10 pt-4">{dateRule}</div>
             {autoResetControl}
+            {resetLocks}
+            </div>
           </section>
         </fieldset>
       </div>

@@ -204,7 +204,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
                 : manager === "approve" ? "อนุมัติคำขอแล้ว" : "ลบคำขอแล้ว", !managerRetired);
               const scope = { ownerUserId, locationId: event.locationId };
               try {
-                if (manager) {
+                if (manager && row.result.errorCode !== "APPROVAL_PRICE_LIMIT_EXCEEDED") {
                   await removeRubberBillApprovalRequestFromPendingFeedCache(queryClient, scope, event.payload.targetRequestId);
                   if (row.result.status === "approved" && row.result.operation === "delete" && typeof row.result.billId === "string") {
                     await removeRubberBillFromOperationalFeedCacheByBillId(queryClient, scope, row.result.billId);
@@ -238,6 +238,15 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
           const matchesRejection = isJsonObject(row)
             && row.commandId === event.payload.commandId && row.clientTempId === event.id;
           const action = event.payload.queueAction;
+          if (matchesRejection && response.status === 403 && !event.centralAccepted && action === "approve"
+              && row.errorCode === "APPROVAL_PRICE_LIMIT_EXCEEDED" && row.queueAction === action
+              && row.targetRequestId === event.payload.targetRequestId) {
+            if (await reconcileSyncEventsIfCurrent([event], undefined, true)) {
+              resumeWaitingAdmissions(); changed.add(event.locationId);
+              notifyRubberManagerOutcome(event, "ราคาเกินเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ", false);
+            }
+            continue;
+          }
           if (matchesRejection && response.status === 409 && !event.centralAccepted
             && (action === "approve" || action === "cancel") && row.errorCode === "REQUEST_CHANGED"
             && row.queueAction === action && row.targetRequestId === event.payload.targetRequestId) {

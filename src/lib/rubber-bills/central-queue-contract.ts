@@ -106,6 +106,7 @@ export function isRubberQueueSubmission(value: unknown): value is Record<string,
 }
 
 export function rubberQueueMessage(row: Pick<RubberQueueRow, "state" | "errorCode">) {
+  if (row.errorCode === "APPROVAL_PRICE_LIMIT_EXCEEDED") return "ราคาเกินเพดานอนุมัติ ต้องให้ System Manager หรือ Super Admin อนุมัติ";
   if (row.errorCode === "BILL_ALREADY_DELETED") return "บิลนี้ถูกลบแล้ว";
   if (row.errorCode === "COMMAND_SUPERSEDED" || row.errorCode === "STALE_COMMAND_CONTEXT"
       || row.errorCode === "REQUEST_CHANGED" || row.errorCode === "BILL_CHANGED_OR_LOCKED") return "ข้อมูลเปลี่ยนแล้ว ยกเลิกคำสั่งเก่าและคงข้อมูลล่าสุดไว้";

@@ -86,6 +86,11 @@ export async function POST(request: Request) {
     if (payload.billNumbering && error && ["INVALID_BILL_NUMBER", "BILL_NUMBER_CHANGED"].includes(error.message)) {
       return rejectNumbering(payload, error.message === "BILL_NUMBER_CHANGED" ? 409 : 400);
     }
+    if (error?.message.startsWith("APPROVAL_PRICE_LIMIT_EXCEEDED:") && payload.queueAction === "approve") {
+      return NextResponse.json({ errorCode: "APPROVAL_PRICE_LIMIT_EXCEEDED", commandId: payload.commandId,
+        clientTempId: payload.clientTempId, queueAction: payload.queueAction, targetRequestId: payload.targetRequestId,
+        errorMessage: "ราคาเกินเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ" }, { status: 403, headers });
+    }
     if (error?.message === "REQUEST_CHANGED" && (payload.queueAction === "approve" || payload.queueAction === "cancel")) {
       return NextResponse.json({
         errorCode: "REQUEST_CHANGED", commandId: payload.commandId, clientTempId: payload.clientTempId,

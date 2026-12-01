@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { HistoryPagination } from "./HistoryPagination";
 import { OperatorHistoryFilters } from "./OperatorHistoryFilters";
@@ -17,7 +17,8 @@ const timestampFormatter = new Intl.DateTimeFormat("th-TH", {
 const timestamp = (value: string) => timestampFormatter.format(new Date(value));
 const buttonClass = "focus-ring min-h-10 rounded-md border border-actionSecondary/25 px-3 py-2 text-sm font-semibold text-actionSecondary hover:bg-field disabled:opacity-40";
 
-export default function OperatorMoneyHistoryDialog({ ownerScope, online, onClose, returnFocusElement }: {
+export default function OperatorMoneyHistoryDialog({ ownerScope, online, onClose, returnFocusElement, navigation }: {
+  navigation?: ReactNode;
   ownerScope: string;
   online: boolean;
   onClose: () => void;
@@ -36,9 +37,10 @@ export default function OperatorMoneyHistoryDialog({ ownerScope, online, onClose
   };
 
   return (
-    <ModalShell title="ตรวจประวัติผู้สร้างรายการ" subtitle="ประวัติเหตุการณ์เงินเฉพาะสาขาที่คุณมีสิทธิ์เข้าถึง"
+    <ModalShell title={navigation ? "ตรวจประวัติ" : "ตรวจประวัติผู้สร้างรายการ"} subtitle="ประวัติเหตุการณ์เงินเฉพาะสาขาที่คุณมีสิทธิ์เข้าถึง"
       size="wide" nativeModal renderInPortal closeOnEscape returnFocusElement={returnFocusElement} onClose={onClose}>
       <div className="space-y-4 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        {navigation}
         {!online ? <p role="status" className="text-pretty text-sm text-ink/70">เชื่อมต่ออินเทอร์เน็ตเพื่อดูประวัติ แล้วเปิดหน้าต่างใหม่</p> : (
           <>
             <div className="flex flex-wrap items-end gap-3">

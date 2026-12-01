@@ -8,6 +8,7 @@ import {
   isUuid,
   managementAuthFailure,
   opaqueRpcErrorResponse,
+  managementErrorResponse,
 } from "@/lib/server/management-route-error";
 
 function isRubberBillApprovalResult(value: unknown, expectedRequestId: string) {
@@ -49,6 +50,7 @@ export async function POST(
       { p_request_id: requestId }
     );
 
+    if (error?.message.startsWith("APPROVAL_PRICE_LIMIT_EXCEEDED:")) return managementErrorResponse(error, "ราคาเกินเพดาน");
     if (error) {
       return opaqueRpcErrorResponse(error, "อนุมัติคำขอไม่สำเร็จ", ["P0001"]);
     }

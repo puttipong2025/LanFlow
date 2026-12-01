@@ -46,7 +46,7 @@ export async function POST(request: NextRequest) {
     }
     const { data, error } = await authCheck.supabase.rpc("create_rubber_approval_group_v2", {
       p_location_ids: parsed.value.locationIds,
-      p_edit_window_minutes: parsed.value.editWindowMinutes,
+      p_edit_window_minutes: parsed.value.editWindowMinutes ?? 30,
       p_price_allowance: parsed.value.priceAllowance,
     });
     if (error) return managementErrorResponse(error, "สร้างกลุ่มไม่สำเร็จ");

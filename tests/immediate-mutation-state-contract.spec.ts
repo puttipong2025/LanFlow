@@ -36,7 +36,8 @@ test.describe("immediate mutation state contract", () => {
         "@/hooks/useLocations": { useLocations: () => ({ locations: [] }) },
         "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
         "@/hooks/useRubberBillApprovals": { useRubberBillApprovals: () => ({}) },
-        "@/hooks/useRubberApprovalQueue": {
+        "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[]) => ({ data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false }) },
+      "@/hooks/useRubberApprovalQueue": {
           useRubberApprovalQueue: () => ({ bills: [], isLoading: true }),
         },
         "@/lib/rubber-bills/central-sync": { rubberOwnerWork: () => { reads++; return pending; } },

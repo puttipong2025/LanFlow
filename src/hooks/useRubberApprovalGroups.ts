@@ -47,7 +47,7 @@ export class RubberMaxPriceAllowanceError extends Error {
   }
 }
 
-type GroupInput = Pick<RubberApprovalGroup, "locationIds" | "editWindowMinutes" | "priceAllowance">;
+type GroupInput = Pick<RubberApprovalGroup, "locationIds" | "priceAllowance">;
 
 const INVALID_RESPONSE = "ระบบไม่ตอบกลับข้อมูลการตั้งค่าตามรูปแบบที่กำหนด";
 
@@ -166,7 +166,7 @@ export function useRubberApprovalGroups() {
 
   async function saveGlobalSettings(path: "central" | "ungrouped", body:
     { centralPrice: number; expectedRevision: number }
-    | { editWindowMinutes: number; priceAllowance: number; expectedRevision: number }) {
+    | { editWindowMinutes?: number; priceAllowance: number; expectedRevision: number }) {
     const response = await mutationFetch(`/api/lanflow/rubber-bills/approval-settings/${path}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -190,7 +190,7 @@ export function useRubberApprovalGroups() {
   });
   const saveUngroupedDefaults = useMutation({
     networkMode: "always",
-    mutationFn: (input: { editWindowMinutes: number; priceAllowance: number; expectedRevision: number }) => saveGlobalSettings("ungrouped", input),
+    mutationFn: (input: { editWindowMinutes?: number; priceAllowance: number; expectedRevision: number }) => saveGlobalSettings("ungrouped", input),
     onSuccess: async (data) => {
       queryClient.setQueryData([RUBBER_APPROVAL_GROUPS_KEY], data);
       await invalidateAllLocations();

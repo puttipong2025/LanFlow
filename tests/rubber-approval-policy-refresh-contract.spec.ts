@@ -5,15 +5,15 @@ import { loadSourceModule } from "./helpers/load-source-module";
 const moduleSource = readFileSync(
   "src/components/rubber-bills/RubberBillsModule.tsx",
   "utf8",
-);
+).replace(/\r\n/g, "\n");
 const policyPanelSource = readFileSync(
   "src/components/rubber-bills/RubberApprovalPolicyPanel.tsx",
   "utf8",
-);
+).replace(/\r\n/g, "\n");
 const policyHookSource = readFileSync(
   "src/hooks/useRubberApprovalGroups.ts",
   "utf8",
-);
+).replace(/\r\n/g, "\n");
 
 function functionBody(source: string, name: string, nextMarker: string) {
   const start = source.indexOf(`function ${name}`);

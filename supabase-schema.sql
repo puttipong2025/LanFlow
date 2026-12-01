@@ -911,6 +911,35 @@ $$;
 ALTER FUNCTION "private"."assert_rubber_approval_group_row_not_empty"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."assert_rubber_approval_price"("p_request_id" "uuid") RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare r public.rubber_bill_approval_requests%rowtype; s public.rubber_bill_approval_settings%rowtype; maximum numeric;
+begin
+  -- Keep permission/setting changes from committing between authorization and mutation.
+  perform 1 from public.profiles where id=private.rubber_execution_actor() for share;
+  select * into r from public.rubber_bill_approval_requests where id=p_request_id;
+  if r.id is null or not private.rubber_actor_can_approve(r.location_id) then
+    raise exception 'FORBIDDEN: ไม่มีสิทธิ์อนุมัติคำขอนี้';
+  end if;
+  perform 1 from public.locations where id=r.location_id and is_active for share;
+     if not found then raise exception 'FORBIDDEN: สาขาปิดใช้งานแล้ว'; end if;
+     if private.rubber_actor_manager() then return; end if;
+     perform 1 from public.user_locations where user_id=private.rubber_execution_actor() and location_id=r.location_id for share;
+     if not found then raise exception 'FORBIDDEN: สิทธิ์สาขาเปลี่ยนแล้ว'; end if;
+  if r.bill_id is not null then perform 1 from public.rubber_bills where id=r.bill_id for share; end if;
+  select * into strict s from public.rubber_bill_approval_settings where id=true for share;
+  maximum:=private.rubber_request_max_price(r);
+  if maximum is null or maximum>s.central_price+s.admin_approval_allowance then
+    raise exception 'APPROVAL_PRICE_LIMIT_EXCEEDED: ราคาสูงกว่าเพดานหรือข้อมูลราคาไม่พร้อม ต้องให้ System Manager หรือ Super Admin อนุมัติ';
+  end if;
+end $$;
+
+
+ALTER FUNCTION "private"."assert_rubber_approval_price"("p_request_id" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."assert_rubber_bill_numbering"("payload" "jsonb") RETURNS "void"
     LANGUAGE "plpgsql"
     SET "search_path" TO ''
@@ -8591,7 +8620,8 @@ begin
           where location_id=j.location_id and client_temp_id=j.client_temp_id)
           and coalesce(r->>'errorMessage',message) ~ '^(ข้อมูลตัวเลขในบิลยางไม่ถูกต้อง|วันที่บิลไม่ถูกต้อง|ราคายางต้อง|Invalid bill|Invalid item|น้ำหนัก|ราคา|Customer not found|deductWeight must|รายการหักสินค้า|ไม่พบสินค้าในสต็อก|สต็อกสินค้าไม่พอ)' then
           next_state:='correction_required'; code:='CORRECTION_REQUIRED';
-        else code:='RETRY_REQUIRED'; end if;
+        elsif message like 'APPROVAL_PRICE_LIMIT_EXCEEDED:%' then terminal:=true; code:='APPROVAL_PRICE_LIMIT_EXCEEDED';
+     else code:='RETRY_REQUIRED'; end if;
     end;
     if terminal then
       if not coalesce(successful,false) then
@@ -10126,7 +10156,7 @@ CREATE OR REPLACE FUNCTION "private"."resolve_rubber_bill_price_policy_before_qu
     s.central_price,
     coalesce(g.price_allowance, s.ungrouped_price_allowance),
     s.central_price + coalesce(g.price_allowance, s.ungrouped_price_allowance),
-    coalesce(g.edit_window_minutes, s.ungrouped_edit_window_minutes),
+    s.edit_window_minutes,
     s.price_rule_revision,
     coalesce(g.updated_by_name, s.ungrouped_updated_by_name),
     coalesce(g.updated_by_phone, s.ungrouped_updated_by_phone),
@@ -10917,6 +10947,78 @@ $$;
 
 
 ALTER FUNCTION "private"."rubber_queue_view"("j" "private"."rubber_queue_jobs") OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_requests" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "operation" "text" NOT NULL,
+    "request_status" "text" DEFAULT 'pending'::"text" NOT NULL,
+    "bill_id" "uuid",
+    "location_id" "uuid" NOT NULL,
+    "client_temp_id" "text" NOT NULL,
+    "idempotency_key" "text" NOT NULL,
+    "base_revision_no" integer NOT NULL,
+    "matched_reasons" "text"[] NOT NULL,
+    "configured_price_snapshot" numeric(12,2),
+    "original_payload" "jsonb",
+    "proposed_payload" "jsonb" NOT NULL,
+    "requested_by_user_id" "uuid" NOT NULL,
+    "requested_by_name" "text" NOT NULL,
+    "requested_by_phone" "text" NOT NULL,
+    "requested_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "approved_by_user_id" "uuid",
+    "approved_by_name" "text",
+    "approved_by_phone" "text",
+    "approved_at" timestamp with time zone,
+    "created_bill_id" "uuid",
+    "edit_window_minutes_snapshot" integer,
+    "approval_group_id_snapshot" "uuid",
+    "central_price_snapshot" numeric(12,2),
+    "price_allowance_snapshot" numeric(12,2),
+    "effective_price_cap_snapshot" numeric(12,2),
+    "price_rule_revision_snapshot" bigint,
+    "rubber_price_rule_source" "text",
+    CONSTRAINT "rubber_bill_approval_decision_shape" CHECK (((("request_status" = 'pending'::"text") AND ("approved_by_user_id" IS NULL) AND ("approved_at" IS NULL)) OR (("request_status" = 'approved'::"text") AND ("approved_by_user_id" IS NOT NULL) AND ("approved_at" IS NOT NULL)))),
+    CONSTRAINT "rubber_bill_approval_request_shape" CHECK (((("operation" = 'create'::"text") AND ("bill_id" IS NULL) AND ("original_payload" IS NULL)) OR (("operation" = ANY (ARRAY['update'::"text", 'delete'::"text"])) AND ("bill_id" IS NOT NULL) AND ("original_payload" IS NOT NULL)))),
+    CONSTRAINT "rubber_bill_approval_requests_allowance_snapshot_check" CHECK ((("price_allowance_snapshot" IS NULL) OR ("price_allowance_snapshot" >= (0)::numeric))),
+    CONSTRAINT "rubber_bill_approval_requests_cap_snapshot_check" CHECK ((("effective_price_cap_snapshot" IS NULL) OR ("effective_price_cap_snapshot" > (0)::numeric))),
+    CONSTRAINT "rubber_bill_approval_requests_central_snapshot_check" CHECK ((("central_price_snapshot" IS NULL) OR ("central_price_snapshot" > (0)::numeric))),
+    CONSTRAINT "rubber_bill_approval_requests_edit_window_snapshot_check" CHECK ((("edit_window_minutes_snapshot" IS NULL) OR ("edit_window_minutes_snapshot" >= 0))),
+    CONSTRAINT "rubber_bill_approval_requests_matched_reasons_check" CHECK ((("cardinality"("matched_reasons") > 0) AND ("matched_reasons" <@ ARRAY['price'::"text", 'time'::"text", 'non_current_date'::"text"]))),
+    CONSTRAINT "rubber_bill_approval_requests_operation_check" CHECK (("operation" = ANY (ARRAY['create'::"text", 'update'::"text", 'delete'::"text"]))),
+    CONSTRAINT "rubber_bill_approval_requests_request_status_check" CHECK (("request_status" = ANY (ARRAY['pending'::"text", 'approved'::"text"]))),
+    CONSTRAINT "rubber_bill_approval_requests_rule_source_check" CHECK ((("rubber_price_rule_source" IS NULL) OR ("rubber_price_rule_source" = ANY (ARRAY['group'::"text", 'ungrouped'::"text"]))))
+);
+
+
+ALTER TABLE "public"."rubber_bill_approval_requests" OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."rubber_request_max_price"("r" "public"."rubber_bill_approval_requests") RETURNS numeric
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result numeric; item jsonb; price numeric; payload jsonb;
+begin
+  if r.operation='delete' then
+    select max(i.price) into result from public.rubber_bill_items i where i.bill_id=r.bill_id and i.item_type='weigh';
+    return result;
+  end if;
+  payload:=r.proposed_payload;
+  if jsonb_typeof(payload->'items') is distinct from 'array' then return null; end if;
+  for item in select value from jsonb_array_elements(payload->'items') loop
+    if item->>'itemType'='weigh' then
+      if jsonb_typeof(item->'unitPrice') is distinct from 'number' then return null; end if;
+      price:=(item->>'unitPrice')::numeric;
+      if price<0 then return null; end if;
+      result:=greatest(result,price);
+    end if;
+  end loop;
+  return result;
+end $$;
+
+
+ALTER FUNCTION "private"."rubber_request_max_price"("r" "public"."rubber_bill_approval_requests") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) RETURNS "jsonb"
@@ -13022,6 +13124,8 @@ begin
     perform pg_advisory_xact_lock(hashtext('rubber-bill-create:' || v_request.client_temp_id));
   end if;
   perform pg_advisory_xact_lock(hashtextextended(v_request.location_id::text, 0));
+
+  perform private.assert_rubber_approval_price(p_request_id);
 
   if v_request.operation = 'create' and v_request.proposed_payload->>'inputMethod' = 'ocr' then
     perform 1 from public.rubber_bill_ocr_sources s
@@ -22886,6 +22990,119 @@ $$;
 ALTER FUNCTION "public"."get_report_stock_balances"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."get_rubber_approval_controls"() RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare s public.rubber_bill_approval_settings%rowtype;
+begin
+  if not private.is_active_user() or not (private.can_access_super_admin_features()
+    or exists(select 1 from public.profiles where id=auth.uid() and role='admin' and can_approve_rubber_bills)) then
+    raise exception 'FORBIDDEN: ไม่มีสิทธิ์อ่านกติกาอนุมัติบิลยาง';
+  end if;
+  select * into strict s from public.rubber_bill_approval_settings where id=true;
+  return jsonb_build_object('centralPrice',s.central_price,'adminAllowance',s.admin_approval_allowance,
+    'adminPriceCap',s.central_price+s.admin_approval_allowance,'editWindowMinutes',s.edit_window_minutes,
+    'revision',s.controls_revision,'updatedByName',s.controls_updated_by_name,'updatedAt',s.controls_updated_at);
+end $$;
+
+
+ALTER FUNCTION "public"."get_rubber_approval_controls"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_rubber_approval_price_access"("p_request_ids" "uuid"[]) RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  if not private.is_active_user() or p_request_ids is null or cardinality(p_request_ids)>100 then
+    raise exception 'FORBIDDEN: คำขออ่านราคาไม่ถูกต้อง';
+  end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('requestId',r.id,
+    'maxPrice',private.rubber_request_max_price(r),'priceCap',s.central_price+s.admin_approval_allowance,
+    'allowed',private.can_access_super_admin_features() or coalesce(private.rubber_request_max_price(r)<=s.central_price+s.admin_approval_allowance,false)))
+    from public.rubber_bill_approval_requests r cross join public.rubber_bill_approval_settings s
+    where r.id=any(p_request_ids) and r.request_status='pending' and s.id=true and private.can_approve_rubber_bills(r.location_id)), '[]'::jsonb);
+end $$;
+
+
+ALTER FUNCTION "public"."get_rubber_approval_price_access"("p_request_ids" "uuid"[]) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_rubber_approver_history"("p_page" integer DEFAULT 1, "p_actor" "uuid" DEFAULT NULL::"uuid", "p_location_id" "uuid" DEFAULT NULL::"uuid", "p_date" "date" DEFAULT NULL::"date", "p_action" "text" DEFAULT 'all'::"text", "p_search" "text" DEFAULT ''::"text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare days integer:=private.history_retention_days();
+  first_day date:=private.history_retention_cutoff_date(days);
+  today date:=(current_timestamp at time zone 'Asia/Bangkok')::date;
+begin
+  if not private.is_active_user() or not private.can_access_super_admin_features() then
+    raise exception 'History access denied' using errcode='42501';
+  end if;
+  if p_location_id is not null and not private.can_access_location(p_location_id) then
+    raise exception 'Location access denied' using errcode='42501';
+  end if;
+  if p_page is null or p_page<1 or p_page>1000000 or p_action is null or p_action not in ('all','create','update','delete')
+    or p_search is null or char_length(p_search)>100 or (p_date is not null and p_date not between first_day and today) then
+    raise exception 'Invalid history filters' using errcode='22023';
+  end if;
+  return (
+    with allowed_locations as materialized (
+       select id,name from public.locations where private.can_access_location(id)
+     ), scoped as materialized (
+      select r.id,r.approved_by_user_id as actor_id,coalesce(p.name,r.approved_by_name,'ไม่ระบุชื่อ') as current_name,
+        r.approved_by_name as historical_name,r.approved_at,r.operation,r.location_id,l.name as location_name,
+        r.bill_id,r.created_bill_id
+      from public.rubber_bill_approval_requests r
+      join allowed_locations l on l.id=r.location_id
+      left join public.profiles p on p.id=r.approved_by_user_id
+      where r.request_status='approved' and r.approved_by_user_id is not null
+        and r.approved_at>=first_day::timestamp at time zone 'Asia/Bangkok'
+        and r.approved_at<(today+1)::timestamp at time zone 'Asia/Bangkok'
+
+    ), filtered as materialized (
+      select * from scoped where (p_location_id is null or location_id=p_location_id)
+        and (p_date is null or approved_at>=p_date::timestamp at time zone 'Asia/Bangkok'
+          and approved_at<(p_date+1)::timestamp at time zone 'Asia/Bangkok')
+        and (p_search='' or position(lower(p_search) in lower(current_name||' '||actor_id::text))>0)
+    ), people as (
+      select actor_id,current_name,count(*) as total,count(*) filter(where operation='create') as creates,
+        count(*) filter(where operation='update') as updates,count(*) filter(where operation='delete') as deletes,
+        max(approved_at) as latest from filtered group by actor_id,current_name
+    ), page_people as (
+      select * from people order by total desc,actor_id limit 10 offset (p_page::bigint-1)*10
+    ), actor_rows as materialized (
+      select * from filtered where actor_id=p_actor and (p_action='all' or operation=p_action)
+    ), page_rows as (
+      select * from actor_rows order by approved_at desc,id desc limit 10 offset (p_page::bigint-1)*10
+    )
+    select jsonb_build_object('retentionDays',days,'availableFrom',first_day,'availableTo',today,
+      'totalPeople',(select count(*) from people),'totalRows',(select count(*) from actor_rows),
+      'totals',jsonb_build_object('all',(select count(*) from filtered),
+        'create',(select count(*) from filtered where operation='create'),
+        'update',(select count(*) from filtered where operation='update'),
+        'delete',(select count(*) from filtered where operation='delete')),
+      'actor',case when p_actor is null then null else (select jsonb_build_object('id',actor_id,'name',current_name,
+        'total',total,'create',creates,'update',updates,'delete',deletes,'latestAt',latest) from people where actor_id=p_actor) end,
+      'people',case when p_actor is null then coalesce((select jsonb_agg(jsonb_build_object('id',actor_id,
+        'name',current_name,'total',total,'create',creates,'update',updates,'delete',deletes,'latestAt',latest)
+        order by total desc,actor_id) from page_people),'[]'::jsonb) else '[]'::jsonb end,
+      'locations',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id)
+        from (select distinct location_id as id,location_name as name from scoped) locations),'[]'::jsonb),
+      'rows',coalesce((select jsonb_agg(jsonb_build_object('id',r.id,'approvedAt',r.approved_at,'operation',r.operation,
+        'locationId',r.location_id,'locationName',r.location_name,'actorName',coalesce(r.historical_name,''),
+        'billNo',coalesce(b.server_bill_no,b.local_bill_no,source.proposed_payload->>'localBillNo',r.id::text))
+        order by r.approved_at desc,r.id desc)
+        from page_rows r join public.rubber_bill_approval_requests source on source.id=r.id left join public.rubber_bills b on b.id=coalesce(r.created_bill_id,r.bill_id)), '[]'::jsonb)
+    )
+  );
+end $$;
+
+
+ALTER FUNCTION "public"."get_rubber_approver_history"("p_page" integer, "p_actor" "uuid", "p_location_id" "uuid", "p_date" "date", "p_action" "text", "p_search" "text") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."get_rubber_bill_cache_rows"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -28249,6 +28466,46 @@ $$;
 ALTER FUNCTION "public"."save_payment_bundle"("p_bundle_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb", "p_branch_pays_remaining" boolean) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."save_rubber_approval_control"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare s public.rubber_bill_approval_settings%rowtype; actor public.profiles%rowtype;
+begin
+  select * into actor from public.profiles where id=auth.uid() for share;
+  if not private.is_active_user() or actor.role<>'super_admin' then
+    raise exception 'FORBIDDEN: เฉพาะ Super Admin เท่านั้นที่เปลี่ยนกติกานี้ได้';
+  end if;
+  if p_kind is null or p_kind not in ('adminAllowance','editWindowMinutes') or p_value is null
+      or p_value::text in ('NaN','Infinity','-Infinity') or p_value<0
+      or (p_kind='adminAllowance' and (p_value<>round(p_value,2) or p_value>9999999999.99))
+      or (p_kind='editWindowMinutes' and (p_value<>trunc(p_value) or p_value>2147483647)) then
+    raise exception 'RUBBER_CONTROL_INVALID: ค่ากติกาไม่ถูกต้อง';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('rubber-approval-policy',0));
+  select * into strict s from public.rubber_bill_approval_settings where id=true for update;
+  if p_expected_revision is distinct from s.controls_revision then
+    raise exception 'RUBBER_CONTROL_STALE: กติกาเปลี่ยนแล้ว กรุณาโหลดใหม่';
+  end if;
+  if p_kind='adminAllowance' and s.central_price+p_value>9999999999.99 then
+    raise exception 'RUBBER_CONTROL_INVALID: เพดานราคาเกินขอบเขตที่รองรับ';
+  end if;
+  if (p_kind='adminAllowance' and p_value=s.admin_approval_allowance)
+     or (p_kind='editWindowMinutes' and p_value=s.edit_window_minutes) then
+    return public.get_rubber_approval_controls();
+  end if;
+  update public.rubber_bill_approval_settings set
+    admin_approval_allowance=case when p_kind='adminAllowance' then p_value else admin_approval_allowance end,
+    edit_window_minutes=case when p_kind='editWindowMinutes' then p_value::integer else edit_window_minutes end,
+    controls_revision=controls_revision+1,controls_updated_by_name=actor.name,controls_updated_at=clock_timestamp(),
+    price_rule_revision=price_rule_revision+1 where id=true;
+  return public.get_rubber_approval_controls();
+end $$;
+
+
+ALTER FUNCTION "public"."save_rubber_approval_control"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."save_rubber_bill_date_approval_setting"("p_non_current_date_requires_approval" boolean) RETURNS boolean
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -28304,7 +28561,7 @@ begin
     coalesce(max(g.price_allowance), 0)
   ) into v_max_allowance
   from public.rubber_approval_groups g;
-  perform private.validate_rubber_effective_price_cap(p_central_price, v_max_allowance);
+  perform private.validate_rubber_effective_price_cap(p_central_price, greatest(v_max_allowance,v_settings.admin_approval_allowance));
   if v_settings.central_price = p_central_price then
     return public.list_rubber_approval_groups();
   end if;
@@ -29675,6 +29932,7 @@ begin
   if action in ('approve','cancel') then
     select * into req from public.rubber_bill_approval_requests where id=target and location_id=loc and request_status='pending';
     if req.id is null then stale:=true; end if;
+     if action='approve' and not stale then perform private.assert_rubber_approval_price(target); end if;
   else
     insert into private.rubber_queue_heads(location_id,client_temp_id) values(loc,client) on conflict do nothing;
     select version into head from private.rubber_queue_heads where location_id=loc and client_temp_id=client for update;
@@ -34403,51 +34661,6 @@ CREATE TABLE IF NOT EXISTS "public"."rubber_approval_groups" (
 ALTER TABLE "public"."rubber_approval_groups" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_requests" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "operation" "text" NOT NULL,
-    "request_status" "text" DEFAULT 'pending'::"text" NOT NULL,
-    "bill_id" "uuid",
-    "location_id" "uuid" NOT NULL,
-    "client_temp_id" "text" NOT NULL,
-    "idempotency_key" "text" NOT NULL,
-    "base_revision_no" integer NOT NULL,
-    "matched_reasons" "text"[] NOT NULL,
-    "configured_price_snapshot" numeric(12,2),
-    "original_payload" "jsonb",
-    "proposed_payload" "jsonb" NOT NULL,
-    "requested_by_user_id" "uuid" NOT NULL,
-    "requested_by_name" "text" NOT NULL,
-    "requested_by_phone" "text" NOT NULL,
-    "requested_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "approved_by_user_id" "uuid",
-    "approved_by_name" "text",
-    "approved_by_phone" "text",
-    "approved_at" timestamp with time zone,
-    "created_bill_id" "uuid",
-    "edit_window_minutes_snapshot" integer,
-    "approval_group_id_snapshot" "uuid",
-    "central_price_snapshot" numeric(12,2),
-    "price_allowance_snapshot" numeric(12,2),
-    "effective_price_cap_snapshot" numeric(12,2),
-    "price_rule_revision_snapshot" bigint,
-    "rubber_price_rule_source" "text",
-    CONSTRAINT "rubber_bill_approval_decision_shape" CHECK (((("request_status" = 'pending'::"text") AND ("approved_by_user_id" IS NULL) AND ("approved_at" IS NULL)) OR (("request_status" = 'approved'::"text") AND ("approved_by_user_id" IS NOT NULL) AND ("approved_at" IS NOT NULL)))),
-    CONSTRAINT "rubber_bill_approval_request_shape" CHECK (((("operation" = 'create'::"text") AND ("bill_id" IS NULL) AND ("original_payload" IS NULL)) OR (("operation" = ANY (ARRAY['update'::"text", 'delete'::"text"])) AND ("bill_id" IS NOT NULL) AND ("original_payload" IS NOT NULL)))),
-    CONSTRAINT "rubber_bill_approval_requests_allowance_snapshot_check" CHECK ((("price_allowance_snapshot" IS NULL) OR ("price_allowance_snapshot" >= (0)::numeric))),
-    CONSTRAINT "rubber_bill_approval_requests_cap_snapshot_check" CHECK ((("effective_price_cap_snapshot" IS NULL) OR ("effective_price_cap_snapshot" > (0)::numeric))),
-    CONSTRAINT "rubber_bill_approval_requests_central_snapshot_check" CHECK ((("central_price_snapshot" IS NULL) OR ("central_price_snapshot" > (0)::numeric))),
-    CONSTRAINT "rubber_bill_approval_requests_edit_window_snapshot_check" CHECK ((("edit_window_minutes_snapshot" IS NULL) OR ("edit_window_minutes_snapshot" >= 0))),
-    CONSTRAINT "rubber_bill_approval_requests_matched_reasons_check" CHECK ((("cardinality"("matched_reasons") > 0) AND ("matched_reasons" <@ ARRAY['price'::"text", 'time'::"text", 'non_current_date'::"text"]))),
-    CONSTRAINT "rubber_bill_approval_requests_operation_check" CHECK (("operation" = ANY (ARRAY['create'::"text", 'update'::"text", 'delete'::"text"]))),
-    CONSTRAINT "rubber_bill_approval_requests_request_status_check" CHECK (("request_status" = ANY (ARRAY['pending'::"text", 'approved'::"text"]))),
-    CONSTRAINT "rubber_bill_approval_requests_rule_source_check" CHECK ((("rubber_price_rule_source" IS NULL) OR ("rubber_price_rule_source" = ANY (ARRAY['group'::"text", 'ungrouped'::"text"]))))
-);
-
-
-ALTER TABLE "public"."rubber_bill_approval_requests" OWNER TO "postgres";
-
-
 CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_settings" (
     "id" boolean DEFAULT true NOT NULL,
     "edit_window_minutes" integer DEFAULT 30 NOT NULL,
@@ -34478,9 +34691,16 @@ CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_settings" (
     "max_price_allowance" numeric(12,2) NOT NULL,
     "price_allowance_auto_reset_enabled" boolean DEFAULT false NOT NULL,
     "ungrouped_price_allowance_auto_reset_locked" boolean DEFAULT false NOT NULL,
+    "admin_approval_allowance" numeric(12,2) DEFAULT 0 NOT NULL,
+    "controls_revision" bigint DEFAULT 1 NOT NULL,
+    "controls_updated_by_name" "text" DEFAULT 'ระบบ'::"text" NOT NULL,
+    "controls_updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "rubber_admin_approval_cap_range" CHECK ((("central_price" + "admin_approval_allowance") <= 9999999999.99)),
     CONSTRAINT "rubber_bill_approval_central_price_check" CHECK ((("central_price" > (0)::numeric) AND ("scale"("central_price") <= 2))),
     CONSTRAINT "rubber_bill_approval_max_allowance_check" CHECK ((("max_price_allowance" >= (0)::numeric) AND ("scale"("max_price_allowance") <= 2))),
+    CONSTRAINT "rubber_bill_approval_settings_admin_approval_allowance_check" CHECK (("admin_approval_allowance" >= (0)::numeric)),
     CONSTRAINT "rubber_bill_approval_settings_configured_price_check" CHECK ((("configured_price" IS NULL) OR ("configured_price" >= (0)::numeric))),
+    CONSTRAINT "rubber_bill_approval_settings_controls_revision_check" CHECK (("controls_revision" > 0)),
     CONSTRAINT "rubber_bill_approval_settings_edit_window_minutes_check" CHECK (("edit_window_minutes" >= 0)),
     CONSTRAINT "rubber_bill_approval_settings_id_check" CHECK (("id" = true)),
     CONSTRAINT "rubber_bill_approval_ungrouped_allowance_check" CHECK ((("ungrouped_price_allowance" >= (0)::numeric) AND ("scale"("ungrouped_price_allowance") <= 2))),
@@ -36191,6 +36411,10 @@ CREATE UNIQUE INDEX "report_items_one_active_context" ON "public"."report_items"
 
 
 CREATE INDEX "rubber_approval_group_locations_group_idx" ON "public"."rubber_approval_group_locations" USING "btree" ("group_id", "location_id");
+
+
+
+CREATE INDEX "rubber_approver_history_idx" ON "public"."rubber_bill_approval_requests" USING "btree" ("approved_at" DESC, "approved_by_user_id", "id") WHERE ("request_status" = 'approved'::"text");
 
 
 
@@ -39796,6 +40020,10 @@ REVOKE ALL ON FUNCTION "private"."assert_rubber_approval_group_row_not_empty"() 
 
 
 
+REVOKE ALL ON FUNCTION "private"."assert_rubber_approval_price"("p_request_id" "uuid") FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."assert_rubber_bill_numbering"("payload" "jsonb") FROM PUBLIC;
 
 
@@ -40570,6 +40798,15 @@ REVOKE ALL ON FUNCTION "private"."rubber_queue_history_finished_at"("j" "private
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_queue_view"("j" "private"."rubber_queue_jobs") FROM PUBLIC;
+
+
+
+GRANT ALL ON TABLE "public"."rubber_bill_approval_requests" TO "service_role";
+GRANT SELECT ON TABLE "public"."rubber_bill_approval_requests" TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "private"."rubber_request_max_price"("r" "public"."rubber_bill_approval_requests") FROM PUBLIC;
 
 
 
@@ -41427,6 +41664,21 @@ GRANT ALL ON FUNCTION "public"."get_report_stock_balances"("p_location_id" "uuid
 
 
 
+REVOKE ALL ON FUNCTION "public"."get_rubber_approval_controls"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_rubber_approval_controls"() TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_rubber_approval_price_access"("p_request_ids" "uuid"[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_rubber_approval_price_access"("p_request_ids" "uuid"[]) TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_rubber_approver_history"("p_page" integer, "p_actor" "uuid", "p_location_id" "uuid", "p_date" "date", "p_action" "text", "p_search" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_rubber_approver_history"("p_page" integer, "p_actor" "uuid", "p_location_id" "uuid", "p_date" "date", "p_action" "text", "p_search" "text") TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_cache_rows"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_cache_rows"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) TO "authenticated";
 
@@ -42185,6 +42437,11 @@ GRANT ALL ON FUNCTION "public"."save_payment_bundle"("p_bundle_id" "uuid", "p_ex
 
 
 
+REVOKE ALL ON FUNCTION "public"."save_rubber_approval_control"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."save_rubber_approval_control"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."save_rubber_bill_date_approval_setting"("p_non_current_date_requires_approval" boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_rubber_bill_date_approval_setting"("p_non_current_date_requires_approval" boolean) TO "authenticated";
 
@@ -42824,11 +43081,6 @@ GRANT SELECT ON TABLE "public"."rubber_approval_group_locations" TO "authenticat
 
 GRANT ALL ON TABLE "public"."rubber_approval_groups" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_approval_groups" TO "authenticated";
-
-
-
-GRANT ALL ON TABLE "public"."rubber_bill_approval_requests" TO "service_role";
-GRANT SELECT ON TABLE "public"."rubber_bill_approval_requests" TO "authenticated";
 
 
 

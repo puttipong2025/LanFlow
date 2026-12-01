@@ -8,6 +8,7 @@ import { RubberApprovalPolicyPanel } from "@/components/rubber-bills/RubberAppro
 import { useLocations } from "@/hooks/useLocations";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useRubberBillApprovals } from "@/hooks/useRubberBillApprovals";
+import { useRubberApprovalPriceAccess } from "@/hooks/useRubberApprovalPriceAccess";
 import { useRubberApprovalQueue } from "@/hooks/useRubberApprovalQueue";
 import type {
   RubberBillApprovalReason,
@@ -105,6 +106,17 @@ export function RubberBillApprovalModal({
   const totalPages = Math.max(1, Math.ceil(queue.bills.length / 10));
   const currentPage = Math.min(page, totalPages);
   const visibleRequests = queue.bills.slice((currentPage - 1) * 10, currentPage * 10);
+  const priceAccess = useRubberApprovalPriceAccess(profile.id, visibleRequests.flatMap(request => request.approvalRequestId ? [request.approvalRequestId] : []), isOnline, !canManageSettings);
+  function priceBlock(request: RubberBill) {
+    if (!isOnline) return "เชื่อมต่ออินเทอร์เน็ตเพื่ออนุมัติ";
+    if (canManageSettings) return null;
+    if (priceAccess.isError) return "ตรวจเพดานไม่สำเร็จ กรุณาลองใหม่";
+    if (priceAccess.isFetching) return "กำลังตรวจเพดานอนุมัติ";
+    const access = priceAccess.data?.find(row => row.requestId === request.approvalRequestId);
+    if (!access) return "ยังไม่มีข้อมูลราคาสำหรับตรวจสิทธิ์อนุมัติ";
+    return access.allowed ? null : `ราคาสูงกว่าเพดาน ${access.priceCap.toFixed(2)} บาท/กก. หรือข้อมูลราคาไม่พร้อม ต้องให้ System Manager หรือ Super Admin อนุมัติ`;
+  }
+
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -140,6 +152,7 @@ export function RubberBillApprovalModal({
   }
 
   async function handleApprove(request: RubberBill) {
+    if (priceBlock(request)) return;
     if (!request.approvalRequestId || busyIds.has(request.approvalRequestId) || requestLocksRef.current.has(request.approvalRequestId)) return;
     requestLocksRef.current.add(request.approvalRequestId);
     const errorKey = `${profile.id}:${request.locationId}:${request.approvalRequestId}`;
@@ -210,6 +223,7 @@ export function RubberBillApprovalModal({
       size="wide"
     >
       <div className="space-y-5">
+        {priceAccess.isError && <button type="button" className="focus-ring min-h-11 rounded-lg border px-3" onClick={() => void priceAccess.refetch()}>ตรวจเพดานใหม่</button>}
         <section className="rounded-xl border border-black/10 bg-white p-4 sm:p-5">
           <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
             <h3 className="text-balance font-bold text-ink">งานรออนุมัติบิลยาง</h3>
@@ -271,6 +285,7 @@ export function RubberBillApprovalModal({
                 deductionTotal: request.deductionTotal,
                 netTotal: request.netTotal,
               };
+              const blocked = priceBlock(request);
               return (
                 <article key={request.id} className="rounded-lg border border-black/10 bg-field/20 p-4 text-sm">
                   {actionErrors[`${profile.id}:${request.locationId}:${request.approvalRequestId}`] && (
@@ -278,11 +293,13 @@ export function RubberBillApprovalModal({
                       {actionErrors[`${profile.id}:${request.locationId}:${request.approvalRequestId}`]}
                     </p>
                   )}
+                  {blocked && <p id={`price-block-${request.approvalRequestId}`} className="mb-3 text-pretty text-xs text-amber-800">{blocked}</p>}
                   <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
                     <div className="flex shrink-0 gap-2 whitespace-nowrap lg:order-last">
                       <button
                         type="button"
-                        disabled={busyIds.has(request.approvalRequestId ?? "")}
+                        disabled={Boolean(blocked) || busyIds.has(request.approvalRequestId ?? "")}
+                        aria-describedby={blocked ? `price-block-${request.approvalRequestId}` : undefined}
                         onClick={() => setConfirmation({ kind: "approve", bill: request })}
                         className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-success px-3 font-bold text-white disabled:opacity-50"
                         title="อนุมัติ"
@@ -346,7 +363,7 @@ export function RubberBillApprovalModal({
         </section>
 
         {canManageSettings && (
-          <RubberApprovalPolicyPanel
+          <RubberApprovalPolicyPanel profile={profile}
             locations={locations}
             locationsLoading={locationsLoading}
             locationsError={locationsError instanceof Error ? locationsError : null}

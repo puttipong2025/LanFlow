@@ -15,9 +15,9 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
   const noop = () => {};
   const alert = () => null, toggle = () => null, lock = () => null;
   const centralConfirmation: Confirmation = { kind: "central", value: 43, previousValue: 42, expectedRevision: 1 };
-  states[4] = [locationId]; states[8] = action === "confirmation" ? centralConfirmation : null;
-  states[3] = action === "group"; states[9] = action === "ungrouped";
-  states[12] = 1;
+  states[4] = [locationId]; states[7] = action === "confirmation" ? centralConfirmation : null;
+  states[3] = action === "group"; states[8] = action === "ungrouped";
+  states[10] = 1;
   const mutation = async (name: string) => {
     calls.push(name);
     if (offlineFailure) throw new Error("การตั้งค่าบิลยางใช้ได้เมื่อออนไลน์เท่านั้น");
@@ -58,7 +58,7 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
   }, { requestAnimationFrame: noop });
   const render = () => {
     stateIndex = 0; refIndex = 0;
-    module.RubberApprovalPolicyPanel({ locations: [{ id: locationId, name: "Branch", active: true, code: "T" }], locationsLoading: false, locationsError: null, dateRule: null });
+    module.RubberApprovalPolicyPanel({ locations: [{ id: locationId, name: "Branch", active: true, code: "T" }], locationsLoading: false, locationsError: null, dateRule: null, profile: { id: "owner", role: "super_admin" } });
   };
   render();
   return { invoke: () => invoke(), render, calls, errors, refreshes: () => refreshes, release };

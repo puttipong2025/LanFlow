@@ -9,6 +9,7 @@ import {
 } from "@/lib/server/management-route-error";
 import {
   isRubberApprovalGroupDeleteResult,
+  isRubberApprovalGroupsResult,
   isRubberApprovalGroupMutationResult,
   parseRubberApprovalGroupBody,
 } from "@/lib/server/rubber-approval-groups";
@@ -34,10 +35,19 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     if (parsed.value.revisionNo === undefined) {
       return NextResponse.json({ errorMessage: "ต้องระบุ revision ของกลุ่ม" }, { status: 400 });
     }
+    let legacyMinutes = parsed.value.editWindowMinutes;
+    if (legacyMinutes === undefined) {
+      const current = await authCheck.supabase.rpc("list_rubber_approval_groups");
+      if (current.error) return managementErrorResponse(current.error, "โหลดกลุ่มไม่สำเร็จ");
+      if (!isRubberApprovalGroupsResult(current.data)) return NextResponse.json({ errorMessage: "ข้อมูลกลุ่มไม่ถูกต้อง" }, { status: 500 });
+      const groups = current.data.groups as Array<{ id: string; editWindowMinutes: number }>;
+      legacyMinutes = groups.find(group => group.id === groupId)?.editWindowMinutes;
+      if (legacyMinutes === undefined) return NextResponse.json({ errorMessage: "ไม่พบกลุ่ม" }, { status: 404 });
+    }
     const { data, error } = await authCheck.supabase.rpc("update_rubber_approval_group_v2", {
       p_group_id: groupId,
       p_location_ids: parsed.value.locationIds,
-      p_edit_window_minutes: parsed.value.editWindowMinutes,
+      p_edit_window_minutes: legacyMinutes,
       p_price_allowance: parsed.value.priceAllowance,
       p_expected_revision: parsed.value.revisionNo,
       p_expected_source_revisions: parsed.value.sourceGroupRevisions,

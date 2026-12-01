@@ -74,6 +74,7 @@ test("the combined queue keeps healthy branches actionable when another branch f
       "@/hooks/useLocations": { useLocations: () => ({ locations: [] }) },
       "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
       "@/hooks/useRubberBillApprovals": { useRubberBillApprovals: () => ({}) },
+      "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[]) => ({ data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false }) },
       "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({
         bills: [{ id: "request", approvalRequestId: "request", locationId: "branch",
           customerName: "Healthy branch request", clientCreatedAt: "2026-10-05T00:00:00Z",
@@ -173,6 +174,7 @@ test("same-render approve/cancel cannot duplicate a request while ten independen
       "@/hooks/useLocations": { useLocations: () => ({ locations: [] }) },
       "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
       "@/hooks/useRubberBillApprovals": { useRubberBillApprovals: () => ({ approveRequest: action, deleteRequest: action }) },
+      "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[]) => ({ data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false }) },
       "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({ bills: [] }) },
       "@/lib/rubber-bills/central-sync": { rubberOwnerWork: async () => [] },
     });

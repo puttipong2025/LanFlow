@@ -17,20 +17,27 @@ export async function PUT(request: NextRequest) {
     if (!authCheck.ok) return managementAuthFailure(authCheck.response);
     const body: unknown = await request.json().catch(() => null);
     if (!isJsonObject(body)
-        || !isNonNegativePostgresInteger(body.editWindowMinutes)
+        || (body.editWindowMinutes !== undefined && !isNonNegativePostgresInteger(body.editWindowMinutes))
         || !isNonNegativeNumeric12Scale2(body.priceAllowance)
         || !isSafePositiveInteger(body.expectedRevision)) {
       return NextResponse.json({ errorMessage: "ข้อมูลกลุ่มเริ่มต้นไม่ถูกต้อง" }, { status: 400 });
     }
+    let legacyMinutes = body.editWindowMinutes;
+    if (legacyMinutes === undefined) {
+      const current = await authCheck.supabase.rpc("list_rubber_approval_groups");
+      if (current.error) return managementErrorResponse(current.error, "โหลดกลุ่มเริ่มต้นไม่สำเร็จ");
+      if (!isRubberApprovalGroupsResult(current.data)) return NextResponse.json({ errorMessage: "ข้อมูลกลุ่มเริ่มต้นไม่ถูกต้อง" }, { status: 500 });
+      legacyMinutes = (current.data.ungroupedDefaults as { editWindowMinutes: number }).editWindowMinutes;
+    }
     const { data, error } = await authCheck.supabase.rpc("save_rubber_ungrouped_defaults", {
-      p_edit_window_minutes: body.editWindowMinutes,
+      p_edit_window_minutes: legacyMinutes,
       p_price_allowance: body.priceAllowance,
       p_expected_revision: body.expectedRevision,
     });
     if (error) return managementErrorResponse(error, "บันทึกกลุ่มเริ่มต้นไม่สำเร็จ");
     if (!isRubberApprovalGroupsResult(data, {
       ungroupedDefaults: {
-        editWindowMinutes: body.editWindowMinutes,
+        editWindowMinutes: body.editWindowMinutes as number | undefined,
         priceAllowance: body.priceAllowance,
         revision: body.expectedRevision,
       },

@@ -10,6 +10,9 @@ export function managementErrorResponse(error: ErrorLike, fallback: string) {
   const message = error?.message ?? "";
   const known = error?.code === "P0001" ? [
     { prefix: "FORBIDDEN:", status: 403 },
+    { prefix: "RUBBER_CONTROL_INVALID:", status: 400 },
+    { prefix: "RUBBER_CONTROL_STALE:", status: 409 },
+    { prefix: "APPROVAL_PRICE_LIMIT_EXCEEDED:", status: 403 },
     { prefix: "RUBBER_GROUP_NOT_FOUND:", status: 404 },
     { prefix: "RUBBER_WEIGHT_ALERT_GROUP_NOT_FOUND:", status: 404 },
     { prefix: "RUBBER_LOCATION_NOT_FOUND:", status: 404 },

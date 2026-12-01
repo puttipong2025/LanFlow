@@ -236,7 +236,7 @@ export function isRubberApprovalGroupsResult(
   expected?: {
     centralPrice?: { value: number; revision: number };
     ungroupedDefaults?: {
-      editWindowMinutes: number;
+      editWindowMinutes?: number;
       priceAllowance: number;
       revision: number;
     };
@@ -283,7 +283,7 @@ export function isRubberApprovalGroupsResult(
           expected.centralPrice.revision,
         )))
     && (expected?.ungroupedDefaults === undefined
-      || (value.ungroupedDefaults.editWindowMinutes === expected.ungroupedDefaults.editWindowMinutes
+      || ((expected.ungroupedDefaults.editWindowMinutes === undefined || value.ungroupedDefaults.editWindowMinutes === expected.ungroupedDefaults.editWindowMinutes)
         && value.ungroupedDefaults.priceAllowance === expected.ungroupedDefaults.priceAllowance
         && isCurrentOrNextRevision(
           value.ungroupedDefaults.revision,
@@ -299,7 +299,7 @@ export function isRubberApprovalGroupMutationResult(
   value: unknown,
   expected: {
     locationIds: string[];
-    editWindowMinutes: number;
+    editWindowMinutes?: number;
     priceAllowance: number;
     groupId?: string;
     revisionNo?: number;
@@ -324,7 +324,7 @@ export function isRubberApprovalGroupMutationResult(
   return (expected.groupId === undefined
       || canonicalUuid(value.group.id as string) === canonicalUuid(expected.groupId))
     && haveSameValues(value.group.locationIds as string[], expected.locationIds)
-    && value.group.editWindowMinutes === expected.editWindowMinutes
+    && (expected.editWindowMinutes === undefined || value.group.editWindowMinutes === expected.editWindowMinutes)
     && value.group.priceAllowance === expected.priceAllowance
     && hasValidAffectedLocations
     && (expected.revisionNo === undefined
@@ -346,7 +346,7 @@ export function parseRubberApprovalGroupBody(body: GroupBody) {
       || new Set(body.locationIds.map(canonicalUuid)).size !== body.locationIds.length) {
     return { errorMessage: "ต้องเลือกสาขาอย่างน้อยหนึ่งสาขาและห้ามซ้ำ" } as const;
   }
-  if (!isNonNegativePostgresInteger(body.editWindowMinutes)) {
+  if (body.editWindowMinutes !== undefined && !isNonNegativePostgresInteger(body.editWindowMinutes)) {
     return { errorMessage: "จำนวนนาทีต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป" } as const;
   }
   const priceAllowance = body.priceAllowance === null ? 0 : body.priceAllowance;
@@ -374,7 +374,7 @@ export function parseRubberApprovalGroupBody(body: GroupBody) {
   return {
     value: {
       locationIds: (body.locationIds as string[]).map(canonicalUuid),
-      editWindowMinutes: Number(body.editWindowMinutes),
+      editWindowMinutes: body.editWindowMinutes === undefined ? undefined : Number(body.editWindowMinutes),
       priceAllowance,
       revisionNo: body.revisionNo === undefined ? undefined : Number(body.revisionNo),
       sourceGroupRevisions: Object.fromEntries(sourceRevisionEntries.map(

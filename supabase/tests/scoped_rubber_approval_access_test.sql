@@ -1,6 +1,8 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
+-- This suite verifies delegation; price-boundary behavior has its own dedicated suite.
+update public.rubber_bill_approval_settings set admin_approval_allowance=200 where id;
 
 insert into auth.users(id,aud,role)
 select ('7d000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'authenticated','authenticated'

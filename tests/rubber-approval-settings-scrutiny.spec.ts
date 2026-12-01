@@ -130,7 +130,8 @@ function dateRuleForm() {
     "@/hooks/useLocations": { useLocations: () => ({ locations: [] }) },
     "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
     "@/hooks/useRubberBillApprovals": { useRubberBillApprovals: () => ({ settings: current }) },
-    "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({ bills: [] }) },
+    "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[]) => ({ data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false }) },
+      "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({ bills: [] }) },
     "@/lib/rubber-bills/central-sync": { rubberOwnerWork: async () => [] },
   }, { window: { setInterval: () => 0, clearInterval: noop } });
   const render = () => {

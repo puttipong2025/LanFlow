@@ -279,6 +279,35 @@ for (const bound of [true, false]) test(`manager admission rejection removes onl
   expect(await run.rubberOwnerWork(owner)).toHaveLength(bound ? 0 : 1);
 });
 
+for (const bound of [true, false]) test(`price-limit rejection ends only a bound unaccepted approval command (${bound})`, async () => {
+  const run = runner(async (_url, init) => {
+    const sent = JSON.parse(String(init?.body));
+    return Response.json({ errorCode: "APPROVAL_PRICE_LIMIT_EXCEEDED", commandId: bound ? sent.commandId : crypto.randomUUID(),
+      clientTempId: sent.clientTempId, queueAction: sent.queueAction, targetRequestId: sent.targetRequestId }, { status: 403 });
+  });
+  await run.acceptRubberManagerCommand(owner, branch, server, "approve");
+  await run.runRubberCentralQueue(client, owner);
+  expect(await run.rubberOwnerWork(owner)).toHaveLength(bound ? 0 : 1);
+});
+
+test("a terminal price-limit rejection acknowledges the command without removing the pending request cache", async () => {
+  const source = await fixture(); await queue.removeSyncEvent(source.queueId!);
+  const request = "ad000000-0000-4000-8000-000000000098";
+  const commandId = crypto.randomUUID();
+  const { queueId: _previousId, ...base } = source;
+  const event: queue.SyncEvent = { ...base, id: `request:${request}`, operation: "update", centralAccepted: true,
+    payload: { ...source.payload, commandId, idempotencyKey: commandId, clientTempId: `request:${request}`, queueAction: "approve", targetRequestId: request } };
+  await queue.enqueueSyncEvent(event);
+  const receipt = { ...row(event, true), action: "approve", errorCode: "APPROVAL_PRICE_LIMIT_EXCEEDED",
+    result: { status: "discarded", commandId, operation: "approve", clientTempId: event.id, errorCode: "APPROVAL_PRICE_LIMIT_EXCEEDED" } };
+  let removals = 0;
+  const cacheClient = { invalidateQueries: async () => {}, cancelQueries: async () => { removals++; } } as never;
+  const sync = runner(async () => Response.json(receipt));
+  await sync.runRubberCentralQueue(cacheClient, owner, true);
+  expect(await sync.rubberOwnerWork(owner)).toHaveLength(0);
+  expect(removals).toBe(0);
+});
+
 for (const nullMetadata of [false, true]) test(`a bound numbering rejection stays visible and does not retry automatically (null=${nullMetadata})`, async () => {
   const event = await fixture();
   event.payload.billNumbering = nullMetadata ? null : { version: 1, issuerId: server, date: "2026-10-28", sequence: 1 };

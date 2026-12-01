@@ -9,6 +9,7 @@ import {
   RubberAutoResetToggleControl,
 } from "@/components/rubber-bills/RubberAutoResetLockControl";
 import { RubberApprovalGroupBranchPicker } from "@/components/rubber-bills/RubberApprovalGroupBranchPicker";
+import { RubberApprovalControlFields } from "@/components/rubber-bills/RubberApprovalControlFields";
 import { RubberApprovalSystemSettings } from "@/components/rubber-bills/RubberApprovalSystemSettings";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import {
@@ -19,7 +20,7 @@ import {
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { getConnectivitySnapshot } from "@/lib/connectivity";
-import type { Location, RubberApprovalGroup } from "@/types";
+import type { Location, Profile, RubberApprovalGroup } from "@/types";
 
 type AutoResetLockTarget =
   | { scope: "group"; groupId: string; label: string; expectedLocked: boolean }
@@ -60,12 +61,13 @@ export function RubberApprovalPolicyPanel({
   locations,
   locationsLoading,
   locationsError,
-  dateRule,
+  dateRule, profile,
 }: {
   locations: Location[];
   locationsLoading: boolean;
   locationsError: Error | null;
   dateRule: ReactNode;
+  profile: Pick<Profile, "id" | "role">;
 }) {
   const policy = useRubberApprovalGroups();
   const isOnline = useOnlineStatus();
@@ -74,12 +76,10 @@ export function RubberApprovalPolicyPanel({
   const [editingGroup, setEditingGroup] = useState<RubberApprovalGroup | null>(null);
   const [groupEditorOpen, setGroupEditorOpen] = useState(false);
   const [locationIds, setLocationIds] = useState<string[]>([]);
-  const [minutes, setMinutes] = useState("30");
   const [allowance, setAllowance] = useState("");
   const [groupRevisionSnapshot, setGroupRevisionSnapshot] = useState<Record<string, number>>({});
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
   const [ungroupedEditorOpen, setUngroupedEditorOpen] = useState(false);
-  const [ungroupedMinutes, setUngroupedMinutes] = useState<string | null>(null);
   const [ungroupedAllowance, setUngroupedAllowance] = useState<string | null>(null);
   const [ungroupedRevisionSnapshot, setUngroupedRevisionSnapshot] = useState<number | null>(null);
   const [groupError, setGroupError] = useState<string | null>(null);
@@ -110,7 +110,6 @@ export function RubberApprovalPolicyPanel({
     setEditingGroup(group ?? null);
     setGroupEditorOpen(true);
     setLocationIds(group?.locationIds ?? []);
-    setMinutes(String(group?.editWindowMinutes ?? 30));
     setAllowance(group?.priceAllowance ? String(group.priceAllowance) : "");
     setGroupError(null);
     setGroupRevisionSnapshot(Object.fromEntries(policy.groups.map((item) => [item.id, item.revisionNo])));
@@ -131,7 +130,6 @@ export function RubberApprovalPolicyPanel({
 
   function openUngroupedEditor() {
     if (!ungrouped) return;
-    setUngroupedMinutes(String(ungrouped.editWindowMinutes));
     setUngroupedAllowance(ungrouped.priceAllowance ? String(ungrouped.priceAllowance) : "");
     setUngroupedRevisionSnapshot(ungrouped.revision);
     setUngroupedError(null);
@@ -140,7 +138,6 @@ export function RubberApprovalPolicyPanel({
 
   function closeUngroupedEditor() {
     setUngroupedEditorOpen(false);
-    setUngroupedMinutes(null);
     setUngroupedAllowance(null);
     setUngroupedRevisionSnapshot(null);
     setUngroupedError(null);
@@ -151,8 +148,6 @@ export function RubberApprovalPolicyPanel({
     event.preventDefault();
     return runPolicyMutation(async () => {
       try {
-        const editWindowMinutes = Number(minutes);
-        if (!Number.isInteger(editWindowMinutes) || editWindowMinutes < 0) throw new Error("จำนวนนาทีต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป");
         const priceAllowance = parseMoney(allowance, "ราคาที่ซื้อเพิ่มจากราคากลาง", true);
         if (maximum && priceAllowance > maximum.value) {
           throw new Error(`ราคายางที่กำหนดต้องไม่เกิน ${maximum.value.toFixed(2)} บาท/กก.`);
@@ -167,14 +162,12 @@ export function RubberApprovalPolicyPanel({
             revisionNo: editingGroup.revisionNo,
             sourceGroupRevisions: groupRevisionSnapshot,
             locationIds: selectableLocationIds,
-            editWindowMinutes,
             priceAllowance,
           });
           toast.success("แก้ไขกลุ่มแล้ว");
         } else {
           await policy.createGroup({
             locationIds: selectableLocationIds,
-            editWindowMinutes,
             priceAllowance,
           });
           toast.success("สร้างกลุ่มแล้ว");
@@ -212,14 +205,11 @@ export function RubberApprovalPolicyPanel({
     if (!ungrouped || ungroupedRevisionSnapshot === null) return;
     return runPolicyMutation(async () => {
       try {
-        const editWindowMinutes = Number(ungroupedMinutes ?? ungrouped.editWindowMinutes);
-        if (!Number.isInteger(editWindowMinutes) || editWindowMinutes < 0) throw new Error("จำนวนนาทีต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป");
         const priceAllowance = parseMoney(ungroupedAllowance ?? String(ungrouped.priceAllowance), "ราคาที่ซื้อเพิ่มจากราคากลาง", true);
         if (maximum && priceAllowance > maximum.value) {
           throw new Error(`ราคายางที่กำหนดต้องไม่เกิน ${maximum.value.toFixed(2)} บาท/กก.`);
         }
         await policy.saveUngroupedDefaults({
-          editWindowMinutes,
           priceAllowance,
           expectedRevision: ungroupedRevisionSnapshot,
         });
@@ -302,7 +292,6 @@ export function RubberApprovalPolicyPanel({
   if (error || !central || !ungrouped || !maximum) return <section role="alert" className="rounded-md bg-rose-50 p-4 text-sm text-rose-700">{error instanceof Error ? error.message : "โหลดกติกาบิลยางไม่สำเร็จ"}</section>;
 
   const centralChanged = centralPrice.trim() !== "" && !isSameMoney(centralPrice, central.value);
-  const shownUngroupedMinutes = ungroupedMinutes ?? String(ungrouped.editWindowMinutes);
   const shownUngroupedAllowance = ungroupedAllowance ?? (ungrouped.priceAllowance ? String(ungrouped.priceAllowance) : "");
   const shownMaxPriceAllowance = maxPriceAllowance ?? String(maximum.value);
   const maxPriceAllowanceIsUnchanged = isSameMoney(shownMaxPriceAllowance, maximum.value);
@@ -391,6 +380,8 @@ export function RubberApprovalPolicyPanel({
             setMaxPriceAllowanceError(caught instanceof Error ? caught.message : "ข้อมูลการตั้งค่าไม่ถูกต้อง");
           }
         }}
+        controls={<RubberApprovalControlFields ownerId={profile.id} canEdit={profile.role === "super_admin"} />}
+        resetLocks={<div className="mt-4 border-t border-black/10 pt-4"><h5 className="text-balance text-sm font-semibold">ข้อยกเว้นการรีเซ็ตราคา</h5><RubberAutoResetLockControl checked={ungrouped.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || policy.isSaving} canEdit={policy.canEditPriceAllowanceAutoReset} label="ไม่รีเซ็ตราคาสาขาที่ยังไม่จัดกลุ่มเมื่อครบ 24 ชั่วโมง" error={autoResetLockError?.target.scope === "ungrouped" ? autoResetLockError.message : undefined} testId="auto-reset-lock-ungrouped" onChange={(locked) => void changeAutoResetLock({ scope: "ungrouped", label: "สาขาที่ยังไม่จัดกลุ่ม", expectedLocked: ungrouped.priceAllowanceAutoResetLocked }, locked)} />{policy.groups.map((group, index) => <div key={group.id}><RubberAutoResetLockControl checked={group.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || policy.isSaving} canEdit={policy.canEditPriceAllowanceAutoReset} label="ไม่รีเซ็ตราคากลุ่มนี้เมื่อครบ 24 ชั่วโมง" error={autoResetLockError?.target.scope === "group" && autoResetLockError.target.groupId === group.id ? autoResetLockError.message : undefined} testId={`auto-reset-lock-group-${group.id}`} onChange={(locked) => void changeAutoResetLock({ scope: "group", groupId: group.id, label: `กลุ่ม ${index + 1}`, expectedLocked: group.priceAllowanceAutoResetLocked }, locked)} /></div>)}</div>}
         dateRule={dateRule}
         autoResetControl={<RubberAutoResetToggleControl
           checked={policy.priceAllowanceAutoResetEnabled}
@@ -401,12 +392,11 @@ export function RubberApprovalPolicyPanel({
         />}
       />
 
-      <fieldset disabled={!isOnline || isBusy} aria-label="กลุ่มราคาและเวลา" className="min-w-0 rounded-xl border border-black/10 bg-white p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-balance font-bold text-ink">กลุ่มราคาและเวลา</h3><p className="text-pretty text-sm text-ink/60">ราคาที่กำหนดคือจำนวนบาทที่ซื้อได้สูงกว่าราคากลาง; เว้นว่างเท่ากับ 0 บาท</p></div>{!groupEditorOpen && !ungroupedEditorOpen && policy.availableLocationIds.length > 0 && <button type="button" onClick={() => openGroupEditor()} className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-md bg-commit px-3 text-sm font-bold text-white"><Plus size={16} /> สร้างกลุ่ม</button>}</div>
+      <fieldset disabled={!isOnline || isBusy} aria-label="กลุ่มราคา" className="min-w-0 rounded-xl border border-black/10 bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-balance font-bold text-ink">กลุ่มราคา</h3><p className="text-pretty text-sm text-ink/60">ราคาที่กำหนดคือจำนวนบาทที่ซื้อได้สูงกว่าราคากลาง; เว้นว่างเท่ากับ 0 บาท</p></div>{!groupEditorOpen && !ungroupedEditorOpen && policy.availableLocationIds.length > 0 && <button type="button" onClick={() => openGroupEditor()} className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-md bg-commit px-3 text-sm font-bold text-white"><Plus size={16} /> สร้างกลุ่ม</button>}</div>
         {!policy.priceAllowanceAutoResetEnabled && <p className="mt-3 rounded-md bg-amber-50 p-3 text-pretty text-sm text-amber-800">สถานะล็อกจะมีผลเมื่อเปิดการรีเซ็ตอัตโนมัติ</p>}
         {groupEditorOpen && <form onSubmit={saveGroup} className="mt-4 space-y-4 rounded-lg border border-black/10 bg-field/40 p-4">
           <h4 className="font-semibold">{editingGroup ? "แก้ไขกลุ่ม" : "สร้างกลุ่มใหม่"}</h4>
-          <div className="grid gap-3 sm:grid-cols-2"><label className="grid min-w-0 gap-1.5 text-sm font-semibold">เวลาแก้ไขได้ (นาที)<input aria-label="เวลาแก้ไขได้ (นาที)" type="number" min="0" step="1" value={minutes} onChange={(event) => setMinutes(event.target.value)} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3" required /></label><label className="grid min-w-0 gap-1.5 text-sm font-semibold">ราคายางที่กำหนด — ซื้อเกินราคากลางได้ (บาท/กก.)<input aria-label="ราคายางที่กำหนด" aria-describedby="group-allowance-help" inputMode="decimal" value={allowance} onChange={(event) => { setAllowance(event.target.value); setGroupError(null); }} placeholder="เว้นว่าง = 0 บาท" className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3 tabular-nums" /><span id="group-allowance-help" className="text-pretty text-xs font-normal text-ink/55">กรอกได้สูงสุด {maximum.value.toFixed(2)} บาท/กก. · ราคาเต็มสูงสุดปัจจุบัน {absoluteConfiguredMaximum.toFixed(2)} บาท/กก.</span></label></div>
           {groupError && <p role="alert" className="text-pretty text-sm text-rose-700">{groupError}</p>}
           <RubberApprovalGroupBranchPicker availableLocationIds={policy.availableLocationIds} editingGroupId={editingGroup?.id} groups={policy.groups} locations={locations} selectedLocationIds={locationIds} onToggle={toggleLocation} />
           <div className="flex gap-2"><button type="submit" disabled={policy.isSaving} className="focus-ring h-11 min-w-0 w-full rounded-lg bg-commit px-3 text-sm font-bold text-white disabled:opacity-50">บันทึกกลุ่ม</button><button type="button" onClick={closeGroupEditor} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3 text-sm font-semibold">ยกเลิก</button></div>
@@ -427,19 +417,18 @@ export function RubberApprovalPolicyPanel({
               </section>
               <h5 className="text-sm font-semibold">แก้ไขการตั้งค่า</h5>
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="grid min-w-0 gap-1.5 text-sm font-semibold">เวลาแก้ไขได้ (นาที)<input autoFocus aria-describedby={ungroupedError ? "ungrouped-error" : undefined} aria-invalid={ungroupedError ? true : undefined} type="number" min="0" step="1" value={shownUngroupedMinutes} onChange={(event) => { setUngroupedMinutes(event.target.value); setUngroupedError(null); }} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 bg-white px-3" required /></label>
                 <label className="grid min-w-0 gap-1.5 text-sm font-semibold">ราคายางที่กำหนด — ซื้อเกินราคากลางได้ (บาท/กก.)<input aria-describedby={ungroupedError ? "ungrouped-allowance-help ungrouped-error" : "ungrouped-allowance-help"} aria-invalid={ungroupedError ? true : undefined} inputMode="decimal" value={shownUngroupedAllowance} onChange={(event) => { setUngroupedAllowance(event.target.value); setUngroupedError(null); }} placeholder="เว้นว่าง = 0 บาท" className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 bg-white px-3 tabular-nums" /><span id="ungrouped-allowance-help" className="text-pretty text-xs font-normal text-ink/55">กรอกได้สูงสุด {maximum.value.toFixed(2)} บาท/กก. · ราคาเต็มสูงสุดปัจจุบัน {absoluteConfiguredMaximum.toFixed(2)} บาท/กก.</span></label>
               </div>
               {ungroupedError && <p id="ungrouped-error" role="alert" className="text-pretty text-sm text-rose-700">{ungroupedError}</p>}
               <p className="text-pretty text-xs text-ink/60">{actorText(ungrouped.updatedByName, ungrouped.updatedAt)}</p>
               <div className="flex gap-2"><button type="submit" disabled={policy.isSaving} className="focus-ring h-11 min-w-0 w-full rounded-lg bg-commit px-3 text-sm font-bold text-white disabled:opacity-50">บันทึกการตั้งค่า</button><button type="button" disabled={policy.isSaving} onClick={closeUngroupedEditor} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">ยกเลิก</button></div>
             </form> : <>
-              <p className="mt-2 text-sm">เวลา {ungrouped.editWindowMinutes} นาที · ราคากลาง {central.value.toFixed(2)} + ราคายางที่กำหนด {ungrouped.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + ungrouped.priceAllowance).toFixed(2)} บาท/กก.</p>
+              <p className="mt-2 text-sm">ราคากลาง {central.value.toFixed(2)} + ราคายางที่กำหนด {ungrouped.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + ungrouped.priceAllowance).toFixed(2)} บาท/กก.</p>
               <p className="mt-1 text-pretty text-xs text-ink/60">{actorText(ungrouped.updatedByName, ungrouped.updatedAt)}</p>
             </>}
-            <RubberAutoResetLockControl checked={ungrouped.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || policy.isSaving} canEdit={policy.canEditPriceAllowanceAutoReset} label="ไม่รีเซ็ตราคาสาขาที่ยังไม่จัดกลุ่มเมื่อครบ 24 ชั่วโมง" error={autoResetLockError?.target.scope === "ungrouped" ? autoResetLockError.message : undefined} testId="auto-reset-lock-ungrouped" onChange={(locked) => void changeAutoResetLock({ scope: "ungrouped", label: "สาขาที่ยังไม่จัดกลุ่ม", expectedLocked: ungrouped.priceAllowanceAutoResetLocked }, locked)} />
+
           </article>
-          {policy.groups.map((group, index) => <article key={group.id} className="flex flex-col gap-3 min-w-0 rounded-lg border border-black/10 bg-field/20 p-4 sm:flex-row sm:items-center sm:justify-between"><div><h4 className="font-semibold">กลุ่ม {index + 1}</h4><p className="text-sm text-ink/60">{group.locationIds.map((id) => locations.find((location) => location.id === id)?.name ?? id).join(", ")}</p><p className="text-sm">เวลา {group.editWindowMinutes} นาที · ราคากลาง {central.value.toFixed(2)} + กำหนด {group.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + group.priceAllowance).toFixed(2)} บาท/กก.</p><p className="text-pretty text-xs text-ink/60">{actorText(group.updatedByName ?? "", group.updatedAt)}</p><RubberAutoResetLockControl checked={group.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || policy.isSaving} canEdit={policy.canEditPriceAllowanceAutoReset} label="ไม่รีเซ็ตราคากลุ่มนี้เมื่อครบ 24 ชั่วโมง" error={autoResetLockError?.target.scope === "group" && autoResetLockError.target.groupId === group.id ? autoResetLockError.message : undefined} testId={`auto-reset-lock-group-${group.id}`} onChange={(locked) => void changeAutoResetLock({ scope: "group", groupId: group.id, label: `กลุ่ม ${index + 1}`, expectedLocked: group.priceAllowanceAutoResetLocked }, locked)} /></div>{!ungroupedEditorOpen && <div className="flex gap-2"><button type="button" onClick={() => openGroupEditor(group)} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-river/30 px-3 text-sm font-semibold text-river"><Pencil size={15} /> แก้ไข</button><button type="button" onClick={() => setConfirmation({ kind: "delete", group })} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md bg-rose-600 px-3 text-sm font-semibold text-white"><Trash2 size={15} /> ลบ</button></div>}</article>)}
+          {policy.groups.map((group, index) => <article key={group.id} className="flex flex-col gap-3 min-w-0 rounded-lg border border-black/10 bg-field/20 p-4 sm:flex-row sm:items-center sm:justify-between"><div><h4 className="font-semibold">กลุ่ม {index + 1}</h4><p className="text-sm text-ink/60">{group.locationIds.map((id) => locations.find((location) => location.id === id)?.name ?? id).join(", ")}</p><p className="text-sm">ราคากลาง {central.value.toFixed(2)} + กำหนด {group.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + group.priceAllowance).toFixed(2)} บาท/กก.</p><p className="text-pretty text-xs text-ink/60">{actorText(group.updatedByName ?? "", group.updatedAt)}</p></div>{!ungroupedEditorOpen && <div className="flex gap-2"><button type="button" onClick={() => openGroupEditor(group)} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-river/30 px-3 text-sm font-semibold text-river"><Pencil size={15} /> แก้ไข</button><button type="button" onClick={() => setConfirmation({ kind: "delete", group })} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md bg-rose-600 px-3 text-sm font-semibold text-white"><Trash2 size={15} /> ลบ</button></div>}</article>)}
         </div>}
       </fieldset>
 
