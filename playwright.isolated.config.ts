@@ -3,6 +3,8 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/cash-transfer-pdf-share.spec.ts',
+    '**/cash-transfer-route-scrutiny.spec.ts',
     "**/rubber-global-controls.spec.ts",
     '**/evidence-business-errors.spec.ts',
     '**/evidence-ocr-route.spec.ts',

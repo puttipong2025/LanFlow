@@ -9,6 +9,13 @@ import { createTransferLocationFixture } from "../helpers/transfer-location-fixt
 
 test.use({ storageState: "playwright/.auth/super_admin.json" });
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
+    Object.defineProperty(navigator, "share", { configurable: true, value: async (data: ShareData) => {
+      const state = window as typeof window & { cashPdfName?: string };
+      state.cashPdfName = data.files?.[0]?.name;
+    } });
+  });
   await page.addLocatorHandler(page.getByRole("alertdialog", { name: "แจ้งเตือน", exact: true }), async (dialog) => {
     await dialog.getByRole("button", { name: "รับทราบ", exact: true }).click();
   });
@@ -131,18 +138,17 @@ test.describe.serial("Cash branch transfer UI @cash-transfer-ui", () => {
     await createModal.getByLabel("เหรียญ 1", { exact: true }).fill("1");
     const marker = `cash-ui-${Date.now()}`;
     await createModal.locator('textarea[placeholder="หมายเหตุ (ไม่บังคับ)"]').fill(marker);
-    const [createResponse, receiptDownload] = await Promise.all([
+    const [createResponse] = await Promise.all([
       page.waitForResponse((response) => response.url().includes("/api/lanflow/cash-branch-transfers") && response.request().method() === "POST"),
-      page.waitForEvent("download", { timeout: 30_000 }),
       createModal.locator('button:has-text("บันทึก")').click(),
     ]);
     expect(createResponse.ok()).toBeTruthy();
     await expect(page.getByText("บันทึกรายการเงินสด รอปลายทางรับเงิน")).toBeVisible();
     const transfer = await createResponse.json() as { id: string };
     expect(transfer.id).toBeTruthy();
-    expect(receiptDownload.suggestedFilename()).toContain(`CASH-${transfer.id.slice(0, 8).toUpperCase()}`);
-    expect(receiptDownload.suggestedFilename()).toMatch(/\.pdf$/);
-    expect(await receiptDownload.failure()).toBeNull();
+    await expect.poll(() => page.evaluate(() =>
+      (window as typeof window & { cashPdfName?: string }).cashPdfName
+    )).toContain(`CASH-${transfer.id.slice(0, 8).toUpperCase()}`);
     const displayNo = `CASH-${transfer.id.slice(0, 8)}`;
     const sourceRow = page.locator("table tbody tr", { hasText: displayNo });
     await expect(sourceRow).toBeVisible();

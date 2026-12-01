@@ -163,12 +163,12 @@ async function receiptCanvas(html: string, signal?: AbortSignal) {
 
 function canvasJpeg(canvas: HTMLCanvasElement, signal?: AbortSignal) {
   return abortable(new Promise<Uint8Array>((resolve, reject) => {
-    canvas.toBlob(async (blob) => {
+    canvas.toBlob((blob) => {
       if (!blob) {
         reject(new Error("ไม่สามารถสร้างข้อมูล PDF ได้"));
         return;
       }
-      resolve(new Uint8Array(await blob.arrayBuffer()));
+      void blob.arrayBuffer().then((buffer) => resolve(new Uint8Array(buffer)), reject);
     }, "image/jpeg", 0.95);
   }), signal);
 }
@@ -191,6 +191,28 @@ async function createReceiptPdfBlob(html: string, signal?: AbortSignal) {
   throwIfAborted(signal);
   const pdf = jpegPdf(jpeg, canvas.width, canvas.height);
   return new Blob([pdf], { type: "application/pdf" });
+}
+
+export async function createReceiptPdfFile(html: string, filename: string, signal?: AbortSignal) {
+  return new File([await createReceiptPdfBlob(html, signal)], filename, { type: "application/pdf" });
+}
+
+// Keep the native handoff before the first await so a prepared-file retry uses
+// the activation from the user's new click. This path never downloads a file.
+export async function sharePreparedReceiptPdf(file: File): Promise<"shared" | "cancelled"> {
+  if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function"
+    || !navigator.canShare({ files: [file] })) {
+    throw new Error("เบราว์เซอร์นี้ไม่รองรับการแชร์ไฟล์ PDF กรุณาเปิดด้วย Chrome");
+  }
+  try {
+    await navigator.share({ files: [file], title: file.name });
+    return "shared";
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "name" in error && error.name === "AbortError") {
+      return "cancelled";
+    }
+    throw error;
+  }
 }
 
 function downloadReceiptPdfBlob(blob: Blob, filename: string) {

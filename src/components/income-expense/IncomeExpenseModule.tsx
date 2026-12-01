@@ -8,6 +8,7 @@ import { formatPayrollCurrency } from "@/lib/time-tracking/format";
 import { IncomeExpenseStockShortageError, useIncomeExpense } from "@/hooks/useIncomeExpense";
 import { getIncomeExpenseApprovalReasons, useIncomeExpenseApprovals } from "@/hooks/useIncomeExpenseApprovals";
 import { useCashBranchTransfers } from "@/hooks/useCashBranchTransfers";
+import { useCashTransferPdfShare } from "@/hooks/useCashTransferPdfShare";
 import { useBranchTransferReceipts } from "@/hooks/useBranchTransferReceipts";
 import { useLocations } from "@/hooks/useLocations";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
@@ -67,6 +68,12 @@ export function IncomeExpenseModule({
   onOpenTimeTrackingSource?: (sourceId: string, sourceType: "time_tracking_withdrawal" | "time_tracking_withdrawal_adjustment" | "payroll_slip") => void;
 }) {
   const pdfShare = useSharePdf();
+  const cashPdfShare = useCashTransferPdfShare(profile.id, selectedLocation.id);
+  const cashCreateContextRef = useRef({ ownerUserId: profile.id, locationId: selectedLocation.id });
+  if (cashCreateContextRef.current.ownerUserId !== profile.id || cashCreateContextRef.current.locationId !== selectedLocation.id) {
+    cashCreateContextRef.current = { ownerUserId: profile.id, locationId: selectedLocation.id };
+  }
+  const cashCreateContext = cashCreateContextRef.current;
   const [mode, setMode] = useState<"latest" | "pending_approval" | "sync_problems">("latest");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -382,37 +389,20 @@ export function IncomeExpenseModule({
     }
   }
 
-  async function shareCashTransfer(transfer: CashBranchTransfer) {
-    if (pdfShare.busy) {
-      toast.error("กำลังสร้าง PDF");
-      return;
-    }
-
-    const sourceLocationName = locations.find((location) => location.id === transfer.locationId)?.name
-      ?? (transfer.locationId === selectedLocation.id ? selectedLocation.name : "ไม่ทราบสาขา");
-    const reference = cashTransferReference(transfer.id);
-    try {
-      const delivery = await pdfShare.sharePdf(() => ({
-        html: renderCashTransferReceiptHtml(transfer, sourceLocationName),
-        filename: receiptPdfFilename("LanFlow-cash-transfer", reference),
-      }));
-      if (delivery === "shared") toast.success("แชร์ PDF รายละเอียดเงินสดแล้ว");
-      if (delivery === "downloaded") toast.success("แชร์บนอุปกรณ์นี้ไม่ได้ จึงดาวน์โหลด PDF แทน");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "สร้าง PDF รายละเอียดเงินสดไม่สำเร็จ");
-    }
-  }
-
   async function shareCashTransferById(transferId: string) {
     if (!isOnline) {
       toast.error("แชร์ PDF รายละเอียดเงินสดได้เมื่อออนไลน์");
       return;
     }
-    try {
-      await shareCashTransfer(await cashTransfers.loadDetail(transferId));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "โหลดรายละเอียดเงินสดไม่สำเร็จ");
-    }
+    await cashPdfShare.share(async (signal) => {
+      const transfer = await cashTransfers.loadDetail(transferId, signal);
+      const sourceLocationName = locations.find((location) => location.id === transfer.locationId)?.name
+        ?? (transfer.locationId === selectedLocation.id ? selectedLocation.name : "ไม่ทราบสาขา");
+      return {
+        html: renderCashTransferReceiptHtml(transfer, sourceLocationName),
+        filename: receiptPdfFilename("LanFlow-cash-transfer", cashTransferReference(transfer.id)),
+      };
+    });
   }
 
   function getCashDeletePermissionReason(sourceLocationId: string) {
@@ -696,9 +686,9 @@ export function IncomeExpenseModule({
                         </IconButton>
                       )}
                       {cashTransferId && (
-                        <IconButton label={pdfShare.busy ? "กำลังสร้าง PDF" : "แชร์ PDF รายละเอียดเงินสด 80 มม."}
+                        <IconButton label={cashPdfShare.busy ? "กำลังสร้าง PDF" : "แชร์ PDF รายละเอียดเงินสด 80 มม."}
                           visibleLabel="PDF" onClick={() => void shareCashTransferById(cashTransferId)}
-                          tone="actionSecondary" disabled={!isOnline || pdfShare.busy}>
+                          tone="actionSecondary" disabled={!isOnline || cashPdfShare.busy}>
                           {null}
                         </IconButton>
                       )}
@@ -906,16 +896,20 @@ export function IncomeExpenseModule({
 
       {branchTransferModalOpen && (
         <CashBranchTransferCreateModal
+          key={`${profile.id}:${selectedLocation.id}`}
           location={selectedLocation}
           online={isOnline}
           onSave={async (payload) => {
             const created = await cashTransfers.create.mutateAsync(payload);
+            if (cashCreateContextRef.current !== cashCreateContext) return created;
             setPage(1);
             setBranchTransferModalOpen(false);
             void shareCashTransferById(created.id);
             return created;
           }}
-          onClose={() => setBranchTransferModalOpen(false)}
+          onClose={() => {
+            if (cashCreateContextRef.current === cashCreateContext) setBranchTransferModalOpen(false);
+          }}
         />
       )}
       {cashReceiptId && (cashTransfers.detail ? (
@@ -934,6 +928,16 @@ export function IncomeExpenseModule({
         <CashTransferDetailFallback title="รายละเอียดเงินสด" offlineMessage="รายละเอียดเงินสดเปิดได้เมื่อออนไลน์" detailError={cashTransfers.detailError} online={isOnline} onRetry={cashTransfers.retryDetail} onClose={() => setCashDetailsId(null)} />
       ))}
       <SharePdfWaitingModal open={pdfShare.waiting} onCancel={pdfShare.cancel} />
+      <SharePdfWaitingModal open={cashPdfShare.waiting} onCancel={cashPdfShare.cancel} />
+      {cashPdfShare.retryFile && (
+        <ModalShell title="แชร์ PDF รายละเอียดเงินสด" size="compact" nativeModal closeOnEscape onClose={cashPdfShare.cancel}>
+          <p role="status" className="text-pretty text-sm text-ink/70">{cashPdfShare.error}</p>
+          <button type="button" onClick={() => void cashPdfShare.retry()} disabled={cashPdfShare.busy}
+            className="focus-ring mt-4 min-h-11 w-full rounded-lg bg-actionSecondary px-4 py-3 font-semibold text-white disabled:opacity-40">
+            แชร์ PDF
+          </button>
+        </ModalShell>
+      )}
 
       {approvalModalOpen && (
         <IncomeExpenseApprovalModal

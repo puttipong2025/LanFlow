@@ -1,13 +1,22 @@
 import { NextResponse } from "next/server";
 import { calculateCashTotal, isCashDenominationCounts } from "@/lib/cash-branch-transfer";
+import { mapCashBranchTransferDetail } from "@/lib/cash-branch-transfer-detail";
 import { requireAuth } from "@/lib/server/auth";
 import { cashTransferErrorResponse } from "@/lib/server/cash-branch-transfer-response";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
+import { isPostgresText } from "@/lib/validation/primitives";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  try { return await getDetail(request, await params); }
+  catch {
+    console.error("Cash branch transfer detail unavailable");
+    return NextResponse.json({ error: "โหลดรายละเอียดเงินสดไม่สำเร็จ" }, { status: 500, headers: { "Cache-Control": "private, no-store" } });
+  }
+}
+
+async function getDetail(request: Request, { id }: { id: string }) {
   const result = await requireAuth(request);
   if (!result.ok) return result.response;
-  const { id } = await params;
   if (!isUuid(id)) return NextResponse.json({ error: "ไม่พบรายการเงินสด" }, { status: 404 });
   const { data, error } = await result.supabase.rpc("get_cash_branch_transfer_detail", {
     p_transfer_id: id,
@@ -22,7 +31,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     console.error("Cash branch transfer detail error:", error.message);
     return NextResponse.json({ error: "โหลดรายละเอียดเงินสดไม่สำเร็จ" }, { status: 500 });
   }
-  return NextResponse.json({ transfer: data });
+  mapCashBranchTransferDetail(data, id);
+  return NextResponse.json({ transfer: data }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -53,7 +63,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (
     !isJsonObject(payload)
     || !isUuid(payload.targetLocationId)
-    || (payload.note != null && typeof payload.note !== "string")
+    || (payload.note != null && (typeof payload.note !== "string" || !isPostgresText(payload.note)))
     || !isCashDenominationCounts(payload.sent)
     || calculateCashTotal(payload.sent) <= 0
   ) {

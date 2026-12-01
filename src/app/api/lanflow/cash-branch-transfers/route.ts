@@ -7,6 +7,7 @@ import {
 import { cashTransferErrorResponse } from "@/lib/server/cash-branch-transfer-response";
 import { calculateCashTotal, isCashDenominationCounts, isCashBranchTransferPendingSummary } from "@/lib/cash-branch-transfer";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
+import { isPostgresText } from "@/lib/validation/primitives";
 
 export const dynamic = "force-dynamic";
 
@@ -17,10 +18,11 @@ function canAccess(result: { auth: AuthTokenPayload }, locationId: string) {
 export async function GET(request: NextRequest) {
   const result = await requireAuth(request);
   if (!result.ok) return result.response;
-  const locationId = request.nextUrl.searchParams.get("locationId");
+  const rawLocationId = request.nextUrl.searchParams.get("locationId");
   const view = request.nextUrl.searchParams.get("view") ?? "pending";
   if (view !== "pending") return NextResponse.json({ error: "พารามิเตอร์รายการเงินสดไม่ถูกต้อง" }, { status: 400 });
-  if (!isUuid(locationId)) return NextResponse.json({ error: "พารามิเตอร์รายการเงินสดไม่ถูกต้อง" }, { status: 400 });
+  if (!isUuid(rawLocationId)) return NextResponse.json({ error: "พารามิเตอร์รายการเงินสดไม่ถูกต้อง" }, { status: 400 });
+  const locationId = rawLocationId.toLowerCase();
   if (!canAccess(result, locationId)) return NextResponse.json({ error: "ไม่มีสิทธิ์เข้าถึงสาขา" }, { status: 403 });
 
   const failure = () => {
@@ -49,11 +51,13 @@ export async function POST(request: Request) {
     || (payload.id != null && !isUuid(payload.id))
     || (payload.clientTempId != null && (
       typeof payload.clientTempId !== "string" || payload.clientTempId.trim() === ""
+      || !isPostgresText(payload.clientTempId)
     ))
     || (payload.idempotencyKey != null && (
       typeof payload.idempotencyKey !== "string" || payload.idempotencyKey.trim() === ""
+      || !isPostgresText(payload.idempotencyKey)
     ))
-    || (payload.note != null && typeof payload.note !== "string")
+    || (payload.note != null && (typeof payload.note !== "string" || !isPostgresText(payload.note)))
     || !isCashDenominationCounts(payload.sent)
     || calculateCashTotal(payload.sent) <= 0
   ) {
