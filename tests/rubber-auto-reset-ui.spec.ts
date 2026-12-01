@@ -38,6 +38,10 @@ for (const width of [375, 1280]) {
     await expect(ungrouped.getByRole("checkbox")).toBeDisabled();
     await expect(ungrouped.getByText("ยกเว้นการรีเซ็ต", { exact: true })).toBeVisible();
     await expect(ungrouped.getByText(/ยังไม่มีสาขาที่ใช้ค่านี้/)).toBeVisible();
+    for (const checkbox of await page.getByRole("checkbox").all()) {
+      await expect(checkbox).toHaveCSS("width", "20px");
+      await expect(checkbox).toHaveCSS("height", "20px");
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath(`reset-cards-${width}.png`), fullPage: true });
     await page.setContent(`<style>${css}</style>${html(false)}`);

@@ -414,8 +414,12 @@ export function RubberApprovalPolicyPanel({
         {!policy.priceAllowanceAutoResetEnabled && <p className="mt-3 rounded-md bg-amber-50 p-3 text-pretty text-sm text-amber-800">สถานะล็อกจะมีผลเมื่อเปิดการรีเซ็ตอัตโนมัติ</p>}
         {groupEditorOpen && <form onSubmit={saveGroup} className="mt-4 space-y-4 rounded-lg border border-black/10 bg-field/40 p-4">
           <h4 className="font-semibold">{editingGroup ? "แก้ไขกลุ่ม" : "สร้างกลุ่มใหม่"}</h4>
-          {groupError && <p role="alert" className="text-pretty text-sm text-rose-700">{groupError}</p>}
+          {groupError && <p id="group-error" role="alert" className="text-pretty text-sm text-rose-700">{groupError}</p>}
           <RubberApprovalGroupBranchPicker availableLocationIds={policy.availableLocationIds} editingGroupId={editingGroup?.id} groups={policy.groups} locations={locations} selectedLocationIds={locationIds} onToggle={toggleLocation} />
+          <label className="grid min-w-0 gap-1.5 text-sm font-semibold">ราคายางที่กำหนด — ซื้อเกินราคากลางได้ (บาท/กก.)
+            <input aria-describedby={groupError ? "group-allowance-help group-error" : "group-allowance-help"} aria-invalid={groupError ? true : undefined} inputMode="decimal" value={allowance} onChange={(event) => { setAllowance(event.target.value); setGroupError(null); }} placeholder="เว้นว่าง = 0 บาท" className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 bg-white px-3 tabular-nums" />
+            <span id="group-allowance-help" className="text-pretty text-xs font-normal text-ink/55">กรอกได้สูงสุด {maximum.value.toFixed(2)} บาท/กก. · ราคาเต็มสูงสุดปัจจุบัน {absoluteConfiguredMaximum.toFixed(2)} บาท/กก.</span>
+          </label>
           <div className="flex gap-2"><button type="submit" disabled={policy.isSaving} className="focus-ring h-11 min-w-0 w-full rounded-lg bg-commit px-3 text-sm font-bold text-white disabled:opacity-50">บันทึกกลุ่ม</button><button type="button" onClick={closeGroupEditor} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3 text-sm font-semibold">ยกเลิก</button></div>
         </form>}
         {!groupEditorOpen && <div className="mt-3 space-y-2" data-testid="approval-group-list">

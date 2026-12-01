@@ -3,12 +3,15 @@ import { loadSourceModule } from "./helpers/load-source-module";
 
 const locationId = "71000000-0000-4000-8000-000000000021";
 type Confirmation = { kind: "central"; value: number; previousValue: number; expectedRevision: number };
-type Action = "group" | "ungrouped" | "confirmation" | "toggle" | "lock";
+type Action = "group" | "editGroup" | "ungrouped" | "confirmation" | "toggle" | "lock";
 
 function panel(action: Action, offlineFailure = false, onlineFailure = false) {
   const states: unknown[] = [], refs: { current: unknown }[] = [];
   let stateIndex = 0, refIndex = 0;
   const calls: string[] = [], errors: string[] = [];
+  const savedGroups: unknown[] = [];
+  type Input = { inputMode?: string; value?: string; onChange?: (event: { target: { value: string } }) => void };
+  let inputs: Input[] = [], submit: ((event: { preventDefault: () => void }) => unknown) | undefined;
   let refreshes = 0, release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   let invoke: () => void = () => { throw new Error("missing action"); };
@@ -16,7 +19,9 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
   const alert = () => null, toggle = () => null, lock = () => null;
   const centralConfirmation: Confirmation = { kind: "central", value: 43, previousValue: 42, expectedRevision: 1 };
   states[4] = [locationId]; states[7] = action === "confirmation" ? centralConfirmation : null;
-  states[3] = action === "group"; states[8] = action === "ungrouped";
+  const editing = action === "editGroup" ? { id: "71000000-0000-4000-8000-000000000031", locationIds: [locationId], priceAllowance: 2.5, revisionNo: 3 } : null;
+  states[2] = editing; states[5] = editing ? "2.5" : "";
+  states[3] = action === "group" || action === "editGroup"; states[8] = action === "ungrouped";
   states[10] = 1;
   const mutation = async (name: string) => {
     calls.push(name);
@@ -25,7 +30,8 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
     await held;
   };
   const jsx = (type: unknown, props: { onSubmit?: (event: { preventDefault: () => void }) => unknown; onConfirm?: () => void; onChange?: (value: boolean) => void }) => {
-    if (type === "form" && props.onSubmit) invoke = () => { void props.onSubmit!({ preventDefault: noop }); };
+    if (type === "input") inputs.push(props as Input);
+    if (type === "form" && props.onSubmit) { submit = props.onSubmit; invoke = () => { void props.onSubmit!({ preventDefault: noop }); }; }
     if (type === alert && action === "confirmation") invoke = props.onConfirm!;
     if (type === toggle && action === "toggle") invoke = () => props.onChange!(false);
     if (type === lock && action === "lock") invoke = () => props.onChange!(true);
@@ -48,8 +54,9 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
       useRubberApprovalGroups: () => ({
         centralPrice: { value: 42, revision: 1, updatedAt: "2026-10-31T00:00:00.000Z" }, maxPriceAllowance: { value: 10 },
         ungroupedDefaults: { editWindowMinutes: 30, priceAllowance: 1, revision: 1, locationIds: [locationId], updatedAt: "2026-10-31T00:00:00.000Z" },
-        groups: [], availableLocationIds: [locationId], isSaving: false,
-        createGroup: () => mutation("group"), saveUngroupedDefaults: () => mutation("ungrouped"),
+        groups: editing ? [editing] : [], availableLocationIds: [locationId], isSaving: false,
+        createGroup: (input: unknown) => { savedGroups.push(input); return mutation("group"); },
+        updateGroup: (input: unknown) => { savedGroups.push(input); return mutation("group"); }, saveUngroupedDefaults: () => mutation("ungrouped"),
         saveCentralPrice: () => mutation("confirmation"), savePriceAllowanceAutoReset: () => mutation("toggle"),
         savePriceAllowanceAutoResetLock: () => mutation("lock"),
         refetch: async () => { refreshes++; await held; return {}; },
@@ -57,12 +64,51 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
     },
   }, { requestAnimationFrame: noop });
   const render = () => {
-    stateIndex = 0; refIndex = 0;
+    stateIndex = 0; refIndex = 0; inputs = []; submit = undefined;
     module.RubberApprovalPolicyPanel({ locations: [{ id: locationId, name: "Branch", active: true, code: "T" }], locationsLoading: false, locationsError: null, dateRule: null, profile: { id: "owner", role: "super_admin" } });
   };
   render();
-  return { invoke: () => invoke(), render, calls, errors, refreshes: () => refreshes, release };
+  return { invoke: () => invoke(), render, calls, errors, savedGroups, inputs: () => inputs,
+    submit: () => submit!({ preventDefault: noop }), refreshes: () => refreshes, release };
 }
+
+for (const action of ["group", "editGroup"] as const) {
+  test(`${action} exposes an editable price allowance and submits the entered amount`, async () => {
+    const form = panel(action);
+    try {
+      const prices = form.inputs().filter(input => input.inputMode === "decimal");
+      expect(prices).toHaveLength(1);
+      expect(prices[0].value).toBe(action === "editGroup" ? "2.5" : "");
+      prices[0].onChange!({ target: { value: "6.25" } });
+      form.render(); form.release(); await form.submit();
+      expect(form.calls).toEqual(["group"]);
+      expect(form.savedGroups).toEqual([expect.objectContaining({ priceAllowance: 6.25, locationIds: [locationId] })]);
+      if (action === "editGroup") expect(form.savedGroups[0]).toEqual(expect.objectContaining({ revisionNo: 3 }));
+    } finally { form.release(); }
+  });
+}
+
+test("ungrouped editor still exposes its separate price input", () => {
+  const form = panel("ungrouped");
+  expect(form.inputs().filter(input => input.inputMode === "decimal")).toHaveLength(1);
+});
+
+for (const value of ["-1", "1.234", "10.01"]) {
+  test(`group price input rejects invalid or over-limit amount ${value}`, async () => {
+    const form = panel("group");
+    form.inputs().find(input => input.inputMode === "decimal")!.onChange!({ target: { value } });
+    form.render(); form.release(); await form.submit();
+    expect(form.savedGroups).toEqual([]);
+    expect(form.errors).toHaveLength(1);
+  });
+}
+
+test("a blank group price remains zero without requiring a bill edit window", async () => {
+  const form = panel("group");
+  form.release(); await form.submit();
+  expect(form.savedGroups).toEqual([expect.objectContaining({ priceAllowance: 0 })]);
+  expect(form.savedGroups[0]).not.toHaveProperty("editWindowMinutes");
+});
 
 for (const action of ["group", "ungrouped", "confirmation", "toggle", "lock"] as const) {
   test(`${action} ignores duplicate submissions before mutation state rerenders`, async () => {

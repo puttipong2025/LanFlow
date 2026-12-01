@@ -45,7 +45,7 @@ export function RubberAutoResetLockControl({
           aria-describedby={error ? errorId : undefined}
           aria-invalid={error ? true : undefined}
           checked={checked}
-          className="mt-0.5 size-4 accent-river disabled:cursor-not-allowed"
+          className="focus-ring mt-0.5 size-5 shrink-0 accent-river disabled:cursor-not-allowed"
           data-testid={testId}
           disabled={disabled}
           type="checkbox"
@@ -91,7 +91,7 @@ export function RubberAutoResetToggleControl({
       <label className="mt-3 flex min-h-11 items-start gap-3 rounded-md bg-field/55 p-3">
         <input
           checked={checked}
-          className="mt-0.5 size-4 accent-river disabled:cursor-not-allowed"
+          className="focus-ring mt-0.5 size-5 shrink-0 accent-river disabled:cursor-not-allowed"
           disabled={disabled}
           type="checkbox"
           onChange={(event) => onChange(event.target.checked)}
