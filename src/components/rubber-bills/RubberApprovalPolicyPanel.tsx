@@ -381,7 +381,24 @@ export function RubberApprovalPolicyPanel({
           }
         }}
         controls={<RubberApprovalControlFields ownerId={profile.id} canEdit={profile.role === "super_admin"} />}
-        resetLocks={<div className="mt-4 border-t border-black/10 pt-4"><h5 className="text-balance text-sm font-semibold">ข้อยกเว้นการรีเซ็ตราคา</h5><RubberAutoResetLockControl checked={ungrouped.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || policy.isSaving} canEdit={policy.canEditPriceAllowanceAutoReset} label="ไม่รีเซ็ตราคาสาขาที่ยังไม่จัดกลุ่มเมื่อครบ 24 ชั่วโมง" error={autoResetLockError?.target.scope === "ungrouped" ? autoResetLockError.message : undefined} testId="auto-reset-lock-ungrouped" onChange={(locked) => void changeAutoResetLock({ scope: "ungrouped", label: "สาขาที่ยังไม่จัดกลุ่ม", expectedLocked: ungrouped.priceAllowanceAutoResetLocked }, locked)} />{policy.groups.map((group, index) => <div key={group.id}><RubberAutoResetLockControl checked={group.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || policy.isSaving} canEdit={policy.canEditPriceAllowanceAutoReset} label="ไม่รีเซ็ตราคากลุ่มนี้เมื่อครบ 24 ชั่วโมง" error={autoResetLockError?.target.scope === "group" && autoResetLockError.target.groupId === group.id ? autoResetLockError.message : undefined} testId={`auto-reset-lock-group-${group.id}`} onChange={(locked) => void changeAutoResetLock({ scope: "group", groupId: group.id, label: `กลุ่ม ${index + 1}`, expectedLocked: group.priceAllowanceAutoResetLocked }, locked)} /></div>)}</div>}
+        resetLocks={<div className="mt-4 border-t border-black/10 pt-4">
+          <h5 className="text-balance text-sm font-semibold">ข้อยกเว้นการรีเซ็ตแยกตามกลุ่ม</h5>
+          <p className="mt-1 text-pretty text-xs text-ink/60">ติ๊กเพื่อคงส่วนต่างราคาไว้สำหรับทุกสาขาในการ์ดนั้น</p>
+          <RubberAutoResetLockControl
+            title="สาขาที่ยังไม่จัดกลุ่ม" branches={ungrouped.locationIds.map(id => ({ id, name: locations.find(location => location.id === id)?.name ?? id }))}
+            priceAllowance={ungrouped.priceAllowance} autoResetEnabled={policy.priceAllowanceAutoResetEnabled}
+            checked={ungrouped.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || isBusy} canEdit={policy.canEditPriceAllowanceAutoReset}
+            label="ยกเว้นการรีเซ็ตสาขาที่ยังไม่จัดกลุ่ม" testId="auto-reset-lock-ungrouped"
+            error={autoResetLockError?.target.scope === "ungrouped" ? autoResetLockError.message : undefined}
+            onChange={(locked) => void changeAutoResetLock({ scope: "ungrouped", label: "สาขาที่ยังไม่จัดกลุ่ม", expectedLocked: ungrouped.priceAllowanceAutoResetLocked }, locked)} />
+          {policy.groups.map((group, index) => <RubberAutoResetLockControl key={group.id}
+            title={`กลุ่ม ${index + 1}`} branches={group.locationIds.map(id => ({ id, name: locations.find(location => location.id === id)?.name ?? id }))}
+            priceAllowance={group.priceAllowance} autoResetEnabled={policy.priceAllowanceAutoResetEnabled}
+            checked={group.priceAllowanceAutoResetLocked} disabled={!policy.canEditPriceAllowanceAutoReset || isBusy} canEdit={policy.canEditPriceAllowanceAutoReset}
+            label={`ยกเว้นการรีเซ็ตกลุ่ม ${index + 1}`} testId={`auto-reset-lock-group-${group.id}`}
+            error={autoResetLockError?.target.scope === "group" && autoResetLockError.target.groupId === group.id ? autoResetLockError.message : undefined}
+            onChange={(locked) => void changeAutoResetLock({ scope: "group", groupId: group.id, label: `กลุ่ม ${index + 1}`, expectedLocked: group.priceAllowanceAutoResetLocked }, locked)} />)}
+        </div>}
         dateRule={dateRule}
         autoResetControl={<RubberAutoResetToggleControl
           checked={policy.priceAllowanceAutoResetEnabled}

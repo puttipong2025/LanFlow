@@ -784,7 +784,7 @@ test.describe.serial("Rubber approval groups API", () => {
       const superAdminDialog = superAdminPage.getByRole("dialog", { name: "ตั้งค่าและอนุมัติบิลยาง" });
       await superAdminDialog.getByRole("button", { name: "ตั้งค่าระบบ", exact: true }).click();
       const toggle = superAdminDialog.getByRole("checkbox", {
-        name: /รีเซ็ตราคายางที่กำหนดเป็น 0 ทุก 24 ชั่วโมง/,
+        name: /เปิดรีเซ็ตส่วนต่างราคาเป็น 0 เมื่อครบ 24 ชั่วโมง/,
       });
       await expect(toggle).toBeEnabled({ timeout: 15_000 });
       await toggle.click();
@@ -812,7 +812,7 @@ test.describe.serial("Rubber approval groups API", () => {
       const managerDialog = managerPage.getByRole("dialog", { name: "ตั้งค่าและอนุมัติบิลยาง" });
       await managerDialog.getByRole("button", { name: "ตั้งค่าระบบ", exact: true }).click();
       await expect(managerDialog.getByRole("checkbox", {
-        name: /รีเซ็ตราคายางที่กำหนดเป็น 0 ทุก 24 ชั่วโมง/,
+        name: /เปิดรีเซ็ตส่วนต่างราคาเป็น 0 เมื่อครบ 24 ชั่วโมง/,
       })).toBeDisabled();
       await expect(managerDialog.getByText("เฉพาะ Superadmin เท่านั้นที่เปิดหรือปิดกฎนี้ได้")).toBeVisible();
     } finally {
