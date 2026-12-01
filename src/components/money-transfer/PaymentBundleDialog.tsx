@@ -265,7 +265,7 @@ export function PaymentBundleDialog({
         {(visibleError || notice) && <p role={visibleError ? "alert" : "status"} className={`text-pretty text-sm font-semibold ${visibleError ? "text-clay" : "text-leaf"}`}>{visibleError ?? notice}</p>}
       </div>
     </ModalShell>
-    <AlertDialog open={confirmDissolve} title="ยุบชุดจ่ายรวม" description="รายการลูกทั้งหมดจะกลับมาแสดงในรายการหลัก ข้อมูลต้นทางและสลิปเดิมจะไม่ถูกลบ" confirmLabel="ยุบชุด" busy={mutations.dissolvePaymentBundle.isPending} onCancel={() => setConfirmDissolve(false)} onConfirm={() => void dissolve()} />
+    <AlertDialog confirmClassName="bg-commit hover:bg-commit/90" open={confirmDissolve} title="ยุบชุดจ่ายรวม" description="รายการลูกทั้งหมดจะกลับมาแสดงในรายการหลัก ข้อมูลต้นทางและสลิปเดิมจะไม่ถูกลบ" confirmLabel="ยุบชุด" busy={mutations.dissolvePaymentBundle.isPending} onCancel={() => setConfirmDissolve(false)} onConfirm={() => void dissolve()} />
     {sourceTransfer && <MoneyTransferSourceDetailsModal transfer={sourceTransfer} nativeModal onClose={() => setSourceTransfer(null)} />}
   </>;
 }

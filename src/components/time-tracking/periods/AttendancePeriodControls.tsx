@@ -280,7 +280,7 @@ export function AttendancePeriodControls({
           {error && <p id="period-action-error" role="alert" className="mt-3 text-sm font-semibold text-danger">{error}</p>}
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <button type="button" onClick={() => { setError(null); setCancelOpen(false); }} disabled={saving} className="focus-ring h-10 rounded-md border border-black/15 bg-white px-3 text-sm font-semibold text-ink hover:bg-field disabled:opacity-50">ไม่ยกเลิก</button>
-            <button type="button" onClick={() => void cancelSchedule()} disabled={saving || !online} className="focus-ring h-10 rounded-md bg-danger px-3 text-sm font-bold text-white hover:bg-danger/90 disabled:opacity-50">ยืนยันยกเลิก</button>
+            <button type="button" onClick={() => void cancelSchedule()} disabled={saving || !online} className="focus-ring h-10 rounded-md bg-commit px-3 text-sm font-bold text-white hover:bg-commit/90 disabled:opacity-50">ยืนยันยกเลิก</button>
           </div>
         </ModalShell>
       )}

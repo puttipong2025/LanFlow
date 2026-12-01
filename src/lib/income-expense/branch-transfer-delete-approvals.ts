@@ -44,12 +44,14 @@ export async function loadPendingApprovalCount(supabase: any, locationId?: strin
   let incomeExpense = supabase.from("income_expense_approval_requests").select("id", { count: "exact", head: true }).eq("request_status", "pending");
   let cashTransfer = supabase.from("cash_transfer_delete_requests").select("id", { count: "exact", head: true }).eq("request_status", "pending");
   let branchTransfer = supabase.from("branch_transfer_delete_requests").select("id", { count: "exact", head: true }).eq("request_status", "pending");
+  let rexPayment = supabase.from("rubber_export_payment_cancel_requests").select("id", { count: "exact", head: true }).eq("request_status", "pending");
   if (locationId) {
     incomeExpense = incomeExpense.eq("location_id", locationId);
     cashTransfer = cashTransfer.eq("source_location_id", locationId);
     branchTransfer = branchTransfer.eq("location_id", locationId);
+    rexPayment = rexPayment.eq("location_id", locationId);
   }
-  const results = await Promise.all([incomeExpense, cashTransfer, branchTransfer]);
+  const results = await Promise.all([incomeExpense, cashTransfer, branchTransfer, rexPayment]);
   const failed = results.find((result) => result.error);
   if (failed?.error) throw new Error(failed.error.message || JSON.stringify(failed.error));
   return results.reduce((total, result) => total + requireSupabaseExactCount(result.count), 0);

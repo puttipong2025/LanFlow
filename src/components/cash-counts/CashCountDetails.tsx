@@ -44,7 +44,7 @@ export function CashCountDetails({ detail, online, onChecked, canCheck = true }:
       {canCheck && <CashCountBankImage countId={detail.id} position={account.position} />}
     </section>)}
     {!detail.bankAccounts?.length && detail.hasBankAccount && canCheck && <CashCountBankImage countId={detail.id} />}
-    <div className="flex flex-wrap gap-2">{canCheck && !detail.checkedAt && <button type="button" className={`${button} bg-leaf`} disabled={!online || busy} onClick={() => void check()}>ยืนยันตรวจสอบ</button>}
+    <div className="flex flex-wrap gap-2">{canCheck && !detail.checkedAt && <button type="button" className={`${button} bg-commit`} disabled={!online || busy} onClick={() => void check()}>ยืนยันตรวจสอบ</button>}
       <button type="button" className={`${button} bg-river`} disabled={!online || share.busy} onClick={() => void pdf()}>พิมพ์ / PDF 80 มม.</button></div>
     {error && <p role="alert" className="text-pretty text-sm text-clay">{error}</p>}
     <SharePdfWaitingModal open={share.waiting} description="กำลังสร้างใบนับเงิน" onCancel={share.cancel} />

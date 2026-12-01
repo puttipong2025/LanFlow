@@ -314,7 +314,7 @@ export function PaymentAllocationModal({
         {error && <p role="alert" className="mt-3 text-pretty text-sm font-semibold text-danger">{error}</p>}
         <div className="mt-6 flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={saving} className="focus-ring rounded-md bg-actionSecondary px-4 py-2 text-sm font-bold text-white hover:bg-actionSecondary/90">ยกเลิก</button>
-          <button type="submit" disabled={saving || !channel || (channel === "branch_and_transfer" && (!locationId || invalidTransfer))} className={cn("focus-ring rounded-md px-4 py-2 text-sm font-bold text-white disabled:opacity-50", transferEnabled ? "bg-river hover:bg-river/90" : "bg-success hover:bg-success/90")}>
+          <button type="submit" disabled={saving || !channel || (channel === "branch_and_transfer" && (!locationId || invalidTransfer))} className={cn("focus-ring rounded-md px-4 py-2 text-sm font-bold text-white disabled:opacity-50", "bg-commit hover:bg-commit/90")}>
             {saving ? "กำลังบันทึก..." : submitLabel}
           </button>
         </div>

@@ -333,7 +333,7 @@ export function RubberExportsModule({
       const delivery = await pdfShare.sharePdfFile(async (signal) => {
         const freshDetails = await api.details(row.id, signal);
         if (freshDetails.status === "draft") {
-          throw new Error("แชร์ PDF ได้เฉพาะรายการตรวจสอบแล้ว");
+          throw new Error("แชร์ PDF ได้เฉพาะรายการยืนยันข้อมูลแล้ว");
         }
         const officialDetails = {
           ...freshDetails,
@@ -458,7 +458,7 @@ export function RubberExportsModule({
             className="focus-ring h-10 rounded-md border border-black/20 bg-white px-3 text-sm font-semibold text-ink disabled:cursor-not-allowed disabled:bg-slate-100">
             <option value="all">ทั้งหมด</option>
             {view === "active" ? (
-              <><option value="draft">ฉบับร่าง</option><option value="verified">ตรวจสอบแล้ว</option></>
+              <><option value="draft">ฉบับร่าง</option><option value="verified">ยืนยันข้อมูลแล้ว</option></>
             ) : (
               <><option value="sold">ขายออกแล้ว</option><option value="received">รับเข้าแล้ว</option></>
             )}
@@ -595,6 +595,7 @@ export function RubberExportsModule({
           onSave={(values) => saveRubberExportDetails(api, details, values, setDetails, detailController.current?.signal)}
           onVerify={async (destination, values) => {
             const signal = detailController.current?.signal;
+            let committed = false;
             try {
               if (values.currentWeight === null || values.workRate === null) return;
               await api.verify(details.id, destination, {
@@ -602,13 +603,15 @@ export function RubberExportsModule({
                 workRate: values.workRate,
                 otherOperatingCost: values.otherOperatingCost,
               });
+              committed = true;
               if (signal?.aborted) return;
               const next = await api.details(details.id, signal);
               if (signal?.aborted) return;
               setDetails(next);
-              toast.success("ตรวจสอบรายการแล้ว");
+              toast.success("ยืนยันข้อมูลแล้ว");
             } catch (error) {
               if (signal?.aborted) return;
+              if (committed) { closeDetails(); toast.warning("ยืนยันข้อมูลแล้ว แต่โหลดรายละเอียดล่าสุดไม่สำเร็จ กรุณาเปิดใหม่"); return; }
               toast.error(error instanceof Error ? error.message : "ตรวจสอบไม่สำเร็จ");
               throw error;
             }
@@ -618,7 +621,7 @@ export function RubberExportsModule({
         />
       )}
 
-      <AlertDialog
+      <AlertDialog confirmClassName="bg-commit hover:bg-commit/90"
         open={Boolean(pendingRevert)}
         title={`ย้อน ${pendingRevert?.exportNo ?? "รายการส่งออกยาง"} เป็นฉบับร่าง?`}
         description={`ข้อมูลน้ำหนักปัจจุบัน อัตราและยอดค่าทำงาน ค่าดำเนินการอื่น และข้อมูลการตรวจสอบจะถูกล้าง แต่เลข REX ผู้สร้างรายการ และชุดบิลเดิมจะยังอยู่${pendingRevert?.hasWorkTransfer ? " รายการโอนค่าทำงานและสลิปทั้งหมดจะถูกลบถาวร" : ""}`}
@@ -658,9 +661,9 @@ export function RubberExportsModule({
         title={pendingSale?.soldOut ? "ยืนยันขายยางออก?" : "ยืนยันยกเลิกขาย?"}
         description={pendingSale?.soldOut
           ? `${pendingSale.row.exportNo} จะไม่สามารถเลือกรับยางจากสาขาหรือลบได้จนกว่าจะยกเลิกขาย`
-          : `${pendingSale?.row.exportNo ?? "รายการนี้"} จะกลับเป็นรายการตรวจสอบแล้วที่พร้อมรับยาง`}
+          : `${pendingSale?.row.exportNo ?? "รายการนี้"} จะกลับเป็นรายการยืนยันข้อมูลแล้วที่พร้อมรับยาง`}
         confirmLabel={pendingSale?.soldOut ? "ยืนยันขายยางออก" : "ยกเลิกขาย"}
-        confirmClassName={pendingSale?.soldOut ? "bg-commit/90 hover:bg-commit" : undefined}
+        confirmClassName="bg-commit hover:bg-commit/90"
         busy={selling}
         onCancel={() => {
           if (!selling) setPendingSale(null);

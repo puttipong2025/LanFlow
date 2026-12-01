@@ -1,3 +1,4 @@
+import type { RubberExportPaymentState } from "./rubber-export-payment";
 export type RubberExportStatus = "draft" | "verified";
 export type RubberExportExpenseDestination = "branch" | "external" | "off_system";
 
@@ -39,6 +40,7 @@ export type RubberExportSummary = {
   otherOperatingCost: number;
   workTotal?: number | null;
   expenseDestination?: RubberExportExpenseDestination | null;
+  payment?: RubberExportPaymentState | null;
   createdByName: string;
   createdAt: string;
   verifiedByName?: string | null;

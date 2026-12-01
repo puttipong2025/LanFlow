@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 const databaseContainer = process.env.LANFLOW_RUBBER_TEST_CONTAINER ?? "supabase_db_webapp";
-if (!/^supabase_db_(webapp|lanflow-retention-split-test|lanflow-individual-bonus-test|lanflow-rubber-qa)$/.test(databaseContainer)) throw new Error("Use an isolated Local test database");
+if (!/^supabase_db_(webapp|lanflow-retention-split-test|lanflow-individual-bonus-test|lanflow-rubber-qa|lanflow-rex-payment-test)$/.test(databaseContainer)) throw new Error("Use an isolated Local test database");
 const worker = () => execute("docker", ["exec", databaseContainer, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c", "select private.process_rubber_queue(20)"], { windowsHide: true });
 
 const sql = (statement: string) => execFileSync("docker", ["exec", databaseContainer, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c", statement], { encoding: "utf8" }).trim();

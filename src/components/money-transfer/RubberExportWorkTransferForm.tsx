@@ -156,7 +156,7 @@ export function RubberExportWorkTransferForm({
           ยกเลิก
         </button>
         <button type="button" onClick={submit} disabled={!online || submitting || uploading || Boolean(transfer.reportLockNo)}
-          className="focus-ring inline-flex h-10 items-center gap-2 rounded-md bg-leaf px-4 text-sm font-semibold text-white disabled:opacity-40">
+          className="focus-ring inline-flex h-10 items-center gap-2 rounded-md bg-commit px-4 text-sm font-semibold text-white disabled:opacity-40">
           {submitting && <Loader2 size={16} className="animate-spin" />} บันทึกสลิป
         </button>
       </div>

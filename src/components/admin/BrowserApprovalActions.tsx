@@ -30,7 +30,7 @@ export function BrowserApprovalActions({ user, onChanged }: { user: BrowserAppro
     {user.pending.length > 0 && <span className="text-sm font-semibold tabular-nums text-leaf">รออนุมัติ {user.pending.length}</span>}
     {user.pending.map(request => <div key={request.id} className="grid gap-2 rounded-md border border-mint p-2">
       <p className="text-pretty text-xs text-ink/60">{request.label} · {time(request.requestedAt)}</p>
-      <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => void act("approve", request.id)} className="focus-ring h-10 rounded-md bg-leaf px-3 text-sm font-semibold text-white disabled:opacity-50">อนุมัติ</button>
+      <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => void act("approve", request.id)} className="focus-ring h-10 rounded-md bg-commit px-3 text-sm font-semibold text-white disabled:opacity-50">อนุมัติ</button>
         <button type="button" disabled={busy} onClick={() => { setError(""); setConfirmation({ action: "cancel", id: request.id }); }} className="focus-ring h-10 rounded-md border border-black/15 px-3 text-sm disabled:opacity-50">ยกเลิกคำขอ</button></div>
     </div>)}
     <p className="text-pretty text-xs text-ink/60">{user.lastApprovedAt ? `อนุมัติล่าสุด: ${user.lastApprovedBy ?? "ผู้ดูแลเดิม"} · ${time(user.lastApprovedAt)}` : "ยังไม่มีการอนุมัติ"}</p>
@@ -38,7 +38,7 @@ export function BrowserApprovalActions({ user, onChanged }: { user: BrowserAppro
     {error && !confirmation && <p role="alert" className="text-pretty text-sm text-danger">{error}</p>}
     {confirmation && <ModalShell title={confirmation.action === "revoke" ? "ถอนอนุมัติทั้งหมด?" : "ยกเลิกคำขอ?"} nativeModal renderInPortal role="alertdialog" closeDisabled={busy} onClose={() => setConfirmation(null)}>
       <p className="mb-4 text-pretty text-sm">{confirmation.action === "revoke" ? "ทุกเบราว์เซอร์ต้องเข้าสู่ระบบและขออนุมัติใหม่ งานค้างยังอยู่" : "ผู้ใช้ต้องกดขออนุมัติอีกครั้งเอง"}</p>
-      <button type="button" disabled={busy} onClick={() => void act(confirmation.action, confirmation.id)} className="focus-ring h-10 rounded-md bg-leaf px-4 text-white disabled:opacity-50">ยืนยัน</button>
+      <button type="button" disabled={busy} onClick={() => void act(confirmation.action, confirmation.id)} className="focus-ring h-10 rounded-md bg-commit px-4 text-white disabled:opacity-50">ยืนยัน</button>
       {error && <p role="alert" className="mt-3 text-pretty text-sm text-danger">{error}</p>}
     </ModalShell>}
   </div>;

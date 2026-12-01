@@ -1,4 +1,6 @@
 begin;
+-- This fixture covers the pre-cutover contract; v1 is exercised in rubber_export_payment_test.sql.
+update private.rubber_export_payment_control set enabled=false;
 create extension if not exists pgtap with schema extensions;
 select extensions.plan(78);
 

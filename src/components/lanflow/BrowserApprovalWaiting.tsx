@@ -48,7 +48,7 @@ export function BrowserApprovalWaiting() {
     <h1 className="text-balance text-2xl font-bold text-ink">รออนุมัติเบราว์เซอร์</h1>
     <p className="text-pretty text-sm text-ink/60">ให้ผู้ดูแลอนุมัติจากหน้าจัดการพนักงาน เมื่ออนุมัติแล้วเบราว์เซอร์นี้จะใช้งานต่อได้ งานค้างยังอยู่ในเครื่อง</p>
     <p role="status" className="text-pretty text-sm tabular-nums">{signedOut ? "เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่" : cancelled ? "คำขอยังไม่ได้รับอนุมัติ กดขออนุมัติอีกครั้งเมื่อต้องการ" : `ตรวจสถานะอีกครั้งใน ${remaining} วินาที`}</p>
-    {!signedOut && <button type="button" disabled={busy} onClick={() => void check(cancelled)} className="focus-ring h-10 rounded-lg bg-leaf px-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "กำลังตรวจสถานะ..." : cancelled ? "ขออนุมัติอีกครั้ง" : "ตรวจสถานะอีกครั้ง"}</button>}
+    {!signedOut && <button type="button" disabled={busy} onClick={() => void check(cancelled)} className="focus-ring h-10 rounded-lg bg-commit px-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "กำลังตรวจสถานะ..." : cancelled ? "ขออนุมัติอีกครั้ง" : "ตรวจสถานะอีกครั้ง"}</button>}
     {error && <p role="alert" className="text-pretty text-sm text-danger">{error}</p>}
     <button type="button" disabled={busy} onClick={() => void logout()} className="focus-ring h-10 rounded-lg border border-black/15 px-3 text-sm">กลับไปเข้าสู่ระบบ</button>
   </main>;

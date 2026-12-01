@@ -19,7 +19,7 @@ export function RubberWeightAlertDialog({ alert, onAcknowledge, ...lockProps }: 
     : alert.candidates.length ? `พบ ${new Set(alert.candidates.map((item) => item.locationId)).size} สาขา จาก ${new Set(alert.candidates.map((item) => `${item.kind}:${item.groupId}`)).size} กลุ่มที่ต้องตรวจสอบ`
     : alert.unavailable.length ? "ยังตรวจได้ไม่ครบ ไม่พบรายการเข้าเงื่อนไขในข้อมูลที่พร้อม"
     : "ไม่มีรายการเข้าเงื่อนไขแจ้งเตือน";
-  return <AlertDialog open={alert !== null} title="แจ้งเตือน" description={description} confirmLabel="รับทราบ" cancelLabel={null} onCancel={onAcknowledge} onConfirm={onAcknowledge}>
+  return <AlertDialog confirmClassName="bg-commit hover:bg-commit/90" open={alert !== null} title="แจ้งเตือน" description={description} confirmLabel="รับทราบ" cancelLabel={null} onCancel={onAcknowledge} onConfirm={onAcknowledge}>
     {alert && <ThresholdResult key={`${lockProps.forceCount}:${JSON.stringify(alert)}`} alert={alert} {...lockProps} />}
   </AlertDialog>;
 }

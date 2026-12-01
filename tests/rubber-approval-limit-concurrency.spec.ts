@@ -3,7 +3,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 const execute = promisify(execFile);
 const container = process.env.LANFLOW_RUBBER_TEST_CONTAINER ?? "supabase_db_webapp";
-if (!["supabase_db_webapp", "supabase_db_lanflow-rubber-qa"].includes(container)) throw new Error("Local QA database required");
+if (!["supabase_db_webapp", "supabase_db_lanflow-rubber-qa", "supabase_db_lanflow-rex-payment-test"].includes(container)) throw new Error("Local QA database required");
 const base = ["exec", container, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c"];
 const sql = (statement: string) => execFileSync("docker", [...base, statement], { encoding: "utf8", windowsHide: true }).trim();
 

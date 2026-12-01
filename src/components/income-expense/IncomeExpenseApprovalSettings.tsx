@@ -144,7 +144,7 @@ function KeywordRules({ keywords, canEdit, ready, add, disable, reload, onPendin
         {canEdit && item.isActive && <button type="button" disabled={!ready || action.busy || action.needsReload} onClick={() => setConfirm(item)} className="focus-ring mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-clay/25 px-3 text-sm font-semibold text-clay disabled:opacity-50"><Power size={16} aria-hidden="true" />ปิดใช้งาน</button>}
       </article>)}
     </div>
-    <AlertDialog open={confirm !== null} title="ปิดใช้งานข้อความ" description={`ปิดใช้งาน “${confirm?.keyword ?? ""}” ใช่ไหม?`} confirmLabel="ปิดใช้งาน" busy={action.busy} onCancel={() => setConfirm(null)} onConfirm={() => { if (confirm) void action.run(() => disable(confirm.id), "ปิดใช้งานข้อความแล้ว").then(() => setConfirm(null)); }} />
+    <AlertDialog confirmClassName="bg-commit hover:bg-commit/90" open={confirm !== null} title="ปิดใช้งานข้อความ" description={`ปิดใช้งาน “${confirm?.keyword ?? ""}” ใช่ไหม?`} confirmLabel="ปิดใช้งาน" busy={action.busy} onCancel={() => setConfirm(null)} onConfirm={() => { if (confirm) void action.run(() => disable(confirm.id), "ปิดใช้งานข้อความแล้ว").then(() => setConfirm(null)); }} />
   </section>;
 }
 

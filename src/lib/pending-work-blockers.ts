@@ -1,4 +1,6 @@
 export const PENDING_WORK_BLOCKER_LABELS = {
+  rex_payment_pending: "ค่าทำงาน REX รอยืนยันจ่าย",
+  rex_payment_cancel_pending: "คำขอยกเลิกจ่ายค่าทำงาน REX รออนุมัติ",
   rubber_bill_pending: "บิลยางที่ยังไม่พร้อม",
   income_expense_approval_pending: "คำขอรับ–จ่ายรออนุมัติ",
   cash_transfer_delete_pending: "คำขอลบรายการโยกเงินสด",

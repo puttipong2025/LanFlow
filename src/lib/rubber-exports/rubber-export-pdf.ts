@@ -151,7 +151,7 @@ export function createRubberExportPdfFile(
   signal: AbortSignal,
 ) {
   if (details.status === "draft") {
-    throw new Error("แชร์ PDF ได้เฉพาะรายการตรวจสอบแล้ว");
+    throw new Error("แชร์ PDF ได้เฉพาะรายการยืนยันข้อมูลแล้ว");
   }
   return createSearchableA4PdfFile({
     filename: rubberExportPdfFilename(details),

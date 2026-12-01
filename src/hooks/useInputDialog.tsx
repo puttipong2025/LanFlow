@@ -90,14 +90,14 @@ export function useInputDialog() {
           <button
             type="button"
             onClick={close}
-            className="rounded-md bg-actionSecondary px-4 py-2 text-sm font-bold text-white hover:bg-actionSecondary/90"
+            className="rounded-md bg-actionSecondary/90 px-4 py-2 text-sm font-bold text-white hover:bg-actionSecondary/90"
           >
             ยกเลิก
           </button>
           <button
             type="submit"
             disabled={dialog.required && !value.trim()}
-            className="rounded-md bg-success px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+            className="rounded-md bg-commit px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
           >
             {dialog.submitLabel ?? "ยืนยัน"}
           </button>

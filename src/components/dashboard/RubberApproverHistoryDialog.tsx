@@ -1,4 +1,5 @@
 "use client";
+import { cn } from "@/lib/cn";
 import dynamic from "next/dynamic";
 import { useState, type ReactNode } from "react";
 import { ModalShell } from "@/components/shared/ModalShell";
@@ -32,7 +33,7 @@ export default function RubberApproverHistoryDialog({ ownerScope, online, onClos
         </div>}
         <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); change({ search: search.trim(), actor: "" }); }}>
           <label className="grid min-w-0 flex-1 gap-1.5 text-sm font-semibold text-ink/70">ค้นหาผู้อนุมัติ<input aria-label="ค้นหาผู้อนุมัติ" value={search} maxLength={100} onChange={e => setSearch(e.target.value)} placeholder="ชื่อผู้อนุมัติหรือบัญชี" className="focus-ring min-h-11 rounded-lg border border-black/15 px-3" /></label>
-          <button type="submit" className={button}>ค้นหา</button>
+          <button type="submit" className={cn(button, "bg-commit text-white")}>ค้นหา</button>
           <label className="grid gap-1.5 text-sm font-semibold text-ink/70">สาขา<select aria-label="สาขาประวัติอนุมัติ" value={filters.locationId} disabled={!data} onChange={e => change({ locationId: e.target.value })} className="focus-ring min-h-11 rounded-lg border border-black/15 bg-white px-3"><option value="">ทุกสาขา</option>{data?.locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
           <label className="grid gap-1.5 text-sm font-semibold text-ink/70">วันที่อนุมัติ<input type="date" aria-label="วันที่อนุมัติ" value={filters.date} min={data?.availableFrom} max={data?.availableTo} disabled={!data} onChange={e => change({ date: e.target.value })} className="focus-ring min-h-11 rounded-lg border border-black/15 px-3" /></label>
           <button type="button" className={button} disabled={query.isFetching} onClick={() => void query.refetch()}>อัปเดต</button>

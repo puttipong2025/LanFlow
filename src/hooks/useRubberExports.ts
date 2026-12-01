@@ -375,10 +375,10 @@ export function useRubberExports(
     const response = await authFetch(`/api/lanflow/rubber-exports/${exportId}/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expenseDestination, ...values }),
+      body: JSON.stringify({ expenseDestination, ...values, clientContractVersion: 1 }),
     });
     await assertApiResponse(response);
-    await reloadWithBadges();
+    await reloadWithBadges().catch(() => setError("ยืนยันข้อมูลสำเร็จแล้ว แต่โหลดรายการล่าสุดไม่สำเร็จ กรุณารีเฟรช"));
   }
 
   async function revertVerification(exportId: string) {
@@ -386,7 +386,7 @@ export function useRubberExports(
       method: "DELETE",
     });
     await assertApiResponse(response);
-    await reloadWithBadges();
+    await reloadWithBadges().catch(() => setError("ย้อนรายการสำเร็จแล้ว แต่โหลดรายการล่าสุดไม่สำเร็จ กรุณารีเฟรช"));
   }
 
   async function remove(exportId: string) {

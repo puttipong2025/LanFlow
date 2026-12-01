@@ -18,7 +18,7 @@ import { useAcidProducts } from "@/hooks/useAcidProducts";
 import { useAcidStock } from "@/hooks/useAcidStock";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { deleteFormDraft } from "@/lib/form-drafts";
-import { appSwal } from "@/lib/swal";
+import { appSwal, swalButtonClasses } from "@/lib/swal";
 import type { RubberBillOcrInitialDraft } from "@/hooks/useRubberBillOcrQueue";
 import { openRubberBillOcrSourceImage } from "@/lib/rubber-bills/open-ocr-source-image";
 
@@ -321,7 +321,11 @@ export function RubberBillModal({
           showCancelButton: true,
           confirmButtonText: "ยืนยันและลบรายการหักสินค้าทั้งหมด",
           cancelButtonText: "ยกเลิก",
-          customClass: { htmlContainer: "whitespace-pre-line text-left text-pretty" },
+          customClass: {
+            ...swalButtonClasses,
+            confirmButton: "bg-leaf text-white px-4 py-2 rounded-md font-bold mx-2",
+            htmlContainer: "whitespace-pre-line text-left text-pretty",
+          },
         });
         if (!result.isConfirmed) return;
         submittedStockItems = [];

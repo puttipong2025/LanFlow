@@ -449,7 +449,7 @@ export function RubberApprovalPolicyPanel({
         </div>}
       </fieldset>
 
-      <AlertDialog
+      <AlertDialog confirmClassName="bg-commit hover:bg-commit/90"
         open={confirmation !== null}
         title={confirmation?.kind === "central"
           ? "ยืนยันเปลี่ยนราคากลาง?"

@@ -80,7 +80,7 @@ export function EmployeeTransactionHistory({
                       </button>
                     )}
                     {!cancelled && canDecideItems && t.status === 'PENDING' && onApprove && (
-                      <button onClick={() => void runApprovalAction(() => onApprove('TRANSACTION', t))} disabled={saving || !online} title={online ? undefined : TIME_TRACKING_OFFLINE_MESSAGE} className="rounded bg-success px-3 py-1 font-bold text-white hover:bg-success/90 disabled:cursor-not-allowed disabled:opacity-50">อนุมัติ</button>
+                      <button onClick={() => void runApprovalAction(() => onApprove('TRANSACTION', t))} disabled={saving || !online} title={online ? undefined : TIME_TRACKING_OFFLINE_MESSAGE} className="rounded bg-commit px-3 py-1 font-bold text-white hover:bg-commit/90 disabled:cursor-not-allowed disabled:opacity-50">อนุมัติ</button>
                     )}
                     {!cancelled && canDecideItems && t.status === 'PENDING' && onReject && (
                       <button onClick={() => void runApprovalAction(() => onReject('TRANSACTION', t))} disabled={saving || !online} title={online ? undefined : TIME_TRACKING_OFFLINE_MESSAGE} className="rounded bg-danger px-3 py-1 font-bold text-white hover:bg-danger/90 disabled:cursor-not-allowed disabled:opacity-50">ปฏิเสธ</button>
@@ -143,7 +143,7 @@ export function EmployeeTransactionHistory({
                                         || (summary.blockingSlip ? `เดือน ${summary.blockingSlip.month} มีสลิป ${summary.blockingSlip.id} ที่ใช้ยอดหลังปรับ กรุณาเปิดเดือนก่อนลบ` : null)} />
                                   )}
                                   {!cancelled && canDecideItems && adjustment.status === 'PENDING' && onApprove && (
-                                    <button type="button" onClick={() => void runApprovalAction(() => onApprove('TRANSACTION', { ...adjustment, type: 'ADJUSTMENT', source_expense_location_id: t.expense_location_id ?? null }))} disabled={saving || !online} className="rounded-md bg-success px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">อนุมัติ</button>
+                                    <button type="button" onClick={() => void runApprovalAction(() => onApprove('TRANSACTION', { ...adjustment, type: 'ADJUSTMENT', source_expense_location_id: t.expense_location_id ?? null }))} disabled={saving || !online} className="rounded-md bg-commit px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">อนุมัติ</button>
                                   )}
                                   {!cancelled && canDecideItems && adjustment.status === 'PENDING' && onReject && (
                                     <button type="button" onClick={() => void runApprovalAction(() => onReject('TRANSACTION', { ...adjustment, type: 'ADJUSTMENT' }))} disabled={saving || !online} className="rounded-md bg-danger px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">ปฏิเสธ</button>

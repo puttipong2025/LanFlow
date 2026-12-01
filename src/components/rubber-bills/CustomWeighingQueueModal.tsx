@@ -100,7 +100,7 @@ export function CustomWeighingQueueModal({ onClose }: { onClose: () => void }) {
           type="submit"
           disabled={pdfShare.busy}
           aria-busy={pdfShare.busy}
-          className="focus-ring inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-leaf px-5 font-bold text-white shadow-sm hover:bg-leaf/90 disabled:cursor-wait disabled:opacity-50"
+          className="focus-ring inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-commit px-5 font-bold text-white shadow-sm hover:bg-commit/90 disabled:cursor-wait disabled:opacity-50"
         >
           <Share2 size={19} aria-hidden="true" />
           {pdfShare.busy ? "กำลังสร้าง PDF..." : "แชร์ PDF บัตรคิว"}

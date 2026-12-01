@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 
 const databaseContainer = process.env.LANFLOW_DATABASE_TEST_CONTAINER ?? "supabase_db_webapp";
-if (!/^supabase_db_(webapp|lanflow-individual-bonus-test)$/.test(databaseContainer)) throw new Error("Use an isolated Local test database");
+if (!/^supabase_db_(webapp|lanflow-individual-bonus-test|lanflow-rex-payment-test)$/.test(databaseContainer)) throw new Error("Use an isolated Local test database");
 const args = ["exec", "-i", databaseContainer, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres"];
 const actor = "cc560000-0000-4000-8000-000000000001";
 const branch = "cc560000-0000-4000-8000-000000000011";

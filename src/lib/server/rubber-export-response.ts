@@ -1,4 +1,5 @@
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
+import { rubberExportPaymentError } from "@/lib/server/rubber-export-payment";
 import { NextResponse } from "next/server";
 import { hasSystemManagerAccess, type AuthTokenPayload } from "@/lib/server/auth";
 import type { RubberExportSummary } from "@/types/rubber-exports";
@@ -24,6 +25,7 @@ export function canAdministerRubberExports(auth: AuthTokenPayload, locationId: s
 }
 
 export function rubberExportErrorResponse(message: string) {
+  if (message.startsWith("CASH_COUNT_ACTIVE:") || /^REX_(REFRESH_REQUIRED|CONFLICT|FORBIDDEN|INVALID|NOT_FOUND):/.test(message)) return rubberExportPaymentError(message);
   const locked = cashCountLockResponse(message); if (locked) return locked;
   if (/^BONUS_(HISTORY_LOCKED|SOURCE_CHANGED):/.test(message)) return NextResponse.json({ error: message.replace(/^BONUS_[A-Z_]+:\s*/, "") }, { status: 409 });
   if (message.includes("RUBBER_EXPORT_PRECISION")) {
@@ -61,7 +63,7 @@ export function rubberExportErrorResponse(message: string) {
   ) {
     return NextResponse.json({ error: message }, { status: 409 });
   }
-  return NextResponse.json({ error: message }, { status: 500 });
+  return NextResponse.json({ error: "ดำเนินการส่งออกยางไม่สำเร็จ กรุณาลองใหม่" }, { status: 500 });
 }
 
 function number(value: unknown) {
@@ -95,6 +97,7 @@ export function mapRubberExportRow(row: Record<string, any>): RubberExportSummar
     otherOperatingCost: number(row.other_operating_cost),
     workTotal: row.work_total === null ? null : number(row.work_total),
     expenseDestination: row.expense_destination,
+    payment: Array.isArray(row.rubber_export_payments) ? row.rubber_export_payments[0] ?? null : row.rubber_export_payments ?? null,
     createdByName: row.created_by_name,
     createdAt: row.created_at,
     verifiedByName: row.verified_by_name,

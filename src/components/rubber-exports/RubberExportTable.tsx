@@ -2,10 +2,11 @@ import { Clock3, Eye, Loader2, PackageCheck, Pencil, Share2, ShoppingCart, Trash
 import type { RubberExportSummary, RubberExportStatus } from "@/types/rubber-exports";
 import { formatRubberAge } from "@/lib/rubber-exports/rubber-export-presentation";
 import { TablePagination } from "@/components/shared/TablePagination";
+import { rubberExportPaymentLabel } from "@/lib/rubber-exports/payment-presentation";
 
 const statusLabel: Record<RubberExportStatus, string> = {
   draft: "ฉบับร่าง",
-  verified: "ตรวจสอบแล้ว",
+  verified: "ยืนยันข้อมูลแล้ว",
 };
 
 function number(value: number | null | undefined) {
@@ -72,6 +73,7 @@ export function RubberExportTable({
         <thead className="bg-mint/60 text-left text-ink">
           <tr>
             <th className="bg-mint px-4 py-3 lg:sticky lg:left-0 lg:z-20">จัดการ</th>
+            <th className="px-4 py-3">วิธีจ่าย</th>
             <th className="px-4 py-3">เลขที่/วันที่</th>
             <th className="px-4 py-3">สถานะ</th>
             <th className="px-4 py-3">ผู้สร้างรายการ</th>
@@ -86,10 +88,10 @@ export function RubberExportTable({
         </thead>
         <tbody className="divide-y divide-black/5">
           {loading && (
-            <tr><td colSpan={11} className="px-4 py-8 text-center text-ink/60">กำลังโหลด...</td></tr>
+            <tr><td colSpan={12} className="px-4 py-8 text-center text-ink/60">กำลังโหลด...</td></tr>
           )}
           {!loading && rows.length === 0 && (
-            <tr><td colSpan={11} className="px-4 py-8 text-center text-ink/60">ยังไม่มีรายการส่งออกยาง</td></tr>
+            <tr><td colSpan={12} className="px-4 py-8 text-center text-ink/60">ยังไม่มีรายการส่งออกยาง</td></tr>
           )}
           {!loading && visibleRows.map((row) => (
             <tr key={row.id}>
@@ -105,7 +107,7 @@ export function RubberExportTable({
                       onClick={() => onOpen(row.id)}
                       className="focus-ring inline-flex h-10 items-center gap-1.5 rounded-md bg-leaf px-3 font-semibold text-white"
                     >
-                      <PackageCheck size={16} /> เปิดตรวจสอบ
+                      <PackageCheck size={16} /> ตรวจสอบรายการ
                     </button>
                   ) : (
                     <button
@@ -185,6 +187,10 @@ export function RubberExportTable({
                     </button>
                   )}
                 </div>
+              </td>
+              <td className="px-4 py-3 tabular-nums">
+                <div className="font-semibold">{rubberExportPaymentLabel(row).method}</div>
+                <div className="mt-1 text-xs text-ink/60">{rubberExportPaymentLabel(row).status}</div>
               </td>
               <td className="px-4 py-3 tabular-nums">
                 <div className="font-semibold">{row.exportNo}</div>

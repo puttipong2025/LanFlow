@@ -348,7 +348,7 @@ export function BranchRubberReceiptModal({
             type="button"
             onClick={() => void receive()}
             disabled={!selectedId || loading || submitting || remainingWeightError !== null}
-            className="focus-ring inline-flex items-center gap-2 rounded-md bg-leaf px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            className="focus-ring inline-flex items-center gap-2 rounded-md bg-commit px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
             <PackagePlus size={17} />
             {submitting ? "กำลังรับเข้า..." : "ยืนยันรับเข้าสาขา"}

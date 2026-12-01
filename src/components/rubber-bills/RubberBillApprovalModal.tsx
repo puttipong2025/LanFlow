@@ -301,7 +301,7 @@ export function RubberBillApprovalModal({
                         disabled={Boolean(blocked) || busyIds.has(request.approvalRequestId ?? "")}
                         aria-describedby={blocked ? `price-block-${request.approvalRequestId}` : undefined}
                         onClick={() => setConfirmation({ kind: "approve", bill: request })}
-                        className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-success px-3 font-bold text-white disabled:opacity-50"
+                        className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-commit px-3 font-bold text-white disabled:opacity-50"
                         title="อนุมัติ"
                         aria-label={busyIds.has(request.approvalRequestId ?? "") ? "รอผลคำสั่ง" : "อนุมัติ"}
                         aria-busy={busyIds.has(request.approvalRequestId ?? "")}
@@ -372,7 +372,7 @@ export function RubberBillApprovalModal({
         )}
 
       </div>
-      <AlertDialog
+      <AlertDialog confirmClassName={confirmation?.kind === "delete" ? undefined : "bg-commit hover:bg-commit/90"}
         open={confirmation !== null}
         title={confirmation?.kind === "delete" ? "ลบคำขอถาวร?" : "อนุมัติคำขอนี้?"}
         description={confirmation?.kind === "delete" ? "คำขอจะถูกลบถาวรและกู้คืนไม่ได้ แต่บิลจริงจะไม่ถูกสร้างหรือแก้ไข" : "ระบบจะตรวจ revision และ relation lock ล่าสุดก่อนบันทึก"}

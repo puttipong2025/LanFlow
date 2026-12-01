@@ -367,7 +367,7 @@ export function WeighingQueueModal({
             </div>
             <button
               type="submit"
-              className="focus-ring inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-leaf px-5 font-bold text-white shadow-sm"
+              className="focus-ring inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-commit px-5 font-bold text-white shadow-sm"
             >
               <UserRoundPlus size={19} />
               เพิ่มเข้าคิว

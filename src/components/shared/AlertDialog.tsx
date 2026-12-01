@@ -106,7 +106,7 @@ export function AlertDialog({
               type="button"
               disabled={busy}
               onClick={onCancel}
-              className={cn("focus-ring rounded-md border border-black/10 bg-white px-4 py-2 text-sm font-semibold disabled:opacity-50", cancelClassName)}
+              className={cn("focus-ring rounded-md border border-black/10 bg-actionSecondary/90 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50", cancelClassName)}
             >
               {cancelLabel}
             </button>

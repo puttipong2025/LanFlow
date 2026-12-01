@@ -1,4 +1,6 @@
 begin;
+-- This fixture covers the pre-cutover contract; v1 is exercised in rubber_export_payment_test.sql.
+update private.rubber_export_payment_control set enabled=false;
 
 create extension if not exists pgtap with schema extensions;
 
@@ -146,7 +148,7 @@ select extensions.ok(
 select extensions.ok(
   has_function_privilege(
     'authenticated',
-    'public.verify_rubber_export_atomic(uuid,numeric,numeric,numeric,text)',
+    'public.verify_rubber_export_atomic(uuid,numeric,numeric,numeric,text,integer)',
     'execute'
   ),
   'authenticated callers can reach the atomic verification RPC'
@@ -154,7 +156,7 @@ select extensions.ok(
 select extensions.ok(
   not has_function_privilege(
     'anon',
-    'public.verify_rubber_export_atomic(uuid,numeric,numeric,numeric,text)',
+    'public.verify_rubber_export_atomic(uuid,numeric,numeric,numeric,text,integer)',
     'execute'
   ),
   'anonymous callers cannot reach the atomic verification RPC'

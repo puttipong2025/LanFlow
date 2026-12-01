@@ -107,7 +107,7 @@ export function ExpenseLocationChangeModal({
           <button
             type="submit"
             disabled={saving || !locationId}
-            className="rounded-md bg-success px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+            className="rounded-md bg-commit px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
           >
             {saving ? "กำลังบันทึก..." : "อนุมัติ"}
           </button>

@@ -7,6 +7,7 @@ import { ModalShell } from "@/components/shared/ModalShell";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import { IncomeExpenseApprovalTable } from "./IncomeExpenseApprovalTable";
 import { IncomeExpenseApprovalSettings } from "./IncomeExpenseApprovalSettings";
+import { RubberExportPaymentApprovals } from "./RubberExportPaymentApprovals";
 
 export function IncomeExpenseApprovalModal({
   initialLocationId,
@@ -51,8 +52,10 @@ export function IncomeExpenseApprovalModal({
   const [decidingIds, setDecidingIds] = useState<Set<string>>(new Set());
   const decidingRef = useRef(new Set<string>());
   const [confirmation, setConfirmation] = useState<string | null>(null);
+  const [confirmDestructive, setConfirmDestructive] = useState(false);
   const confirmationResolver = useRef<((value: boolean) => void) | null>(null);
-  function requestConfirmation(message: string) {
+  function requestConfirmation(message: string, destructive = false) {
+    setConfirmDestructive(destructive);
     if (confirmationResolver.current) return Promise.resolve(false);
     return new Promise<boolean>(resolve => { confirmationResolver.current = resolve; setConfirmation(message); });
   }
@@ -112,7 +115,7 @@ export function IncomeExpenseApprovalModal({
   }
 
   async function handleApprove(id: string) {
-    if (!await requestConfirmation("อนุมัติรายการนี้และย้ายเข้า รับ-จ่าย ใช่ไหม?")) return;
+    if (!await requestConfirmation("อนุมัติรายการนี้และย้ายเข้า รับ-จ่าย ใช่ไหม?", requests.find(row => row.id === id)?.requestedOperation === "delete")) return;
     await runDecision(id, () => decideRequest({ id, decision: "approved" }), "อนุมัติรายการแล้ว", "อนุมัติรายการไม่สำเร็จ");
   }
 
@@ -128,7 +131,7 @@ export function IncomeExpenseApprovalModal({
 
   async function handleCashDeleteDecision(id: string, decision: "approved" | "rejected") {
     const comment = decision === "approved"
-      ? (await requestConfirmation("อนุมัติให้ลบรายการโยกเงินนี้ถาวรใช่ไหม?") ? "" : null)
+      ? (await requestConfirmation("อนุมัติให้ลบรายการโยกเงินนี้ถาวรใช่ไหม?", true) ? "" : null)
       : await requestInput({
           title: "ปฏิเสธคำขอลบ",
           label: "เหตุผลที่ปฏิเสธ (ไม่บังคับ)",
@@ -145,7 +148,7 @@ export function IncomeExpenseApprovalModal({
 
   async function handleBranchDeleteDecision(id: string, decision: "approved" | "rejected") {
     const comment = decision === "approved"
-      ? (await requestConfirmation("อนุมัติให้ลบรายการโอนเข้าบัญชีสาขานี้ใช่ไหม?") ? "" : null)
+      ? (await requestConfirmation("อนุมัติให้ลบรายการโอนเข้าบัญชีสาขานี้ใช่ไหม?", true) ? "" : null)
       : await requestInput({ title: "ปฏิเสธคำขอลบ", label: "เหตุผลที่ปฏิเสธ (ไม่บังคับ)", multiline: true });
     if (comment === null) return;
     await runDecision(
@@ -182,12 +185,13 @@ export function IncomeExpenseApprovalModal({
                 onDecision={(id, decision) => void (decision === "approved" ? handleApprove(id) : handleReject(id))}
                 onCashDecision={(id, decision) => void handleCashDeleteDecision(id, decision)} onBranchDecision={(id, decision) => void handleBranchDeleteDecision(id, decision)} />}
         </section>
+        <RubberExportPaymentApprovals locationId={requestLocationFilter === "all" ? undefined : requestLocationFilter} />
         <IncomeExpenseApprovalSettings settings={settings} keywords={keywords} canEdit={canEditSettings}
           settingsLoading={settingsLoading} keywordsLoading={keywordsLoading} settingsError={settingsError} keywordsError={keywordsError}
           save={saveSettings} add={addKeyword} disable={disableKeyword} retrySettings={retrySettings} retryKeywords={retryKeywords} onBusyChange={setConfigBusy} />
       </div>
       {inputDialog}
-      <AlertDialog open={confirmation !== null} title="ยืนยันดำเนินการ" description={confirmation ?? ""} confirmLabel="ยืนยัน" onConfirm={() => finishConfirmation(true)} onCancel={() => finishConfirmation(false)} />
+      <AlertDialog confirmClassName={confirmDestructive ? undefined : "bg-commit hover:bg-commit/90"} open={confirmation !== null} title="ยืนยันดำเนินการ" description={confirmation ?? ""} confirmLabel="ยืนยัน" onConfirm={() => finishConfirmation(true)} onCancel={() => finishConfirmation(false)} />
     </ModalShell>
   );
 }

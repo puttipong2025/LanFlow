@@ -54,7 +54,7 @@ export function BillDeviceReset({ ownerUserId }: { ownerUserId: string }) {
   return <div className="space-y-2">
     <button type="button" onClick={show} className="focus-ring h-10 rounded-md border border-clay px-3 text-sm font-semibold text-clay">รีเซ็ตทั้งหมด</button>
     {message && <p role="status" className="text-pretty text-sm tabular-nums">{message} · เครื่องจะรับรหัสใหม่เมื่อตรวจทะเบียนสำเร็จครั้งถัดไป</p>}
-    <AlertDialog open={open} title="รีเซ็ตรหัสเครื่องทั้งหมด?"
+    <AlertDialog confirmClassName="bg-commit hover:bg-commit/90" open={open} title="รีเซ็ตรหัสเครื่องทั้งหมด?"
       description="ล้างทะเบียนทุกสาขารวมรหัสที่เลิกใช้แล้ว ร่วมกับบิลยางและรับ–จ่าย เริ่มแจก D01 และลำดับบิล 0001 ใหม่ บิลเดิมและงานค้างคงเลขเดิม โดยเลขท้ายจะนับต่อเมื่อฐานซ้ำ"
       confirmLabel={uncertain ? "ตรวจผลคำสั่งเดิม" : "ยืนยันรีเซ็ตทั้งหมด"} busy={saving}
       confirmDisabled={loading || !preview?.count || (!uncertain && confirmation !== DEVICE_RESET_CONFIRMATION)}

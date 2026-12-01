@@ -8,5 +8,5 @@ export const metricHelp = {
   age: "เป้าคืออายุเฉลี่ยยาง ณ ตรวจสอบ REX หน่วยวัน ถ่วงตามน้ำหนักต้นทางก่อนลด อายุยิ่งมากกว่าเป้ายิ่งดี ใช้อายุประมาณได้พร้อมป้ายระบุ",
 };
 export const costLabels: Record<string, string> = { expense: "รายจ่ายทั่วไป", withdrawal: "เงินเบิก", payroll: "เงินเดือน", transport: "ค่าขนส่ง", work: "ค่าทำงานส่งออก", fee: "ค่าธรรมเนียมโอน" };
-export const primaryButton = "focus-ring min-h-11 rounded-lg bg-leaf px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50";
+export const primaryButton = "focus-ring min-h-11 rounded-lg bg-commit px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50";
 export const secondaryButton = "focus-ring min-h-11 rounded-lg border border-black/10 bg-white px-4 py-2 font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50";

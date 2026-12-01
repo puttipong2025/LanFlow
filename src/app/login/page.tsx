@@ -130,7 +130,7 @@ export default function LoginPage() {
           {/* Submit */}
           <button
             type="submit"
-            className="login-submit"
+            className="login-submit bg-commit"
             disabled={isSubmitting || authLoading}
           >
             {isSubmitting ? (
@@ -338,19 +338,18 @@ export default function LoginPage() {
           height: 48px;
           border: none;
           border-radius: 12px;
-          background: #2f7d5c;
           color: white;
           font-size: 1rem;
           font-weight: 700;
           cursor: pointer;
           transition: transform 0.15s, box-shadow 0.15s, opacity 0.15s;
-          box-shadow: 0 4px 12px rgba(47, 125, 92, 0.28);
+          box-shadow: 0 4px 12px rgba(61, 115, 163, 0.28);
           margin-top: 0.25rem;
         }
 
         .login-submit:hover:not(:disabled) {
           transform: translateY(-1px);
-          box-shadow: 0 6px 18px rgba(47, 125, 92, 0.34);
+          box-shadow: 0 6px 18px rgba(61, 115, 163, 0.34);
         }
 
         .login-submit:active:not(:disabled) {

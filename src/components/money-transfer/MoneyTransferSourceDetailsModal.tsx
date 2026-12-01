@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
+import { RubberExportWorkDetails } from "@/components/rubber-exports/RubberExportWorkDetails";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { getMoneyTransferReceiptSourceDetails } from "@/hooks/useMoneyTransfers";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
@@ -60,7 +61,7 @@ export function MoneyTransferSourceDetailsModal({
         !transfer.rubberExportId ? <p role="alert" className="text-sm text-danger">ไม่พบรายการส่งออกต้นทางของค่าทำงานนี้</p>
         : workQuery.isLoading ? <p role="status" className="text-sm text-ink/60">กำลังโหลดบิลค่าทำงาน…</p>
         : workQuery.error ? <p role="alert" className="text-sm text-danger">{workQuery.error instanceof Error ? workQuery.error.message : "โหลดบิลค่าทำงานไม่สำเร็จ"}</p>
-        : workQuery.data && <WorkSourceDetails details={workQuery.data} />
+        : workQuery.data && <RubberExportWorkDetails details={workQuery.data} />
       ) : query.isLoading ? (
         <p role="status" aria-label="กำลังโหลดรายละเอียดต้นทาง" className="rounded-md bg-field px-4 py-6 text-center text-sm text-ink/60">กำลังโหลดรายละเอียดต้นทาง...</p>
       ) : query.error ? (
@@ -99,28 +100,4 @@ export function MoneyTransferSourceDetailsModal({
       )}
     </ModalShell>
   );
-}
-
-function WorkSourceDetails({ details }: { details: RubberExportDetails }) {
-  return <div className="space-y-4">
-    <div className="grid gap-3 rounded-md bg-field p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-      <div><span className="text-ink/60">เลขที่ส่งออก / สาขา</span><strong className="block">{details.exportNo} · {details.locationName}</strong></div>
-      <div><span className="text-ink/60">ค่าทำงานต่อกิโลกรัม</span><strong className="block tabular-nums">{MONEY.format(details.workRate ?? 0)}</strong></div>
-      <div><span className="text-ink/60">ค่าใช้จ่ายอื่น</span><strong className="block tabular-nums">{MONEY.format(details.otherOperatingCost)}</strong></div>
-      <div><span className="text-ink/60">รวมค่าทำงาน</span><strong className="block tabular-nums text-river">{MONEY.format(details.workTotal ?? 0)}</strong></div>
-    </div>
-    <div className="overflow-x-auto rounded-md border border-black/10">
-      <table className="w-full whitespace-nowrap text-sm">
-        <thead className="bg-field text-left text-xs font-bold text-ink/60"><tr>
-          <th scope="col" className="px-3 py-3">เลขที่บิล</th><th scope="col" className="px-3 py-3">ลูกค้า</th>
-          <th scope="col" className="px-3 py-3 text-right">น้ำหนักสุทธิ</th><th scope="col" className="px-3 py-3 text-right">มูลค่ายาง</th>
-        </tr></thead>
-        <tbody>{details.items.map((item) => <tr key={item.id} className="border-t border-black/5">
-          <td className="px-3 py-3 font-mono">{item.billNo}</td><td className="px-3 py-3">{item.customerName}</td>
-          <td className="px-3 py-3 text-right tabular-nums">{DECIMAL.format(item.netWeight)}</td>
-          <td className="px-3 py-3 text-right tabular-nums">{MONEY.format(item.rubberValueAmount)}</td>
-        </tr>)}</tbody>
-      </table>
-    </div>
-  </div>;
 }

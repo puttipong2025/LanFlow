@@ -286,7 +286,7 @@ export function HistoryRetentionSettings() {
         </div>
       </div>
     </section>
-    <AlertDialog open={dialog !== null} title={dialog?.kind === "cleanup" ? "ยืนยันล้างประวัติที่หมดอายุ?" : "ยืนยันเปลี่ยนระยะเก็บประวัติ?"}
+    <AlertDialog confirmClassName={dialog?.kind === "cleanup" ? undefined : "bg-commit hover:bg-commit/90"} open={dialog !== null} title={dialog?.kind === "cleanup" ? "ยืนยันล้างประวัติที่หมดอายุ?" : "ยืนยันเปลี่ยนระยะเก็บประวัติ?"}
       description={dialog?.kind === "cleanup"
         ? `ใช้ค่าที่บันทึกแล้ว ${dialog.data.currentDays} วัน เก็บตั้งแต่ ${formatDate(dialog.data.cutoffDate)} ${dialog.data.schedulerCleanup === undefined ? "ลบเฉพาะประวัตินอกช่วง" : "ล้างประวัติของแอปนอกช่วง ส่วนประวัติรันงานอัตโนมัติล้างแยกตามรอบ"} ไม่ลบข้อมูลธุรกิจหรือยอดสะสม การลบถาวรไม่สามารถย้อนกลับด้วยการเพิ่มจำนวนวัน`
         : `เปลี่ยนเป็น ${dialog?.data.requestedDays ?? days} วัน มีผลกับรอบล้างถัดไป การเพิ่มวันไม่คืนประวัติที่ลบแล้ว`}

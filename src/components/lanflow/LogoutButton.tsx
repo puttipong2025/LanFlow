@@ -1,7 +1,7 @@
 "use client";
 
 import { LogOut, WifiOff } from "lucide-react";
-import { appSwal } from "@/lib/swal";
+import { appSwal, swalButtonClasses } from "@/lib/swal";
 
 const OFFLINE_LOGOUT_MESSAGE = "ออกจากระบบได้เมื่อออนไลน์เท่านั้น";
 
@@ -28,10 +28,7 @@ export function LogoutButton({
       focusCancel: true,
       confirmButtonText: "ออกจากระบบ",
       cancelButtonText: "ยกเลิก",
-      customClass: {
-        confirmButton: "bg-danger text-white px-4 py-2 rounded-md font-bold mx-2",
-        cancelButton: "bg-gray-200 text-ink px-4 py-2 rounded-md font-bold mx-2",
-      },
+      customClass: swalButtonClasses,
     });
 
     if (!result.isConfirmed) return;

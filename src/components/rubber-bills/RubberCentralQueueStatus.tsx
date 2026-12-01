@@ -147,7 +147,7 @@ export function RubberCentralQueueStatus({ ownerUserId, locationId, locationName
       </div>
     </ModalShell>}
     <AlertDialog open={retiring !== null} title="ยกเลิกงานของบัญชีที่ปิดแล้ว" description="ยกเลิกเฉพาะคำสั่งที่ยังไม่สำเร็จ บิลบนเซิร์ฟเวอร์และงานอื่นยังคงอยู่ ระบบจะบันทึกผู้ยกเลิกและเวลา"
-      confirmLabel="ยืนยันยกเลิกงาน" busy={busy !== null} confirmClassName="bg-red-700 text-white" onCancel={() => setRetiring(null)}
+      confirmLabel="ยืนยันยกเลิกงาน" busy={busy !== null} confirmClassName="bg-commit hover:bg-commit/90" onCancel={() => setRetiring(null)}
       onConfirm={() => { if (retiring) void manage(retiring, "retire"); }}>
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     </AlertDialog>

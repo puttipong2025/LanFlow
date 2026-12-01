@@ -39,10 +39,11 @@ import { BranchTransferReceiptButton, BranchTransferReceiptQueue } from "./Branc
 import { CashTransferDetailFallback } from "./CashTransferDetailFallback";
 import { getIncomeExpenseDisplayNo } from "./income-expense-display";
 import { IncomeExpenseApprovalModal } from "./IncomeExpenseApprovalModal";
+import { RubberExportPaymentQueue } from "./RubberExportPaymentQueue";
 import { IncomeExpenseModal } from "./IncomeExpenseModal";
 import { SharePdfWaitingModal } from "@/components/shared/SharePdfWaitingModal";
 import { ModalShell } from "@/components/shared/ModalShell";
-import { appSwal, runBlockingAction } from "@/lib/swal";
+import { appSwal, runBlockingAction, swalButtonClasses } from "@/lib/swal";
 import { IncomeExpenseBackgroundDelete, IncomeExpenseBackgroundNotices } from "./IncomeExpenseBackgroundStatus";
 function getReportLockReason(reportLockNo?: string | null) {
   return reportLockNo
@@ -103,6 +104,7 @@ export function IncomeExpenseModule({
   };
   const canManageSystem = canManageSystemFeatures(profile);
   const [cashReceiptId, setCashReceiptId] = useState<string | null>(null);
+  const [rexPaymentId, setRexPaymentId] = useState<string | null>(null);
   const [branchReceiptId, setBranchReceiptId] = useState<string | null>(null);
   const [cashDetailsId, setCashDetailsId] = useState<string | null>(null);
   const [cashEditingId, setCashEditingId] = useState<string | null>(null);
@@ -380,7 +382,7 @@ export function IncomeExpenseModule({
             : "สินค้าอย่างน้อยหนึ่งรายการมีจำนวนไม่พอ",
           icon: "warning",
           confirmButtonText: "ตกลง",
-          customClass: { htmlContainer: "whitespace-pre-line text-left text-pretty" },
+          customClass: { ...swalButtonClasses, htmlContainer: "whitespace-pre-line text-left text-pretty" },
         });
       } else {
         toast.error(error instanceof Error ? error.message : "บันทึกหรือซิงก์บิลขายไม่สำเร็จ");
@@ -529,6 +531,8 @@ export function IncomeExpenseModule({
           {cashTransfers.pendingTotal > pendingCashReceipts.length && <p className="mt-2 text-xs text-ink/60">แสดง 20 รายการที่เก่าที่สุดจาก {cashTransfers.pendingTotal} รายการค้าง</p>}
         </section>
       )}
+      <RubberExportPaymentQueue key={selectedLocation.id} ownerUserId={profile.id} locationId={selectedLocation.id}
+        online={isOnline} selectedId={rexPaymentId} onSelect={setRexPaymentId} />
       <BranchTransferReceiptQueue
         online={isOnline} transfers={pendingBranchReceipts} total={branchReceipts.pendingTotal}
         pendingError={branchReceipts.pendingError} retryPending={branchReceipts.retryPending}
@@ -680,6 +684,10 @@ export function IncomeExpenseModule({
                           <ExternalLink size={17} />
                         </button>
                       )}
+                      {transaction.relationSourceType === "rubber_export" && transaction.relationSourceId && (
+                        <button type="button" disabled={!isOnline} onClick={() => setRexPaymentId(transaction.relationSourceId!)}
+                          className="focus-ring rounded-md bg-actionSecondary/90 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">ดูค่าทำงาน/การจ่าย</button>
+                      )}
                       {isSaleBill && !cashTransferId && (
                         <IconButton label="ดูรายละเอียดบิลขาย" onClick={() => void openSaleDetails(transaction)} tone="actionSecondary">
                           <Eye size={17} />
@@ -691,6 +699,10 @@ export function IncomeExpenseModule({
                           tone="actionSecondary" disabled={!isOnline || cashPdfShare.busy}>
                           {null}
                         </IconButton>
+                      )}
+                      {transaction.relationSourceType === "rubber_export" && transaction.relationSourceId && (
+                        <button type="button" disabled={!isOnline} onClick={() => setRexPaymentId(transaction.relationSourceId!)}
+                          className="focus-ring rounded-md bg-actionSecondary/90 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">ดูค่าทำงาน/การจ่าย</button>
                       )}
                       {isSaleBill && !cashTransferId && (
                         <button type="button" onClick={() => void shareSaleReceipt(transaction)} disabled={Boolean(saleShareBlockReason)}

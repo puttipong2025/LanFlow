@@ -817,7 +817,7 @@ export function MoneyTransferModule({
         onCancel={() => setDeleteConfirmTransfer(null)}
         onConfirm={handleDeleteConfirm}
       />
-      <AlertDialog
+      <AlertDialog confirmClassName="bg-commit hover:bg-commit/90"
         open={Boolean(deleteAlertDescription)}
         title="ลบรายการไม่ได้"
         description={deleteAlertDescription ?? ""}

@@ -1,7 +1,7 @@
 "use client";
 
 import { toast } from "sonner";
-import appSwal from "@/lib/swal";
+import appSwal, { swalButtonClasses } from "@/lib/swal";
 import { useState, useMemo, FormEvent } from "react";
 import { 
   Plus, Search, Edit3, Trash2, Smartphone, CreditCard, 
@@ -104,7 +104,7 @@ export function CustomersModule({ locationId, online }: { locationId: string; on
       text: `คุณแน่ใจหรือไม่ว่าต้องการลบข้อมูลลูกค้า "${customer.mainName}"?`,
       icon: 'warning',
       showCancelButton: true,
-      confirmButtonText: 'ลบข้อมูล',
+      confirmButtonText: 'ลบข้อมูล', customClass: { ...swalButtonClasses, confirmButton: 'bg-leaf text-white px-4 py-2 rounded-md font-bold mx-2' },
       cancelButtonText: 'ยกเลิก',
       confirmButtonColor: '#ef4444'
     });

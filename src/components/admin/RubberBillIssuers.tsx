@@ -45,7 +45,7 @@ export function RubberBillIssuers({ ownerUserId, locations, canResetAll = false 
       <label className="grid gap-1 text-sm font-semibold">สาขา<select aria-label="กรองสาขาเครื่องออกบิล" value={location} onChange={e => { setLocation(e.target.value); setPage(1); }} className="focus-ring h-10 rounded-md border border-black/15 px-3"><option value="">ทุกสาขา</option>{locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
       <label className="grid gap-1 text-sm font-semibold">สถานะ<select aria-label="กรองสถานะรหัสเครื่อง" value={status} onChange={e => { setStatus(e.target.value); setPage(1); }} className="focus-ring h-10 rounded-md border border-black/15 px-3"><option value="all">ทั้งหมด</option><option value="active">ใช้งาน</option><option value="retired">เลิกใช้งาน</option></select></label>
       <label className="grid gap-1 text-sm font-semibold">ค้นหา<input maxLength={160} value={draft} onChange={e => setDraft(e.target.value)} className="focus-ring h-10 rounded-md border border-black/15 px-3" placeholder="รหัส เบราว์เซอร์ หรือผู้ใช้" /></label>
-      <button type="submit" className="focus-ring h-10 rounded-md bg-leaf px-4 text-sm font-semibold text-white">ค้นหา</button>
+      <button type="submit" className="focus-ring h-10 rounded-md bg-commit px-4 text-sm font-semibold text-white">ค้นหา</button>
       <button type="button" onClick={() => void query.refetch()} disabled={query.isFetching} className="focus-ring h-10 rounded-md border border-black/15 px-3 text-sm disabled:opacity-50">โหลดใหม่</button>
     </form>
     {query.isError && <p role="alert" className="text-pretty text-sm text-danger">{query.error.message} <button type="button" onClick={() => void query.refetch()} className="focus-ring underline">ลองใหม่</button></p>}
@@ -61,7 +61,7 @@ export function RubberBillIssuers({ ownerUserId, locations, canResetAll = false 
     {target && <ModalShell nativeModal renderInPortal closeOnEscape role="alertdialog" title={`เลิกใช้งานรหัส ${target.code}?`} closeDisabled={saving} onClose={() => setTarget(null)}>
       <p className="mb-3 text-pretty text-sm">{target.locationName} · {target.browser} · {target.platform}</p>
       <p className="mb-4 text-pretty text-sm text-ink/65">มีผลทุกสาขาที่ใช้รหัสเครื่องนี้ ร่วมกับบิลยางและรับ–จ่าย บิลเดิมและงานค้างยังอยู่ เครื่องจะรับรหัสใหม่เมื่อกลับมาออนไลน์ การเลิกใช้รหัสไม่ระงับการเข้าสู่ระบบ</p>
-      <div className="flex gap-2"><button type="button" disabled={saving} onClick={() => void retire()} className="focus-ring h-10 rounded-md bg-leaf px-4 font-semibold text-white disabled:opacity-50">{saving ? "กำลังดำเนินการ..." : "ยืนยันเลิกใช้งาน"}</button><button type="button" disabled={saving} onClick={() => setTarget(null)} className="focus-ring h-10 rounded-md border border-black/15 px-4 disabled:opacity-50">ยกเลิก</button></div>
+      <div className="flex gap-2"><button type="button" disabled={saving} onClick={() => void retire()} className="focus-ring h-10 rounded-md bg-commit px-4 font-semibold text-white disabled:opacity-50">{saving ? "กำลังดำเนินการ..." : "ยืนยันเลิกใช้งาน"}</button><button type="button" disabled={saving} onClick={() => setTarget(null)} className="focus-ring h-10 rounded-md border border-black/15 px-4 disabled:opacity-50">ยกเลิก</button></div>
       {error && <p role="alert" className="mt-3 text-pretty text-sm text-danger">{error}</p>}
     </ModalShell>}
   </section>;

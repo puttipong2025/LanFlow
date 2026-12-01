@@ -51,7 +51,7 @@ export function AccountSecurityControls({ user, actorId, onUpdated, mode = "phon
     {message && <p role="status" className="text-pretty text-sm text-ink">{message}</p>}
     {confirmSms && <ModalShell title={required ? "ปิดข้อบังคับอนุมัติเบราว์เซอร์?" : "เปิดข้อบังคับอนุมัติเบราว์เซอร์?"} nativeModal renderInPortal role="alertdialog" closeDisabled={busy} onClose={() => setConfirmSms(false)}>
       <p className="mb-4 text-pretty text-sm">{required ? "ครั้งถัดไปใช้เบอร์โทรและรหัสผ่านเดิม ไม่บังคับออกจากระบบ" : "เซสชันเดิมทุกเครื่องจะใช้ต่อไม่ได้ ต้องเข้าสู่ระบบและรออนุมัติเบราว์เซอร์ใหม่ งานค้างยังอยู่"}</p>
-      <button type="button" disabled={busy} onClick={() => void save("sms")} className="focus-ring h-10 rounded-lg bg-river px-4 font-semibold text-white disabled:opacity-50">ยืนยัน</button>
+      <button type="button" disabled={busy} onClick={() => void save("sms")} className="focus-ring h-10 rounded-lg bg-commit px-4 font-semibold text-white disabled:opacity-50">ยืนยัน</button>
       {message && <p role="alert" className="mt-3 text-pretty text-sm">{message}</p>}
     </ModalShell>}
     {editing && <ModalShell title="เปลี่ยนเบอร์โทร" nativeModal renderInPortal role="alertdialog" closeDisabled={busy} onClose={() => { setEditing(false); setPassword(""); }}>
@@ -59,7 +59,7 @@ export function AccountSecurityControls({ user, actorId, onUpdated, mode = "phon
         <p className="text-pretty text-sm text-ink/60">ไม่ส่ง OTP ตอนเปลี่ยน บัญชีนี้ต้องเข้าสู่ระบบใหม่ทุกเครื่องด้วยเบอร์ใหม่และรหัสผ่านเดิม</p>
         <label className="grid gap-2 text-sm font-semibold">เบอร์โทรใหม่<input type="tel" autoComplete="tel" value={newPhone} onChange={(event) => setNewPhone(event.target.value)} required className="focus-ring h-10 rounded-lg border border-black/15 px-3 tabular-nums" /></label>
         {user.id === actorId && <label className="grid gap-2 text-sm font-semibold">รหัสผ่านปัจจุบัน<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required className="focus-ring h-10 rounded-lg border border-black/15 px-3" /></label>}
-        <button disabled={busy} className="focus-ring h-10 rounded-lg bg-river px-4 font-semibold text-white disabled:opacity-50">{busy ? "กำลังบันทึก..." : "ยืนยันเปลี่ยนเบอร์"}</button>
+        <button disabled={busy} className="focus-ring h-10 rounded-lg bg-commit px-4 font-semibold text-white disabled:opacity-50">{busy ? "กำลังบันทึก..." : "ยืนยันเปลี่ยนเบอร์"}</button>
         {message && <p role="alert" className="text-pretty text-sm">{message}</p>}
       </form>
     </ModalShell>}

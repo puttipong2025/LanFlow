@@ -3,11 +3,13 @@ import withReactContent from 'sweetalert2-react-content';
 
 const MySwal = withReactContent(Swal);
 
+export const swalButtonClasses = {
+  confirmButton: 'bg-commit text-white px-4 py-2 rounded-md font-bold mx-2',
+  cancelButton: 'bg-actionSecondary/90 text-white px-4 py-2 rounded-md font-bold mx-2'
+};
+
 export const appSwal = MySwal.mixin({
-  customClass: {
-    confirmButton: 'bg-leaf text-white px-4 py-2 rounded-md font-bold mx-2',
-    cancelButton: 'bg-gray-200 text-ink px-4 py-2 rounded-md font-bold mx-2'
-  },
+  customClass: swalButtonClasses,
   buttonsStyling: false
 });
 

@@ -13,69 +13,19 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 
-CREATE EXTENSION IF NOT EXISTS "pg_cron" WITH SCHEMA "pg_catalog";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pg_net" WITH SCHEMA "extensions";
-
-
-
-
-
-
 CREATE SCHEMA IF NOT EXISTS "private";
 
 
 ALTER SCHEMA "private" OWNER TO "postgres";
 
 
+CREATE SCHEMA IF NOT EXISTS "public";
+
+
+ALTER SCHEMA "public" OWNER TO "pg_database_owner";
+
+
 COMMENT ON SCHEMA "public" IS 'standard public schema';
-
-
-
-CREATE EXTENSION IF NOT EXISTS "btree_gist" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "moddatetime" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pg_stat_statements" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pgcrypto" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "supabase_vault" WITH SCHEMA "vault";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA "extensions";
-
-
-
 
 
 
@@ -1871,7 +1821,7 @@ CREATE OR REPLACE FUNCTION "private"."calculate_dashboard_summary"("p_location_i
 
     select 'expense', e.work_total, true, true,
       (e.verified_at at time zone 'Asia/Bangkok')::date
-    from public.rubber_exports e
+    from private.rubber_export_financial_source e
     where e.location_id = p_location_id
       and e.status = 'verified'
       and e.expense_destination = 'branch'
@@ -2765,6 +2715,19 @@ CREATE OR REPLACE FUNCTION "private"."cash_count_start_blockers"("p_location_id"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
+  select * from private.cash_count_start_blockers_before_rex_payment(p_location_id,p_cutoff_at)
+  union all select 'rex_payment_pending',count(*) from public.rubber_export_payments
+    where location_id=p_location_id and payment_status='pending' and pending_at<=p_cutoff_at having count(*)>0;
+$$;
+
+
+ALTER FUNCTION "private"."cash_count_start_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."cash_count_start_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) RETURNS TABLE("blocker_key" "text", "item_count" bigint)
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
   with blocker_counts as (
     select blockers.blocker_key, blockers.item_count
     from private.report_creation_blockers(p_location_id, p_cutoff_at) blockers
@@ -2797,7 +2760,7 @@ CREATE OR REPLACE FUNCTION "private"."cash_count_start_blockers"("p_location_id"
 $$;
 
 
-ALTER FUNCTION "private"."cash_count_start_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
+ALTER FUNCTION "private"."cash_count_start_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."cash_count_total"("p_counts" "jsonb") RETURNS numeric
@@ -4601,7 +4564,7 @@ begin
     ));
   elsif p_source_type = 'rubber_export' then
     select * into v_row
-    from public.rubber_exports
+    from private.rubber_export_financial_source
     where id = p_source_id;
 
     if not found
@@ -5985,6 +5948,25 @@ $$;
 ALTER FUNCTION "private"."guard_reported_transfer_item"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."guard_rex_payment_source"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare p public.rubber_export_payments;
+begin
+  if tg_op='DELETE' or (old.status='verified' and new.status='draft') then
+    select * into p from public.rubber_export_payments where export_id=old.id;
+    if p.payment_status='paid' or exists(select 1 from public.rubber_export_payment_cancel_requests
+      where export_id=old.id and request_status='pending') then raise exception 'REX_CONFLICT: ต้องยกเลิกการจ่ายก่อนย้อนหรือลบ REX'; end if;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end $$;
+
+
+ALTER FUNCTION "private"."guard_rex_payment_source"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."guard_rubber_export_state"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -6739,7 +6721,7 @@ begin
       'relationLockReason', 'รายการนี้มาจากรายการส่งออกยาง ต้องเปิดหรือจัดการที่โมดูลส่งออกยางต้นทาง',
       'reportLockNo', public.report_lock_no(e)
     )) into v_result
-    from public.rubber_exports e where e.id = p_source_id and e.location_id = p_location_id;
+    from private.rubber_export_financial_source e where e.id = p_source_id and e.location_id = p_location_id;
 
   elsif p_source_kind = 'rubber_daily' then
     select jsonb_strip_nulls(jsonb_build_object(
@@ -7183,6 +7165,53 @@ $$;
 
 ALTER FUNCTION "private"."lock_report_locations"("p_location_ids" "uuid"[]) OWNER TO "postgres";
 
+SET default_tablespace = '';
+
+SET default_table_access_method = "heap";
+
+
+CREATE TABLE IF NOT EXISTS "public"."rubber_export_payments" (
+    "export_id" "uuid" NOT NULL,
+    "location_id" "uuid" NOT NULL,
+    "contract_version" smallint DEFAULT 1 NOT NULL,
+    "payment_status" "text" NOT NULL,
+    "revision" integer DEFAULT 1 NOT NULL,
+    "pending_at" timestamp with time zone,
+    "paid_at" timestamp with time zone,
+    "paid_by_user_id" "uuid",
+    "paid_by_name" "text",
+    CONSTRAINT "rubber_export_payments_check" CHECK (((("payment_status" = 'paid'::"text") AND ("paid_at" IS NOT NULL) AND ("paid_by_user_id" IS NOT NULL) AND (NULLIF("btrim"("paid_by_name"), ''::"text") IS NOT NULL) AND ("pending_at" IS NOT NULL)) OR (("payment_status" <> 'paid'::"text") AND ("paid_at" IS NULL) AND ("paid_by_user_id" IS NULL) AND ("paid_by_name" IS NULL)))),
+    CONSTRAINT "rubber_export_payments_check1" CHECK ((("payment_status" <> 'pending'::"text") OR ("pending_at" IS NOT NULL))),
+    CONSTRAINT "rubber_export_payments_contract_version_check" CHECK (("contract_version" = 1)),
+    CONSTRAINT "rubber_export_payments_payment_status_check" CHECK (("payment_status" = ANY (ARRAY['none'::"text", 'pending'::"text", 'paid'::"text"]))),
+    CONSTRAINT "rubber_export_payments_revision_check" CHECK (("revision" > 0))
+);
+
+
+ALTER TABLE "public"."rubber_export_payments" OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."lock_rubber_export_payment"("p_export_id" "uuid") RETURNS "public"."rubber_export_payments"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare e public.rubber_exports; p public.rubber_export_payments;
+begin
+  select * into e from public.rubber_exports where id=p_export_id;
+  if not private.is_active_user() or not private.can_access_location(e.location_id) then raise exception 'REX_FORBIDDEN: ไม่มีสิทธิ์รับ–จ่ายของสาขานี้'; end if;
+  perform private.lock_report_locations(array[e.location_id]);
+  begin select * into e from public.rubber_exports where id=p_export_id for update nowait;
+       exception when lock_not_available then raise exception 'REX_CONFLICT: รายการกำลังถูกใช้งาน กรุณาลองใหม่'; end;
+  if e.id is null or not private.can_access_location(e.location_id) then raise exception 'REX_FORBIDDEN: ไม่มีสิทธิ์รับ–จ่ายของสาขานี้'; end if;
+  select * into p from public.rubber_export_payments where export_id=e.id for update;
+  if p.export_id is null or e.status<>'verified' or e.expense_destination<>'branch' or e.work_total<=0 then
+    raise exception 'REX_CONFLICT: รายการนี้ไม่อยู่ในวงจรยืนยันจ่าย'; end if;
+  return p;
+end $$;
+
+
+ALTER FUNCTION "private"."lock_rubber_export_payment"("p_export_id" "uuid") OWNER TO "postgres";
+
 
 CREATE OR REPLACE FUNCTION "private"."mark_branch_bonus_source_gap"("p_location" "uuid", "p_day" "date", "p_kind" "text") RETURNS "void"
     LANGUAGE "sql" SECURITY DEFINER
@@ -7279,10 +7308,6 @@ $$;
 
 
 ALTER FUNCTION "private"."money_history_source_creator"("p_type" "text", "p_id" "uuid") OWNER TO "postgres";
-
-SET default_tablespace = '';
-
-SET default_table_access_method = "heap";
 
 
 CREATE TABLE IF NOT EXISTS "public"."money_transfers" (
@@ -9334,6 +9359,23 @@ $$;
 ALTER FUNCTION "private"."reconcile_dashboard_money_source"("p_source_type" "text", "p_source_id" "uuid", "p_actor_user_id" "uuid", "p_actor_name" "text", "p_emit_events" boolean) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."reconcile_rubber_export_payment"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare e uuid; loc uuid;
+begin
+  e:=case when tg_op='DELETE' then old.export_id else new.export_id end;
+  loc:=case when tg_op='DELETE' then old.location_id else new.location_id end;
+  perform private.reconcile_dashboard_money_source('rubber_export',e,auth.uid(),null,true);
+  perform private.mark_dashboard_dirty(loc);
+  return null;
+end $$;
+
+
+ALTER FUNCTION "private"."reconcile_rubber_export_payment"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."reject_expired_approval_request_replay"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -9465,6 +9507,19 @@ CREATE OR REPLACE FUNCTION "private"."report_creation_blockers"("p_location_id" 
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
+  select * from private.report_creation_blockers_before_rex_payment(p_location_id,p_cutoff_at)
+  union all select 'rex_payment_cancel_pending',count(*) from public.rubber_export_payment_cancel_requests
+    where location_id=p_location_id and request_status='pending' and created_at<=p_cutoff_at having count(*)>0;
+$$;
+
+
+ALTER FUNCTION "private"."report_creation_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."report_creation_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) RETURNS TABLE("blocker_key" "text", "item_count" bigint)
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
   with blocker_rows as (
     select 'rubber_bill_pending'::text as blocker_key, blocker_id
     from private.rubber_bill_report_blockers(p_location_id, p_cutoff_at)
@@ -9516,7 +9571,7 @@ CREATE OR REPLACE FUNCTION "private"."report_creation_blockers"("p_location_id" 
 $$;
 
 
-ALTER FUNCTION "private"."report_creation_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
+ALTER FUNCTION "private"."report_creation_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."report_income_expense_period_rows"("p_report_id" "uuid") RETURNS TABLE("tx_date" "date", "number" "text", "entry_type" "text", "title" "text", "amount" numeric, "sort_key" "text")
@@ -9732,7 +9787,7 @@ CREATE OR REPLACE FUNCTION "private"."report_income_expense_period_rows_before_w
     e.work_total,
     '55-' || e.id::text
   from public.report_items i
-  join public.rubber_exports e on e.id = i.entity_id
+  join private.rubber_export_financial_source e on e.id = i.entity_id
   where i.report_id = p_report_id
     and i.entity_type = 'rubber_export'
     and e.work_total > 0
@@ -9885,7 +9940,7 @@ CREATE OR REPLACE FUNCTION "private"."reportable_items_before_time_payroll_payme
     union all
 
     select 'rubber_export', e.id, e.verified_at
-    from public.rubber_exports e
+    from private.rubber_export_financial_source e
     where e.location_id = p_location_id
       and e.status = 'verified'
       and e.expense_destination = 'branch'
@@ -10061,6 +10116,21 @@ $$;
 
 
 ALTER FUNCTION "private"."reserve_rubber_bill_ocr_source"("p_payload" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."reset_rex_payment_draft"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  if old.status='verified' and new.status='draft' then
+    update public.rubber_export_payments set payment_status='none',revision=revision+1,pending_at=null where export_id=new.id;
+  end if;
+  return null;
+end $$;
+
+
+ALTER FUNCTION "private"."reset_rex_payment_draft"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."reset_rubber_price_allowances"("p_now" timestamp with time zone DEFAULT "clock_timestamp"()) RETURNS "jsonb"
@@ -14354,6 +14424,31 @@ end $_$;
 ALTER FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_input" "jsonb", "p_expected" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."confirm_rubber_export_payment"("p_export_id" "uuid", "p_expected_revision" integer) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare p public.rubber_export_payments; actor text;
+begin
+  p:=private.lock_rubber_export_payment(p_export_id);
+  if p_expected_revision is null then raise exception 'REX_INVALID: ข้อมูลยืนยันจ่ายไม่ครบ'; end if;
+  if p.payment_status='paid' and p.revision::bigint=p_expected_revision::bigint+1 then
+    return jsonb_build_object('id',p_export_id,'status','paid','revision',p.revision); end if;
+  if p.revision<>p_expected_revision or p.payment_status<>'pending' then raise exception 'REX_CONFLICT: รายการเปลี่ยนแล้ว กรุณาโหลดใหม่'; end if;
+  if exists(select 1 from public.rubber_export_payment_cancel_requests where export_id=p_export_id and request_status='pending') then
+    raise exception 'REX_CONFLICT: รายการมีคำขอค้าง'; end if;
+  if private.active_report_no('rubber_export',p_export_id) is not null then
+    perform private.raise_report_lock(private.active_report_no('rubber_export',p_export_id)); end if;
+  select name into actor from public.profiles where id=auth.uid();
+  update public.rubber_export_payments set payment_status='paid',revision=revision+1,paid_at=clock_timestamp(),
+    paid_by_user_id=auth.uid(),paid_by_name=actor where export_id=p_export_id returning * into p;
+  return jsonb_build_object('id',p_export_id,'status','paid','revision',p.revision);
+end $$;
+
+
+ALTER FUNCTION "public"."confirm_rubber_export_payment"("p_export_id" "uuid", "p_expected_revision" integer) OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -16653,6 +16748,43 @@ $$;
 ALTER FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."decide_rubber_export_payment_cancel"("p_request_id" "uuid", "p_decision" "text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare r public.rubber_export_payment_cancel_requests; p public.rubber_export_payments; actor text;
+begin
+  if not private.can_delete_reports() then raise exception 'REX_FORBIDDEN: ไม่มีสิทธิ์อนุมัติ'; end if;
+  if p_decision is null or p_decision not in ('approved','rejected') then raise exception 'REX_INVALID: คำตัดสินไม่ถูกต้อง'; end if;
+  select * into r from public.rubber_export_payment_cancel_requests where id=p_request_id;
+  if r.id is null then raise exception 'REX_NOT_FOUND: ไม่พบคำขอ'; end if;
+  perform private.lock_report_locations(array[r.location_id]);
+     if not private.can_delete_reports() then raise exception 'REX_FORBIDDEN: ไม่มีสิทธิ์อนุมัติ'; end if;
+  select * into r from public.rubber_export_payment_cancel_requests where id=p_request_id;
+     if r.id is null then raise exception 'REX_NOT_FOUND: ไม่พบคำขอ'; end if;
+     if r.request_status<>'pending' then
+    if r.request_status=p_decision then return jsonb_build_object('id',r.id,'status',r.request_status); end if;
+    raise exception 'REX_CONFLICT: คำขอสิ้นสุดแล้ว'; end if;
+  p:=private.lock_rubber_export_payment(r.export_id);
+  select * into r from public.rubber_export_payment_cancel_requests where id=p_request_id for update;
+  if r.request_status<>'pending' or p.payment_status<>'paid' or p.revision<>r.payment_revision then
+    raise exception 'REX_CONFLICT: รายการเปลี่ยนแล้ว กรุณาโหลดใหม่'; end if;
+  if private.active_report_no('rubber_export',r.export_id) is not null then
+    perform private.raise_report_lock(private.active_report_no('rubber_export',r.export_id)); end if;
+  select name into actor from public.profiles where id=auth.uid();
+  update public.rubber_export_payment_cancel_requests set request_status=p_decision,decided_by_user_id=auth.uid(),
+    decided_by_name=actor,decided_at=clock_timestamp() where id=r.id;
+  if p_decision='approved' then
+    update public.rubber_export_payments set payment_status='pending',revision=revision+1,pending_at=clock_timestamp(),
+      paid_at=null,paid_by_user_id=null,paid_by_name=null where export_id=r.export_id;
+  end if;
+  return jsonb_build_object('id',r.id,'status',p_decision);
+end $$;
+
+
+ALTER FUNCTION "public"."decide_rubber_export_payment_cancel"("p_request_id" "uuid", "p_decision" "text") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."decide_stock_entry_delete_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO 'public'
@@ -18714,21 +18846,19 @@ CREATE OR REPLACE FUNCTION "public"."get_actionable_badge_counts"() RETURNS TABL
     SET "search_path" TO ''
     AS $$
   with counts as (
-    select * from public.get_actionable_badge_counts_before_rubber_queue()
+    select * from public.get_actionable_badge_counts_before_rex_payment()
     union all
-    select j.location_id,'rubber'::text,count(*)::bigint
-    from private.rubber_queue_jobs j
-    where j.state<>'done' and private.can_access_business_modules() and public.can_access_location(j.location_id)
-      and exists(select 1 from public.locations l where l.id=j.location_id and l.is_active)
-      and not exists(
-        select 1 from private.rubber_bill_current_work_items(j.location_id) w
-        where (w.work_kind='unpriced' or (private.can_approve_rubber_bills(j.location_id) and w.work_kind='pending_approval'))
-          and (w.bill_id in(select b.id from public.rubber_bills b where b.location_id=j.location_id and b.client_temp_id=j.client_temp_id)
-            or (j.target_request_id is not null and w.work_identity like '%'||j.target_request_id::text)))
-    group by j.location_id
-  )
-  select counts.location_id,counts.module_id,sum(counts.item_count)::bigint
-  from counts group by counts.location_id,counts.module_id order by counts.location_id,counts.module_id
+    select p.location_id,'cash',count(*) from public.rubber_export_payments p
+    join public.locations l on l.id=p.location_id and l.is_active
+    where p.payment_status='pending' and private.is_active_user() and private.can_access_location(p.location_id)
+    group by p.location_id
+    union all
+    select r.location_id,'cash',count(*) from public.rubber_export_payment_cancel_requests r
+    join public.locations l on l.id=r.location_id and l.is_active
+    where r.request_status='pending' and private.can_delete_reports() and private.can_access_location(r.location_id)
+    group by r.location_id
+  ) select counts.location_id,counts.module_id,sum(counts.item_count)::bigint from counts
+    group by counts.location_id,counts.module_id;
 $$;
 
 
@@ -18816,6 +18946,32 @@ $$;
 
 
 ALTER FUNCTION "public"."get_actionable_badge_counts_before_payment_bundles"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_actionable_badge_counts_before_rex_payment"() RETURNS TABLE("location_id" "uuid", "module_id" "text", "item_count" bigint)
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  with counts as (
+    select * from public.get_actionable_badge_counts_before_rubber_queue()
+    union all
+    select j.location_id,'rubber'::text,count(*)::bigint
+    from private.rubber_queue_jobs j
+    where j.state<>'done' and private.can_access_business_modules() and public.can_access_location(j.location_id)
+      and exists(select 1 from public.locations l where l.id=j.location_id and l.is_active)
+      and not exists(
+        select 1 from private.rubber_bill_current_work_items(j.location_id) w
+        where (w.work_kind='unpriced' or (private.can_approve_rubber_bills(j.location_id) and w.work_kind='pending_approval'))
+          and (w.bill_id in(select b.id from public.rubber_bills b where b.location_id=j.location_id and b.client_temp_id=j.client_temp_id)
+            or (j.target_request_id is not null and w.work_identity like '%'||j.target_request_id::text)))
+    group by j.location_id
+  )
+  select counts.location_id,counts.module_id,sum(counts.item_count)::bigint
+  from counts group by counts.location_id,counts.module_id order by counts.location_id,counts.module_id
+$$;
+
+
+ALTER FUNCTION "public"."get_actionable_badge_counts_before_rex_payment"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_actionable_badge_counts_before_rubber_queue"() RETURNS TABLE("location_id" "uuid", "module_id" "text", "item_count" bigint)
@@ -19955,7 +20111,7 @@ begin
         e.created_by_name,
         true,
         true
-      from public.rubber_exports e
+      from private.rubber_export_financial_source e
       where e.location_id = p_location_id
         and e.status = 'verified'
         and e.expense_destination = 'branch'
@@ -20728,7 +20884,7 @@ begin
           'relationLabel', 'ส่งออกยาง',
           'relationLockReason', 'รายการนี้มาจากรายการส่งออกยาง ต้องเปิดหรือจัดการที่โมดูลส่งออกยางต้นทาง'
         )
-      from public.rubber_exports e
+      from private.rubber_export_financial_source e
       where e.location_id = p_location_id
         and e.status = 'verified'
         and e.expense_destination = 'branch'
@@ -20957,7 +21113,7 @@ begin
       select * from (
         select 'rubber_export', e.id, null::date,
           (e.verified_at at time zone 'Asia/Bangkok')::date d, 'rubber-export-expense:' || e.id::text k
-        from public.rubber_exports e
+        from private.rubber_export_financial_source e
         where e.location_id = p_location_id and e.status = 'verified'
           and e.expense_destination = 'branch' and e.work_total > 0
           and (v_cursor_date is null or ((e.verified_at at time zone 'Asia/Bangkok')::date,
@@ -21759,7 +21915,7 @@ begin
           'relationLockReason', 'รายการนี้มาจากรายการส่งออกยาง ต้องเปิดหรือจัดการที่โมดูลส่งออกยางต้นทาง',
           'reportLockNo', public.report_lock_no(e)
         ))
-      from public.rubber_exports e
+      from private.rubber_export_financial_source e
       where e.location_id = p_location_id and e.status = 'verified'
         and e.expense_destination = 'branch' and e.work_total > 0
 
@@ -23732,6 +23888,55 @@ $$;
 
 
 ALTER FUNCTION "public"."get_rubber_export_page_ids"("p_location_id" "uuid", "p_view" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_search" "text", "p_subfilter" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_rubber_export_payment_detail"("p_export_id" "uuid") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare e public.rubber_exports; p public.rubber_export_payments; items jsonb; request_id uuid;
+begin
+  select * into e from public.rubber_exports where id=p_export_id;
+     if e.id is null then raise exception 'REX_NOT_FOUND: ไม่พบรายการยืนยันจ่าย'; end if;
+  if not private.is_active_user() or not private.can_access_location(e.location_id) then raise exception 'REX_FORBIDDEN: ไม่มีสิทธิ์สาขานี้'; end if;
+  select * into p from public.rubber_export_payments where export_id=e.id;
+  if e.status<>'verified' or e.expense_destination<>'branch' or e.work_total<=0 or (p.export_id is not null and p.payment_status not in ('pending','paid')) then
+    raise exception 'REX_NOT_FOUND: ไม่พบรายการยืนยันจ่าย'; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('id',i.id,'billNo',i.bill_no,'customerName',i.customer_name,
+    'netWeight',i.net_weight,'rubberValueAmount',i.rubber_value_amount) order by i.bill_date,i.id),'[]'::jsonb)
+    into items from public.rubber_export_items i where export_id=e.id;
+  select id into request_id from public.rubber_export_payment_cancel_requests where export_id=e.id and request_status='pending';
+  return jsonb_build_object('id',e.id,'exportNo',e.export_no,'locationId',e.location_id,
+    'locationName',(select name from public.locations where id=e.location_id),'workRate',e.work_rate,
+    'otherOperatingCost',e.other_operating_cost,'workTotal',e.work_total,'items',items,
+    'paymentStatus',coalesce(p.payment_status,'legacy'),'revision',coalesce(p.revision,0),'paidAt',p.paid_at,'paidByName',p.paid_by_name,
+    'cancelRequestId',request_id,'reportLockNo',private.active_report_no('rubber_export',e.id));
+end $$;
+
+
+ALTER FUNCTION "public"."get_rubber_export_payment_detail"("p_export_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_rubber_export_payment_workspace"("p_location_id" "uuid", "p_page" integer DEFAULT 1) RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare rows jsonb; requests jsonb; total bigint;
+begin
+  if not private.is_active_user() or not private.can_access_location(p_location_id) then raise exception 'REX_FORBIDDEN: ไม่มีสิทธิ์สาขานี้'; end if;
+  if p_page is null or p_page<1 or p_page>100000 then raise exception 'REX_INVALID: หน้าไม่ถูกต้อง'; end if;
+  select count(*) into total from public.rubber_export_payments p where location_id=p_location_id and payment_status='pending';
+  select coalesce(jsonb_agg(to_jsonb(q) order by q.pending_at,q.export_id),'[]'::jsonb) into rows from (
+    select p.*,e.export_no,e.work_total from public.rubber_export_payments p join public.rubber_exports e on e.id=p.export_id
+    where p.location_id=p_location_id and p.payment_status='pending' order by p.pending_at,p.export_id limit 20 offset (p_page-1)*20
+  ) q;
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.created_at,r.id),'[]'::jsonb) into requests
+    from public.rubber_export_payment_cancel_requests r where location_id=p_location_id and request_status='pending';
+  return jsonb_build_object('rows',rows,'total',total,'requests',requests,'canApprove',private.can_delete_reports());
+end $$;
+
+
+ALTER FUNCTION "public"."get_rubber_export_payment_workspace"("p_location_id" "uuid", "p_page" integer) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_rubber_export_work_transfer_ids"("p_export_ids" "uuid"[]) RETURNS "uuid"[]
@@ -26029,6 +26234,141 @@ $$;
 ALTER FUNCTION "public"."replace_time_tracking_segments"("p_profile_id" "uuid", "p_selections" "jsonb", "p_full_snapshot" "jsonb", "p_comment" "text") OWNER TO "postgres";
 
 
+CREATE TABLE IF NOT EXISTS "public"."rubber_exports" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "export_no" "text" NOT NULL,
+    "export_date" "date" NOT NULL,
+    "sequence_no" integer NOT NULL,
+    "location_id" "uuid" NOT NULL,
+    "status" "text" DEFAULT 'draft'::"text" NOT NULL,
+    "previous_status" "text",
+    "original_weight_total" numeric(14,2) NOT NULL,
+    "paid_total" numeric(14,2) NOT NULL,
+    "average_price" numeric(14,2) NOT NULL,
+    "current_weight" numeric(14,2),
+    "weight_loss_percent" numeric(8,2),
+    "work_rate" numeric(14,2),
+    "other_operating_cost" numeric(14,2) DEFAULT 0 NOT NULL,
+    "work_total" numeric(14,2),
+    "expense_destination" "text",
+    "created_by_user_id" "uuid" NOT NULL,
+    "created_by_name" "text" NOT NULL,
+    "created_by_phone" "text" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "verified_by_user_id" "uuid",
+    "verified_by_name" "text",
+    "verified_by_phone" "text",
+    "verified_at" timestamp with time zone,
+    "deleted_by_user_id" "uuid",
+    "deleted_by_name" "text",
+    "deleted_by_phone" "text",
+    "deleted_at" timestamp with time zone,
+    "age_cutoff_at" timestamp with time zone,
+    "average_age_hours" numeric(14,2),
+    "oldest_age_hours" numeric(14,2),
+    "estimated_age_item_count" integer,
+    "sold_out_at" timestamp with time zone,
+    "sold_out_by_user_id" "uuid",
+    "sold_out_by_name" "text",
+    "rubber_value_total" numeric(14,2) NOT NULL,
+    CONSTRAINT "rubber_exports_age_snapshot_check" CHECK ((((("status" = 'verified'::"text") OR (("status" = 'deleted'::"text") AND ("previous_status" = 'verified'::"text"))) AND ("age_cutoff_at" IS NOT NULL) AND ("average_age_hours" IS NOT NULL) AND ("oldest_age_hours" IS NOT NULL) AND ("estimated_age_item_count" IS NOT NULL)) OR ((("status" = 'draft'::"text") OR (("status" = 'deleted'::"text") AND ("previous_status" = 'draft'::"text"))) AND ("age_cutoff_at" IS NULL) AND ("average_age_hours" IS NULL) AND ("oldest_age_hours" IS NULL) AND ("estimated_age_item_count" IS NULL)))),
+    CONSTRAINT "rubber_exports_age_values_check" CHECK (((("average_age_hours" IS NULL) OR ("average_age_hours" >= (0)::numeric)) AND (("oldest_age_hours" IS NULL) OR ("oldest_age_hours" >= (0)::numeric)) AND (("estimated_age_item_count" IS NULL) OR ("estimated_age_item_count" >= 0)))),
+    CONSTRAINT "rubber_exports_average_price_check" CHECK (("average_price" > (0)::numeric)),
+    CONSTRAINT "rubber_exports_check" CHECK ((("current_weight" IS NULL) OR (("current_weight" > (0)::numeric) AND ("current_weight" <= "original_weight_total")))),
+    CONSTRAINT "rubber_exports_check1" CHECK (((("status" = 'draft'::"text") AND ("previous_status" IS NULL) AND ("verified_at" IS NULL) AND ("expense_destination" IS NULL)) OR (("status" = 'verified'::"text") AND ("previous_status" IS NULL) AND ("current_weight" IS NOT NULL) AND ("work_rate" IS NOT NULL) AND ("work_total" IS NOT NULL) AND ("expense_destination" IS NOT NULL) AND ("verified_by_user_id" IS NOT NULL) AND ("verified_at" IS NOT NULL)) OR (("status" = 'deleted'::"text") AND ("previous_status" IS NOT NULL) AND ("deleted_by_user_id" IS NOT NULL) AND ("deleted_at" IS NOT NULL)))),
+    CONSTRAINT "rubber_exports_expense_destination_check" CHECK (("expense_destination" = ANY (ARRAY['branch'::"text", 'external'::"text", 'off_system'::"text"]))),
+    CONSTRAINT "rubber_exports_original_weight_total_check" CHECK (("original_weight_total" > (0)::numeric)),
+    CONSTRAINT "rubber_exports_other_operating_cost_check" CHECK (("other_operating_cost" >= (0)::numeric)),
+    CONSTRAINT "rubber_exports_paid_total_check" CHECK (("paid_total" >= (0)::numeric)),
+    CONSTRAINT "rubber_exports_previous_status_check" CHECK (("previous_status" = ANY (ARRAY['draft'::"text", 'verified'::"text"]))),
+    CONSTRAINT "rubber_exports_rubber_value_total_check" CHECK (("rubber_value_total" > (0)::numeric)),
+    CONSTRAINT "rubber_exports_sequence_no_check" CHECK (("sequence_no" > 0)),
+    CONSTRAINT "rubber_exports_sold_out_snapshot_check" CHECK (((("sold_out_at" IS NULL) AND ("sold_out_by_user_id" IS NULL) AND ("sold_out_by_name" IS NULL)) OR (("status" = 'verified'::"text") AND ("sold_out_at" IS NOT NULL) AND ("sold_out_by_user_id" IS NOT NULL) AND (NULLIF("btrim"("sold_out_by_name"), ''::"text") IS NOT NULL)))),
+    CONSTRAINT "rubber_exports_status_check" CHECK (("status" = ANY (ARRAY['draft'::"text", 'verified'::"text", 'deleted'::"text"]))),
+    CONSTRAINT "rubber_exports_weight_loss_percent_check" CHECK ((("weight_loss_percent" IS NULL) OR ("weight_loss_percent" >= (0)::numeric))),
+    CONSTRAINT "rubber_exports_work_rate_check" CHECK ((("work_rate" IS NULL) OR ("work_rate" >= (0)::numeric))),
+    CONSTRAINT "rubber_exports_work_total_check" CHECK ((("work_total" IS NULL) OR ("work_total" >= (0)::numeric)))
+);
+
+
+ALTER TABLE "public"."rubber_exports" OWNER TO "postgres";
+
+
+COMMENT ON COLUMN "public"."rubber_exports"."paid_total" IS 'Sum of immutable legacy paid/carry item snapshots; retained for compatibility and reference, never a Rubber Export cost basis.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_exports"."average_price" IS 'Immutable average rubber cost: rubber_value_total divided by original_weight_total.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_exports"."sold_out_at" IS 'Current reversible sold-out marker; null means the verified export remains receivable.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_exports"."rubber_value_total" IS 'Immutable selected-bill rubber value snapshot; distinct from actual paid_total.';
+
+
+
+CREATE OR REPLACE VIEW "private"."rubber_export_financial_source" AS
+ SELECT "e"."id",
+    "e"."export_no",
+    "e"."export_date",
+    "e"."sequence_no",
+    "e"."location_id",
+    "e"."status",
+    "e"."previous_status",
+    "e"."original_weight_total",
+    "e"."paid_total",
+    "e"."average_price",
+    "e"."current_weight",
+    "e"."weight_loss_percent",
+    "e"."work_rate",
+    "e"."other_operating_cost",
+    "e"."work_total",
+    "e"."expense_destination",
+    "e"."created_by_user_id",
+    "e"."created_by_name",
+    "e"."created_by_phone",
+    "e"."created_at",
+    "e"."verified_by_user_id",
+    "e"."verified_by_name",
+    "e"."verified_by_phone",
+        CASE
+            WHEN ("p"."export_id" IS NULL) THEN "e"."verified_at"
+            ELSE "p"."paid_at"
+        END AS "verified_at",
+    "e"."deleted_by_user_id",
+    "e"."deleted_by_name",
+    "e"."deleted_by_phone",
+    "e"."deleted_at",
+    "e"."age_cutoff_at",
+    "e"."average_age_hours",
+    "e"."oldest_age_hours",
+    "e"."estimated_age_item_count",
+    "e"."sold_out_at",
+    "e"."sold_out_by_user_id",
+    "e"."sold_out_by_name",
+    "e"."rubber_value_total"
+   FROM ("public"."rubber_exports" "e"
+     LEFT JOIN "public"."rubber_export_payments" "p" ON (("p"."export_id" = "e"."id")))
+  WHERE (("p"."export_id" IS NULL) OR ("p"."payment_status" = 'paid'::"text"));
+
+
+ALTER VIEW "private"."rubber_export_financial_source" OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "private"."rubber_export_financial_source") RETURNS "text"
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select private.active_report_no('rubber_export',source_row.id);
+$$;
+
+
+ALTER FUNCTION "public"."report_lock_no"("source_row" "private"."rubber_export_financial_source") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "public"."financial_transactions") RETURNS "text"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public', 'private'
@@ -26284,82 +26624,6 @@ CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "public"."rubb
 ALTER FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS "public"."rubber_exports" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "export_no" "text" NOT NULL,
-    "export_date" "date" NOT NULL,
-    "sequence_no" integer NOT NULL,
-    "location_id" "uuid" NOT NULL,
-    "status" "text" DEFAULT 'draft'::"text" NOT NULL,
-    "previous_status" "text",
-    "original_weight_total" numeric(14,2) NOT NULL,
-    "paid_total" numeric(14,2) NOT NULL,
-    "average_price" numeric(14,2) NOT NULL,
-    "current_weight" numeric(14,2),
-    "weight_loss_percent" numeric(8,2),
-    "work_rate" numeric(14,2),
-    "other_operating_cost" numeric(14,2) DEFAULT 0 NOT NULL,
-    "work_total" numeric(14,2),
-    "expense_destination" "text",
-    "created_by_user_id" "uuid" NOT NULL,
-    "created_by_name" "text" NOT NULL,
-    "created_by_phone" "text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "verified_by_user_id" "uuid",
-    "verified_by_name" "text",
-    "verified_by_phone" "text",
-    "verified_at" timestamp with time zone,
-    "deleted_by_user_id" "uuid",
-    "deleted_by_name" "text",
-    "deleted_by_phone" "text",
-    "deleted_at" timestamp with time zone,
-    "age_cutoff_at" timestamp with time zone,
-    "average_age_hours" numeric(14,2),
-    "oldest_age_hours" numeric(14,2),
-    "estimated_age_item_count" integer,
-    "sold_out_at" timestamp with time zone,
-    "sold_out_by_user_id" "uuid",
-    "sold_out_by_name" "text",
-    "rubber_value_total" numeric(14,2) NOT NULL,
-    CONSTRAINT "rubber_exports_age_snapshot_check" CHECK ((((("status" = 'verified'::"text") OR (("status" = 'deleted'::"text") AND ("previous_status" = 'verified'::"text"))) AND ("age_cutoff_at" IS NOT NULL) AND ("average_age_hours" IS NOT NULL) AND ("oldest_age_hours" IS NOT NULL) AND ("estimated_age_item_count" IS NOT NULL)) OR ((("status" = 'draft'::"text") OR (("status" = 'deleted'::"text") AND ("previous_status" = 'draft'::"text"))) AND ("age_cutoff_at" IS NULL) AND ("average_age_hours" IS NULL) AND ("oldest_age_hours" IS NULL) AND ("estimated_age_item_count" IS NULL)))),
-    CONSTRAINT "rubber_exports_age_values_check" CHECK (((("average_age_hours" IS NULL) OR ("average_age_hours" >= (0)::numeric)) AND (("oldest_age_hours" IS NULL) OR ("oldest_age_hours" >= (0)::numeric)) AND (("estimated_age_item_count" IS NULL) OR ("estimated_age_item_count" >= 0)))),
-    CONSTRAINT "rubber_exports_average_price_check" CHECK (("average_price" > (0)::numeric)),
-    CONSTRAINT "rubber_exports_check" CHECK ((("current_weight" IS NULL) OR (("current_weight" > (0)::numeric) AND ("current_weight" <= "original_weight_total")))),
-    CONSTRAINT "rubber_exports_check1" CHECK (((("status" = 'draft'::"text") AND ("previous_status" IS NULL) AND ("verified_at" IS NULL) AND ("expense_destination" IS NULL)) OR (("status" = 'verified'::"text") AND ("previous_status" IS NULL) AND ("current_weight" IS NOT NULL) AND ("work_rate" IS NOT NULL) AND ("work_total" IS NOT NULL) AND ("expense_destination" IS NOT NULL) AND ("verified_by_user_id" IS NOT NULL) AND ("verified_at" IS NOT NULL)) OR (("status" = 'deleted'::"text") AND ("previous_status" IS NOT NULL) AND ("deleted_by_user_id" IS NOT NULL) AND ("deleted_at" IS NOT NULL)))),
-    CONSTRAINT "rubber_exports_expense_destination_check" CHECK (("expense_destination" = ANY (ARRAY['branch'::"text", 'external'::"text", 'off_system'::"text"]))),
-    CONSTRAINT "rubber_exports_original_weight_total_check" CHECK (("original_weight_total" > (0)::numeric)),
-    CONSTRAINT "rubber_exports_other_operating_cost_check" CHECK (("other_operating_cost" >= (0)::numeric)),
-    CONSTRAINT "rubber_exports_paid_total_check" CHECK (("paid_total" >= (0)::numeric)),
-    CONSTRAINT "rubber_exports_previous_status_check" CHECK (("previous_status" = ANY (ARRAY['draft'::"text", 'verified'::"text"]))),
-    CONSTRAINT "rubber_exports_rubber_value_total_check" CHECK (("rubber_value_total" > (0)::numeric)),
-    CONSTRAINT "rubber_exports_sequence_no_check" CHECK (("sequence_no" > 0)),
-    CONSTRAINT "rubber_exports_sold_out_snapshot_check" CHECK (((("sold_out_at" IS NULL) AND ("sold_out_by_user_id" IS NULL) AND ("sold_out_by_name" IS NULL)) OR (("status" = 'verified'::"text") AND ("sold_out_at" IS NOT NULL) AND ("sold_out_by_user_id" IS NOT NULL) AND (NULLIF("btrim"("sold_out_by_name"), ''::"text") IS NOT NULL)))),
-    CONSTRAINT "rubber_exports_status_check" CHECK (("status" = ANY (ARRAY['draft'::"text", 'verified'::"text", 'deleted'::"text"]))),
-    CONSTRAINT "rubber_exports_weight_loss_percent_check" CHECK ((("weight_loss_percent" IS NULL) OR ("weight_loss_percent" >= (0)::numeric))),
-    CONSTRAINT "rubber_exports_work_rate_check" CHECK ((("work_rate" IS NULL) OR ("work_rate" >= (0)::numeric))),
-    CONSTRAINT "rubber_exports_work_total_check" CHECK ((("work_total" IS NULL) OR ("work_total" >= (0)::numeric)))
-);
-
-
-ALTER TABLE "public"."rubber_exports" OWNER TO "postgres";
-
-
-COMMENT ON COLUMN "public"."rubber_exports"."paid_total" IS 'Sum of immutable legacy paid/carry item snapshots; retained for compatibility and reference, never a Rubber Export cost basis.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_exports"."average_price" IS 'Immutable average rubber cost: rubber_value_total divided by original_weight_total.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_exports"."sold_out_at" IS 'Current reversible sold-out marker; null means the verified export remains receivable.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_exports"."rubber_value_total" IS 'Immutable selected-bill rubber value snapshot; distinct from actual paid_total.';
-
-
-
 CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_exports") RETURNS "text"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public', 'private'
@@ -26596,6 +26860,44 @@ $$;
 
 
 ALTER FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."request_rubber_export_payment_cancel"("p_export_id" "uuid", "p_expected_revision" integer) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare p public.rubber_export_payments; e public.rubber_exports; r public.rubber_export_payment_cancel_requests;
+  approval boolean; actor text;
+begin
+  p:=private.lock_rubber_export_payment(p_export_id);
+  if p_expected_revision is null then raise exception 'REX_INVALID: ข้อมูลยกเลิกไม่ครบ'; end if;
+  if p.payment_status='pending' and p.revision::bigint=p_expected_revision::bigint+1 then
+    return jsonb_build_object('id',p_export_id,'status','pending','revision',p.revision); end if;
+  if p.payment_status<>'paid' or p.revision<>p_expected_revision then raise exception 'REX_CONFLICT: รายการเปลี่ยนแล้ว กรุณาโหลดใหม่'; end if;
+  if private.active_report_no('rubber_export',p_export_id) is not null then
+    perform private.raise_report_lock(private.active_report_no('rubber_export',p_export_id)); end if;
+  select * into r from public.rubber_export_payment_cancel_requests where export_id=p_export_id and request_status='pending';
+  if r.id is not null then return jsonb_build_object('id',p_export_id,'status','pending_approval','revision',p.revision,'requestId',r.id); end if;
+  select coalesce(cash_transfer_delete_requires_approval,true) into approval from public.income_expense_approval_settings where id;
+  select * into e from public.rubber_exports where id=p_export_id;
+  select name into actor from public.profiles where id=auth.uid();
+  insert into public.rubber_export_payment_cancel_requests(export_id,location_id,export_no,amount,payment_revision,
+    requested_by_user_id,requested_by_name,request_status,decided_by_user_id,decided_by_name,decided_at)
+  values(e.id,e.location_id,e.export_no,e.work_total,p.revision,auth.uid(),actor,
+    case when coalesce(approval,true) then 'pending' else 'approved' end,
+    case when not coalesce(approval,true) then auth.uid() end,
+    case when not coalesce(approval,true) then actor end,
+    case when not coalesce(approval,true) then clock_timestamp() end) returning * into r;
+  if not coalesce(approval,true) then
+    update public.rubber_export_payments set payment_status='pending',revision=revision+1,pending_at=clock_timestamp(),
+      paid_at=null,paid_by_user_id=null,paid_by_name=null where export_id=p_export_id returning * into p;
+  end if;
+  return jsonb_build_object('id',e.id,'status',case when coalesce(approval,true) then 'pending_approval' else 'pending' end,
+    'revision',p.revision,'requestId',r.id);
+end $$;
+
+
+ALTER FUNCTION "public"."request_rubber_export_payment_cancel"("p_export_id" "uuid", "p_expected_revision" integer) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."request_time_tracking_withdrawal"("p_amount" numeric) RETURNS "jsonb"
@@ -32697,7 +32999,48 @@ $$;
 ALTER FUNCTION "public"."validate_stock_non_negative_after_entry_delete"("p_location_id" "uuid", "p_product_id" "uuid", "p_deleted_entry_ids" "uuid"[]) OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") RETURNS "jsonb"
+CREATE OR REPLACE FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text", "p_client_contract_version" integer DEFAULT NULL::integer) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare e public.rubber_exports; result jsonb; destination text; enabled boolean;
+begin
+  select * into e from public.rubber_exports where id=p_export_id;
+  if e.id is null then raise exception 'ไม่พบรายการส่งออก'; end if;
+  if not private.can_manage_rubber_exports(e.location_id) then raise exception 'ไม่มีสิทธิ์ตรวจสอบรายการส่งออกของสาขานี้'; end if;
+  perform private.lock_report_locations(array[e.location_id]);
+  begin select * into e from public.rubber_exports where id=p_export_id for update nowait;
+       exception when lock_not_available then raise exception 'REX_CONFLICT: รายการกำลังถูกใช้งาน กรุณาลองใหม่'; end;
+  if e.id is null then raise exception 'ไม่พบรายการส่งออก'; end if;
+  select c.enabled into enabled from private.rubber_export_payment_control c where id;
+  if e.status='verified' and exists(select 1 from public.rubber_export_payments where export_id=e.id)
+       and round(e.original_weight_total*p_work_rate+p_other_operating_cost,2)=0 then
+       p_expense_destination:='branch';
+     end if;
+     if not enabled and e.status<>'verified' and p_client_contract_version=1 then
+       raise exception 'REX_REFRESH_REQUIRED: ระบบกำลังเปิดใช้งานการยืนยันจ่าย กรุณาโหลดใหม่แล้วลองอีกครั้ง';
+     end if;
+     if not enabled or e.status='verified' then
+    return public.verify_rubber_export_before_payment(p_export_id,p_current_weight,p_work_rate,p_other_operating_cost,p_expense_destination);
+  end if;
+  if p_client_contract_version is distinct from 1 then raise exception 'REX_REFRESH_REQUIRED: กรุณารีเฟรชหน้าจอก่อนยืนยันข้อมูล'; end if;
+  if p_expense_destination='off_system' then raise exception 'REX_INVALID: เลิกใช้จ่ายนอกระบบสำหรับรายการใหม่แล้ว'; end if;
+     destination:=case when round(e.original_weight_total*p_work_rate+p_other_operating_cost,2)=0 then 'branch' else p_expense_destination end;
+  if destination is null or destination not in ('branch','external') then raise exception 'REX_INVALID: กรุณาเลือกวิธีจ่าย'; end if;
+  result:=public.verify_rubber_export_before_payment(p_export_id,p_current_weight,p_work_rate,p_other_operating_cost,destination);
+  select * into e from public.rubber_exports where id=p_export_id;
+  insert into public.rubber_export_payments(export_id,location_id,payment_status,pending_at)
+    values(e.id,e.location_id,case when destination='branch' and e.work_total>0 then 'pending' else 'none' end,clock_timestamp())
+    on conflict(export_id) do update set payment_status=excluded.payment_status,pending_at=excluded.pending_at,
+      revision=rubber_export_payments.revision+1,paid_at=null,paid_by_user_id=null,paid_by_name=null;
+  return result;
+end $$;
+
+
+ALTER FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text", "p_client_contract_version" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."verify_rubber_export_before_payment"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
@@ -32801,7 +33144,7 @@ end;
 $$;
 
 
-ALTER FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") OWNER TO "postgres";
+ALTER FUNCTION "public"."verify_rubber_export_before_payment"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."verify_sms_challenge"("p_user" "uuid", "p_session" "uuid", "p_id" "uuid", "p_digest" "text") RETURNS boolean
@@ -33521,6 +33864,16 @@ CREATE TABLE IF NOT EXISTS "private"."rubber_command_receipts" (
 
 
 ALTER TABLE "private"."rubber_command_receipts" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."rubber_export_payment_control" (
+    "id" boolean DEFAULT true NOT NULL,
+    "enabled" boolean DEFAULT false NOT NULL,
+    CONSTRAINT "rubber_export_payment_control_id_check" CHECK ("id")
+);
+
+
+ALTER TABLE "private"."rubber_export_payment_control" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "private"."rubber_export_weight_context" (
@@ -34816,6 +35169,30 @@ COMMENT ON COLUMN "public"."rubber_export_items"."rubber_value_amount" IS 'Immut
 
 
 
+CREATE TABLE IF NOT EXISTS "public"."rubber_export_payment_cancel_requests" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "export_id" "uuid",
+    "location_id" "uuid" NOT NULL,
+    "export_no" "text" NOT NULL,
+    "amount" numeric(14,2) NOT NULL,
+    "payment_revision" integer NOT NULL,
+    "request_status" "text" DEFAULT 'pending'::"text" NOT NULL,
+    "requested_by_user_id" "uuid" NOT NULL,
+    "requested_by_name" "text" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL,
+    "decided_by_user_id" "uuid",
+    "decided_by_name" "text",
+    "decided_at" timestamp with time zone,
+    CONSTRAINT "rubber_export_payment_cancel_requests_amount_check" CHECK (("amount" > (0)::numeric)),
+    CONSTRAINT "rubber_export_payment_cancel_requests_check" CHECK ((("request_status" <> 'pending'::"text") OR ("export_id" IS NOT NULL))),
+    CONSTRAINT "rubber_export_payment_cancel_requests_check1" CHECK (((("request_status" = 'pending'::"text") AND ("decided_at" IS NULL) AND ("decided_by_user_id" IS NULL)) OR (("request_status" <> 'pending'::"text") AND ("decided_at" IS NOT NULL) AND ("decided_by_user_id" IS NOT NULL)))),
+    CONSTRAINT "rubber_export_payment_cancel_requests_request_status_check" CHECK (("request_status" = ANY (ARRAY['pending'::"text", 'approved'::"text", 'rejected'::"text"])))
+);
+
+
+ALTER TABLE "public"."rubber_export_payment_cancel_requests" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "public"."rubber_export_weight_adjustments" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "export_id" "uuid" NOT NULL,
@@ -35344,6 +35721,11 @@ ALTER TABLE ONLY "private"."rubber_command_contexts"
 
 ALTER TABLE ONLY "private"."rubber_command_receipts"
     ADD CONSTRAINT "rubber_command_receipts_pkey" PRIMARY KEY ("command_id");
+
+
+
+ALTER TABLE ONLY "private"."rubber_export_payment_control"
+    ADD CONSTRAINT "rubber_export_payment_control_pkey" PRIMARY KEY ("id");
 
 
 
@@ -35879,6 +36261,16 @@ ALTER TABLE ONLY "public"."rubber_export_items"
 
 ALTER TABLE ONLY "public"."rubber_export_items"
     ADD CONSTRAINT "rubber_export_items_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
+    ADD CONSTRAINT "rubber_export_payment_cancel_requests_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payments"
+    ADD CONSTRAINT "rubber_export_payments_pkey" PRIMARY KEY ("export_id");
 
 
 
@@ -36490,6 +36882,18 @@ CREATE INDEX "rubber_export_items_source_report" ON "public"."rubber_export_item
 
 
 
+CREATE INDEX "rubber_export_payment_cancel_pending" ON "public"."rubber_export_payment_cancel_requests" USING "btree" ("location_id", "created_at") WHERE ("request_status" = 'pending'::"text");
+
+
+
+CREATE UNIQUE INDEX "rubber_export_payment_one_cancel" ON "public"."rubber_export_payment_cancel_requests" USING "btree" ("export_id") WHERE ("request_status" = 'pending'::"text");
+
+
+
+CREATE INDEX "rubber_export_payment_pending" ON "public"."rubber_export_payments" USING "btree" ("location_id", "pending_at", "export_id") WHERE ("payment_status" = 'pending'::"text");
+
+
+
 CREATE INDEX "rubber_export_weight_adjustments_export_history" ON "public"."rubber_export_weight_adjustments" USING "btree" ("export_id", "adjusted_at" DESC, "id" DESC);
 
 
@@ -36702,6 +37106,14 @@ CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR
 
 
 
+CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_export_payment_cancel_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
+
+
+CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_export_payments" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
+
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
 
 
@@ -36894,6 +37306,10 @@ CREATE OR REPLACE TRIGGER "guard_received_rubber_export_delete" BEFORE UPDATE OF
 
 
 
+CREATE OR REPLACE TRIGGER "guard_rex_payment_source" BEFORE DELETE OR UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_rex_payment_source"();
+
+
+
 CREATE OR REPLACE TRIGGER "guard_rubber_export_state" BEFORE UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_rubber_export_state"();
 
 
@@ -37082,7 +37498,15 @@ CREATE OR REPLACE TRIGGER "report_lock_time_segments" BEFORE DELETE OR UPDATE ON
 
 
 
+CREATE OR REPLACE TRIGGER "reset_rex_payment_draft" AFTER UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."reset_rex_payment_draft"();
+
+
+
 CREATE OR REPLACE TRIGGER "revoke_browser_on_manager_promotion" AFTER UPDATE OF "role", "can_access_super_admin_features" ON "public"."profiles" FOR EACH ROW EXECUTE FUNCTION "private"."revoke_browser_on_manager_promotion"();
+
+
+
+CREATE CONSTRAINT TRIGGER "rex_payment_reconcile" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_export_payments" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."reconcile_rubber_export_payment"();
 
 
 
@@ -37979,6 +38403,41 @@ ALTER TABLE ONLY "public"."rubber_export_items"
 
 
 
+ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
+    ADD CONSTRAINT "rubber_export_payment_cancel_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
+    ADD CONSTRAINT "rubber_export_payment_cancel_requests_export_id_fkey" FOREIGN KEY ("export_id") REFERENCES "public"."rubber_exports"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
+    ADD CONSTRAINT "rubber_export_payment_cancel_requests_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
+    ADD CONSTRAINT "rubber_export_payment_cancel_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payments"
+    ADD CONSTRAINT "rubber_export_payments_export_id_fkey" FOREIGN KEY ("export_id") REFERENCES "public"."rubber_exports"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payments"
+    ADD CONSTRAINT "rubber_export_payments_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."rubber_export_payments"
+    ADD CONSTRAINT "rubber_export_payments_paid_by_user_id_fkey" FOREIGN KEY ("paid_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
 ALTER TABLE ONLY "public"."rubber_export_weight_adjustments"
     ADD CONSTRAINT "rubber_export_weight_adjustments_actor_user_id_fkey" FOREIGN KEY ("actor_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
 
@@ -38662,6 +39121,14 @@ ALTER TABLE "public"."report_batches" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."report_items" ENABLE ROW LEVEL SECURITY;
 
 
+CREATE POLICY "rex_payment_cancel_read" ON "public"."rubber_export_payment_cancel_requests" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_location"("location_id")));
+
+
+
+CREATE POLICY "rex_payment_read" ON "public"."rubber_export_payments" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_location"("location_id")));
+
+
+
 CREATE POLICY "rubber approvers read assigned requests" ON "public"."rubber_bill_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_approve_rubber_bills"("location_id") AND "private"."history_terminal_row_visible"("request_status", COALESCE("approved_at", "requested_at"))));
 
 
@@ -38726,6 +39193,12 @@ ALTER TABLE "public"."rubber_bills" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."rubber_export_items" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."rubber_export_payment_cancel_requests" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."rubber_export_payments" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."rubber_export_weight_adjustments" ENABLE ROW LEVEL SECURITY;
@@ -39197,17 +39670,6 @@ CREATE POLICY "user_locations_update_scoped_admin" ON "public"."user_locations" 
 
 
 
-
-
-ALTER PUBLICATION "supabase_realtime" OWNER TO "postgres";
-
-
-
-
-
-
-
-
 GRANT USAGE ON SCHEMA "private" TO "authenticated";
 
 
@@ -39216,747 +39678,6 @@ GRANT USAGE ON SCHEMA "public" TO "postgres";
 GRANT USAGE ON SCHEMA "public" TO "anon";
 GRANT USAGE ON SCHEMA "public" TO "authenticated";
 GRANT USAGE ON SCHEMA "public" TO "service_role";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -40205,6 +39926,10 @@ REVOKE ALL ON FUNCTION "private"."cash_count_start_blockers"("p_location_id" "uu
 
 
 
+REVOKE ALL ON FUNCTION "private"."cash_count_start_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."cash_count_total"("p_counts" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."cash_count_total"("p_counts" "jsonb") TO "service_role";
 
@@ -40392,6 +40117,10 @@ REVOKE ALL ON FUNCTION "private"."guard_reported_entity"() FROM PUBLIC;
 
 
 
+REVOKE ALL ON FUNCTION "private"."guard_rex_payment_source"() FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."guard_rubber_export_work_transfer"() FROM PUBLIC;
 
 
@@ -40512,6 +40241,15 @@ REVOKE ALL ON FUNCTION "private"."lock_branch_bonus_history_change"() FROM PUBLI
 
 
 REVOKE ALL ON FUNCTION "private"."lock_report_locations"("p_location_ids" "uuid"[]) FROM PUBLIC;
+
+
+
+GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."rubber_export_payments" TO "service_role";
+GRANT SELECT ON TABLE "public"."rubber_export_payments" TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "private"."lock_rubber_export_payment"("p_export_id" "uuid") FROM PUBLIC;
 
 
 
@@ -40653,6 +40391,10 @@ REVOKE ALL ON FUNCTION "private"."reconcile_dashboard_money_source"("p_source_ty
 
 
 
+REVOKE ALL ON FUNCTION "private"."reconcile_rubber_export_payment"() FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."reject_expired_approval_request_replay"() FROM PUBLIC;
 
 
@@ -40662,6 +40404,10 @@ REVOKE ALL ON FUNCTION "private"."replace_time_payroll_attendance_exceptions"("p
 
 
 REVOKE ALL ON FUNCTION "private"."report_creation_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."report_creation_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
 
@@ -40690,6 +40436,10 @@ REVOKE ALL ON FUNCTION "private"."require_atomic_money_transfer_delete"() FROM P
 
 
 REVOKE ALL ON FUNCTION "private"."reserve_rubber_bill_ocr_source"("p_payload" "jsonb") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."reset_rex_payment_draft"() FROM PUBLIC;
 
 
 
@@ -41073,6 +40823,11 @@ GRANT ALL ON FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_inpu
 
 
 
+REVOKE ALL ON FUNCTION "public"."confirm_rubber_export_payment"("p_export_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."confirm_rubber_export_payment"("p_export_id" "uuid", "p_expected_revision" integer) TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") TO "authenticated";
 
@@ -41207,6 +40962,11 @@ GRANT ALL ON FUNCTION "public"."decide_cash_transfer_delete_request"("p_request_
 
 REVOKE ALL ON FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."decide_rubber_export_payment_cancel"("p_request_id" "uuid", "p_decision" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."decide_rubber_export_payment_cancel"("p_request_id" "uuid", "p_decision" "text") TO "authenticated";
 
 
 
@@ -41382,6 +41142,10 @@ REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_missing_payr
 
 
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_payment_bundles"() FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_rex_payment"() FROM PUBLIC;
 
 
 
@@ -41730,6 +41494,16 @@ GRANT ALL ON FUNCTION "public"."get_rubber_export_page_ids"("p_location_id" "uui
 
 
 
+REVOKE ALL ON FUNCTION "public"."get_rubber_export_payment_detail"("p_export_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_rubber_export_payment_detail"("p_export_id" "uuid") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_rubber_export_payment_workspace"("p_location_id" "uuid", "p_page" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_rubber_export_payment_workspace"("p_location_id" "uuid", "p_page" integer) TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_work_transfer_ids"("p_export_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_export_work_transfer_ids"("p_export_ids" "uuid"[]) TO "authenticated";
 
@@ -42020,6 +41794,15 @@ REVOKE ALL ON FUNCTION "public"."replace_time_tracking_segments"("p_profile_id" 
 
 
 
+GRANT ALL ON TABLE "public"."rubber_exports" TO "service_role";
+GRANT SELECT ON TABLE "public"."rubber_exports" TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "private"."rubber_export_financial_source") FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."financial_transactions") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."financial_transactions") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."financial_transactions") TO "service_role";
@@ -42259,11 +42042,6 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bi
 
 
 
-GRANT ALL ON TABLE "public"."rubber_exports" TO "service_role";
-GRANT SELECT ON TABLE "public"."rubber_exports" TO "authenticated";
-
-
-
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_exports") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_exports") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_exports") TO "service_role";
@@ -42300,6 +42078,11 @@ GRANT ALL ON FUNCTION "public"."request_branch_money_transfer_delete"("p_transfe
 REVOKE ALL ON FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."request_rubber_export_payment_cancel"("p_export_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."request_rubber_export_payment_cancel"("p_export_id" "uuid", "p_expected_revision" integer) TO "authenticated";
 
 
 
@@ -42708,8 +42491,12 @@ REVOKE ALL ON FUNCTION "public"."validate_stock_non_negative_after_entry_delete"
 
 
 
-REVOKE ALL ON FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") TO "authenticated";
+REVOKE ALL ON FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text", "p_client_contract_version" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text", "p_client_contract_version" integer) TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."verify_rubber_export_before_payment"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") FROM PUBLIC;
 
 
 
@@ -42730,27 +42517,6 @@ GRANT ALL ON FUNCTION "public"."wake_rubber_queue"("p_location_id" "uuid") TO "a
 
 REVOKE ALL ON FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid") TO "authenticated";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -43103,6 +42869,11 @@ GRANT SELECT ON TABLE "public"."rubber_export_items" TO "authenticated";
 
 
 
+GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."rubber_export_payment_cancel_requests" TO "service_role";
+GRANT SELECT ON TABLE "public"."rubber_export_payment_cancel_requests" TO "authenticated";
+
+
+
 GRANT SELECT ON TABLE "public"."rubber_export_weight_adjustments" TO "authenticated";
 GRANT SELECT ON TABLE "public"."rubber_export_weight_adjustments" TO "service_role";
 
@@ -43196,12 +42967,6 @@ GRANT ALL ON TABLE "public"."transport_staffs" TO "service_role";
 GRANT REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."user_locations" TO "anon";
 GRANT ALL ON TABLE "public"."user_locations" TO "authenticated";
 GRANT ALL ON TABLE "public"."user_locations" TO "service_role";
-
-
-
-
-
-
 
 
 

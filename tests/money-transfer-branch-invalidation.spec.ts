@@ -11,7 +11,7 @@ test.use({ storageState: { cookies: [], origins: [] } });
 
 test("the combined approval count requires an exact count for every queue", async () => {
   const supabase = (middle: number | null) => {
-    const counts = [2, middle, 0];
+    const counts = [2, middle, 0, 0];
     return { from: () => ({ select: () => ({ eq: () => Promise.resolve({ count: counts.shift(), error: null }) }) }) };
   };
   await expect(loadPendingApprovalCount(supabase(0))).resolves.toBe(2);

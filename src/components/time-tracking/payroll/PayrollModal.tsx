@@ -255,7 +255,7 @@ export function PayrollModal({ user, ownerUserId, online, canDecide, expenseLoca
                       )}
 
                         {!cancelled && canDecide && slip.status === 'PENDING' && onApprove && (
-                         <button onClick={() => void runSlipDecision(() => onApprove(slip))} disabled={saving || loading || !online} title={online ? undefined : TIME_TRACKING_OFFLINE_MESSAGE} className="bg-success text-white px-3 py-1.5 rounded-md text-sm font-bold hover:bg-success/85 disabled:cursor-not-allowed disabled:opacity-50">อนุมัติ</button>
+                         <button onClick={() => void runSlipDecision(() => onApprove(slip))} disabled={saving || loading || !online} title={online ? undefined : TIME_TRACKING_OFFLINE_MESSAGE} className="bg-commit text-white px-3 py-1.5 rounded-md text-sm font-bold hover:bg-commit/85 disabled:cursor-not-allowed disabled:opacity-50">อนุมัติ</button>
                        )}
                        {!cancelled && slip.status === 'APPROVED' && Number(slip.net_pay) > 0 && (
                           <div className="flex min-w-0 flex-col items-start gap-1">
@@ -304,7 +304,7 @@ export function PayrollModal({ user, ownerUserId, online, canDecide, expenseLoca
             {createError && <p role="alert" className="mt-3 text-pretty text-sm font-semibold text-danger">{createError}</p>}
             <div className="mt-6 flex justify-end gap-3">
               <button type="button" onClick={() => setCreateFormOpen(false)} disabled={saving} className="rounded-md bg-actionSecondary px-4 py-2 font-semibold text-white disabled:opacity-50">ยกเลิก</button>
-              <button ref={createSubmitRef} type="submit" disabled={saving || !createMonth} className="rounded-md bg-success px-4 py-2 font-bold text-white disabled:opacity-50">ยืนยันสร้างสลิป</button>
+              <button ref={createSubmitRef} type="submit" disabled={saving || !createMonth} className="rounded-md bg-commit px-4 py-2 font-bold text-white disabled:opacity-50">ยืนยันสร้างสลิป</button>
             </div>
           </form>
         </ModalShell>

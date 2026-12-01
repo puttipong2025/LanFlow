@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Share2 } from "lucide-react";
 import { ModalShell } from "@/components/shared/ModalShell";
+import { AlertDialog } from "@/components/shared/AlertDialog";
+import { cn } from "@/lib/cn";
+import { rubberExportPaymentLabel } from "@/lib/rubber-exports/payment-presentation";
 import { RubberExportLoadingModal } from "@/components/rubber-exports/RubberExportLoadingModal";
 import { RubberExportWeightEditor } from "@/components/rubber-exports/RubberExportWeightEditor";
 import {
@@ -82,6 +85,7 @@ export function RubberExportDetailModal({
     details.workRate == null || details.workRate === 0 ? "0.0" : String(details.workRate)
   );
   const [workRateError, setWorkRateError] = useState<string | null>(null);
+  const [destination, setDestination] = useState<"branch" | "external">("branch");
   const [otherCost, setOtherCost] = useState(details.otherOperatingCost);
   const [otherCostBlank, setOtherCostBlank] = useState(false);
   const [weightEntryInvalid, setWeightEntryInvalid] = useState(false);
@@ -145,7 +149,7 @@ export function RubberExportDetailModal({
     <>
       <ModalShell
         title={details.exportNo}
-        subtitle={`${details.locationName} · ${details.status === "draft" ? "ฉบับร่าง" : "ตรวจสอบแล้ว"}`}
+        subtitle={`${details.locationName} · ${details.status === "draft" ? "ฉบับร่าง" : "ยืนยันข้อมูลแล้ว"}`}
         onClose={onClose}
         closeDisabled={saving || verifying}
         size="wide"
@@ -297,7 +301,7 @@ export function RubberExportDetailModal({
             </div>
             <div>
               <dt className="text-ink/60">ปลายทางค่าใช้จ่าย</dt>
-              <dd className="font-semibold text-ink">{expenseDestinationLabel(details.expenseDestination)}</dd>
+              <dd className="font-semibold text-ink">{details.payment ? rubberExportPaymentLabel(details).method : expenseDestinationLabel(details.expenseDestination)}</dd>
             </div>
             {details.hasWorkTransfer && (
               <div>
@@ -353,14 +357,14 @@ export function RubberExportDetailModal({
           {isDraft && (
             <button
               type="button"
-              disabled={Boolean(verifyDisabledReason) || saving || verifying || showVerify}
+              disabled={Boolean(verifyDisabledReason) || saving || verifying}
               title={verifyDisabledReason ?? "ตรวจสอบรายการ"}
               onClick={() => {
                 if (!verifyDisabledReason) setShowVerify(true);
               }}
-              className="focus-ring rounded-md bg-leaf px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+              className="focus-ring rounded-md bg-commit px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {canVerify ? "ตรวจสอบแล้ว" : "รอผู้รับรอง"}
+              {canVerify ? "ยืนยันข้อมูล" : "รอผู้รับรอง"}
             </button>
           )}
         </div>
@@ -373,9 +377,18 @@ export function RubberExportDetailModal({
           <p role="alert" className="text-pretty text-right text-sm font-semibold text-red-600">{saveError}</p>
         )}
 
-        {isDraft && showVerify && (
+        <AlertDialog open={isDraft && showVerify && workTotal === 0}
+          title="ยืนยันข้อมูล REX — ไม่มียอดจ่าย"
+          description={`${details.exportNo} · รายการนี้มีค่าทำงานและค่าดำเนินการอื่นรวม 0 บาท เมื่อยืนยันแล้วจะไม่สร้างรายการรอยืนยันจ่ายในรับ–จ่ายหรือรายการโอนเงิน และจะไม่หักยอดเงินสาขา กรุณาตรวจสอบข้อมูลให้ถูกต้องก่อนยืนยัน`}
+          confirmLabel="ยืนยัน" cancelLabel="ยกเลิก" busy={verifying}
+          confirmClassName="bg-commit hover:bg-commit/90" cancelClassName="bg-actionSecondary/90 text-white"
+          onConfirm={() => void verify("branch")} onCancel={() => setShowVerify(false)}>
+          {verifyError && <p role="alert" className="mt-3 text-pretty text-sm text-danger">{verifyError}</p>}
+        </AlertDialog>
+        {isDraft && showVerify && workTotal !== 0 && (
           <ModalShell
             role="alertdialog"
+            nativeModal closeOnEscape
             title="ยืนยันปลายทางค่าใช้จ่าย"
             subtitle={`${details.exportNo} · ยอดค่าทำงาน ฿${number(workTotal)}`}
             onClose={() => setShowVerify(false)}
@@ -400,13 +413,13 @@ export function RubberExportDetailModal({
                 aria-label="ลงรับ-จ่าย"
                 aria-describedby="rubber-export-branch-destination-description"
                 disabled={verifying}
-                onClick={() => void verify("branch")}
-                className="focus-ring w-full rounded-md border border-black/10 bg-field p-3 text-left text-ink hover:border-leaf/40 hover:bg-mint/40 disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => setDestination("branch")} aria-pressed={destination === "branch"}
+                className={cn("focus-ring w-full rounded-md border bg-field p-3 text-left text-ink disabled:opacity-50", destination === "branch" ? "border-commit" : "border-black/10")}
               >
                 <span className="block font-bold">ลงรับ-จ่าย</span>
                 <span id="rubber-export-branch-destination-description" className="mt-1 block text-pretty text-xs text-ink/65">
                   {workTotal !== null && workTotal > 0
-                    ? "แสดงรายการในรับ-จ่ายของสาขานี้"
+                    ? "สร้างรายการรอยืนยันจ่ายในรับ-จ่ายของสาขานี้ ยังไม่หักเงินจนยืนยันจ่าย"
                     : "ยอด 0 บาท จึงไม่สร้างรายการในรับ-จ่าย"}
                 </span>
               </button>
@@ -415,8 +428,8 @@ export function RubberExportDetailModal({
                 aria-label="ลงโอนเงิน"
                 aria-describedby="rubber-export-transfer-destination-description"
                 disabled={verifying}
-                onClick={() => void verify("external")}
-                className="focus-ring w-full rounded-md border border-black/10 bg-field p-3 text-left text-ink hover:border-leaf/40 hover:bg-mint/40 disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => setDestination("external")} aria-pressed={destination === "external"}
+                className={cn("focus-ring w-full rounded-md border bg-field p-3 text-left text-ink disabled:opacity-50", destination === "external" ? "border-commit" : "border-black/10")}
               >
                 <span className="block font-bold">ลงโอนเงิน</span>
                 <span id="rubber-export-transfer-destination-description" className="mt-1 block text-pretty text-xs text-ink/65">
@@ -425,22 +438,10 @@ export function RubberExportDetailModal({
                     : "ยอดหลังตัดเศษเป็น 0 บาท จึงไม่สร้างรายการโอนเงิน"}
                 </span>
               </button>
-              <button
-                type="button"
-                aria-label="จ่ายนอกระบบ"
-                aria-describedby="rubber-export-off-system-destination-description"
-                disabled={verifying}
-                onClick={() => void verify("off_system")}
-                className="focus-ring w-full rounded-md border border-black/10 bg-field p-3 text-left text-ink hover:border-leaf/40 hover:bg-mint/40 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <span className="block font-bold">จ่ายนอกระบบ</span>
-                <span id="rubber-export-off-system-destination-description" className="mt-1 block text-pretty text-xs text-ink/65">
-                  บันทึกไว้ใน REX เท่านั้น ไม่สร้างรายการทางการเงิน
-                </span>
-              </button>
             </div>
-            <div className="modal-actions mt-4 flex justify-end">
-              <button type="button" disabled={verifying} onClick={() => setShowVerify(false)} className="focus-ring rounded-md bg-actionSecondary px-4 py-2 font-semibold text-white hover:bg-actionSecondary/90 disabled:opacity-50">ยกเลิก</button>
+            <div className="modal-actions mt-4 flex justify-end gap-2">
+              <button type="button" disabled={verifying} onClick={() => setShowVerify(false)} className="focus-ring rounded-md bg-actionSecondary/90 px-4 py-2 font-semibold text-white disabled:opacity-50">ยกเลิก</button>
+              <button type="button" disabled={verifying} onClick={() => void verify(destination)} className="focus-ring rounded-md bg-commit px-4 py-2 font-semibold text-white hover:bg-commit/90 disabled:opacity-50">ยืนยัน</button>
             </div>
           </ModalShell>
         )}
