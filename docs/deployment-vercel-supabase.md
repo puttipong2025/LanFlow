@@ -18,6 +18,12 @@ npm ci
 npm run deploy:check
 ```
 
+Browser-based regression tests belong in `playwright.ui-smoke.config.ts` and run
+in the GitHub `web-gate` after Chromium installation. Keep
+`playwright.isolated.config.ts` browser-free: Vercel runs `deploy:check` without
+Playwright browser binaries. Run `npm run test:ui-smoke` locally before release
+when changing browser workflows.
+
 `deploy:check` validates the required environment-variable groups without
 printing their values, then runs TypeScript and a production Next.js build.
 For local release preparation it reads `.env.production.local`; Next.js
