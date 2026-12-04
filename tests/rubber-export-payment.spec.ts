@@ -81,6 +81,47 @@ test("operation coercion and PostgreSQL integer overflow are rejected without an
   expect(calls).toEqual([]);
 });
 
+test("oversized streamed payment commands stop before RPC without trusting content-length", async () => {
+  let calls = 0;
+  const handlers = route(() => { calls++; return { data: { id, status: "paid", revision: 2 }, error: null }; });
+  for (const contentLength of [undefined, "1", "100000"]) {
+    const body = new ReadableStream({ start(controller) {
+      controller.enqueue(Buffer.from(JSON.stringify({ operation: "pay", revision: 1, padding: "ก".repeat(2048) })));
+      controller.close();
+    } });
+    const response = await handlers.POST(new NextRequest("http://local/rex", { method: "POST", body,
+      duplex: "half", ...(contentLength ? { headers: { "content-length": contentLength } } : {}) }), context());
+    expect.soft(response.status).toBe(413);
+  }
+  expect(calls).toBe(0);
+});
+
+test("payment body budget accepts its exact byte boundary and rejects one byte more", async () => {
+  let calls = 0;
+  const handlers = route(() => { calls++; return { data: { id, status: "paid", revision: 2 }, error: null }; });
+  const overhead = Buffer.byteLength(JSON.stringify({ operation: "pay", revision: 1, padding: "" }));
+  for (const bytes of [4096, 4097]) {
+    const payload = { operation: "pay", revision: 1, padding: "x".repeat(bytes - overhead) };
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBe(bytes);
+    const response = await handlers.POST(request(payload), context());
+    expect(response.status).toBe(bytes === 4096 ? 200 : 413);
+  }
+  expect(calls).toBe(1);
+});
+
+test("invalid UTF-8 and body read failures remain opaque input errors without RPC", async () => {
+  let calls = 0;
+  const handlers = route(() => { calls++; throw new Error("must not execute"); });
+  const invalid = Buffer.concat([Buffer.from('{"operation":"pay","revision":1,"padding":"'), Buffer.from([255]), Buffer.from('"}')]);
+  const failed = new ReadableStream({ start(controller) { controller.error(new Error("private stream diagnostics")); } });
+  for (const body of [invalid, failed]) {
+    const response = await handlers.POST(new NextRequest("http://local/rex", { method: "POST", body, duplex: "half" }), context());
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(await response.json())).not.toContain("private stream");
+  }
+  expect(calls).toBe(0);
+});
+
 test("payment routes keep thrown database failures inside an opaque JSON response", async () => {
   const handlers = route(() => { throw new Error("private database transport diagnostics"); });
   for (const response of [await handlers.GET(new Request("http://local/rex"), context()),

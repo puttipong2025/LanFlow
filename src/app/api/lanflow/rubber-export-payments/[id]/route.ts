@@ -4,8 +4,10 @@ import { isUuid } from "@/lib/server/rubber-export-response";
 import { rubberExportPaymentError } from "@/lib/server/rubber-export-payment";
 import { isRubberExportPaymentDetail, isRubberExportPaymentResult } from "@/lib/rubber-exports/payment-contract";
 import { isPostgresInteger } from "@/lib/validation/primitives";
+import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 
 export const dynamic = "force-dynamic";
+const MAX_PAYMENT_BODY_BYTES = 4 * 1024;
 type Context = { params: Promise<{ id: string }> };
 export async function GET(request: Request, context: Context) {
   const auth = await requireAuth(request);
@@ -25,7 +27,13 @@ export async function POST(request: Request, context: Context) {
   const auth = await requireAuth(request);
   if (!auth.ok) return auth.response;
   const id = (await context.params).id.toLowerCase();
-  const payload: unknown = await request.json().catch(() => null);
+  const input = await readBoundedUtf8Body(request, MAX_PAYMENT_BODY_BYTES).catch(() => null);
+  if (input?.status === "too_large") {
+    return NextResponse.json({ error: "คำขอค่าทำงานส่งออกมีขนาดใหญ่เกินไป" }, { status: 413 });
+  }
+  let payload: unknown;
+  try { payload = input?.status === "ok" ? JSON.parse(input.text) : null; }
+  catch { payload = null; }
   if (!isUuid(id) || payload === null || typeof payload !== "object" || Array.isArray(payload)) {
     return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
   }
