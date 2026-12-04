@@ -23,7 +23,7 @@ for (const filename of routeFiles(apiRoot)) {
     return fixtureId;
   });
   const methods = [...readFileSync(filename, "utf8").matchAll(
-    /export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b/g,
+    /export\s+(?:(?:async\s+)?function\s+|const\s+)(GET|POST|PUT|PATCH|DELETE)\b/g,
   )].map((match) => match[1]);
 
   test(`${route} rejects anonymous and invalid sessions @route-audit-boundary`, async ({ request }) => {
