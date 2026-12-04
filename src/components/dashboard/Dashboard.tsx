@@ -9,8 +9,10 @@ import type {
   DashboardMoneyHistoryAction,
   DashboardMoneyHistoryRow,
   DashboardRefreshRequest,
+  DashboardSummary,
 } from "@/types/dashboard";
 import { formatCurrency, formatNumber } from "@/lib/format";
+import { formatKip } from "@/lib/currency/payment";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
 import {
   useDashboardMoneyHistory,
@@ -21,6 +23,8 @@ import { isNetworkCancellation } from "@/lib/network-abort";
 import { cn } from "@/lib/cn";
 import { dashboardStatusLabel } from "@/lib/dashboard-freshness";
 import { HistoryPagination } from "./HistoryPagination";
+import { CassavaDashboardSummary } from "./CassavaDashboardSummary";
+import { canInspectPurchaseProduct, showsPurchaseProduct } from "@/lib/lanflow/purchase-ui";
 import { ApprovalOperationBadge } from "@/components/income-expense/ApprovalOperationBadge";
 
 const KIND_LABELS: Record<string, string> = {
@@ -28,8 +32,8 @@ const KIND_LABELS: Record<string, string> = {
   expense: "รายจ่าย",
   transfer_in: "เงินโอนเข้า",
   transfer_out: "เงินโอนออก",
-  rubber_bill: "บิลยาง",
-  rubber_export: "ส่งออกยาง",
+  rubber_bill: "บิลรับซื้อ",
+  rubber_export: "ส่งออกสินค้า",
 };
 
 function formatOccurredAt(value: string) {
@@ -88,6 +92,25 @@ function TrendMetricCard({
       {children}
     </section>
   );
+}
+
+function PurchaseTrends({ data, label, hidden }: {
+  data: DashboardSummary["cassava"]; label: string; hidden: boolean;
+}) {
+  return <section className="mt-3 min-w-0" aria-label={`แนวโน้ม${label}`}>
+    <h3 className="text-balance font-bold">{label} {hidden && <span className="text-xs font-normal text-ink/55">ซ่อนในสาขา</span>}</h3>
+    {!data ? <p role="status" className="mt-2 text-pretty text-sm text-ink/60">รอผลคำนวณล่าสุด</p>
+      : <div className="mt-2 grid items-start gap-3 sm:grid-cols-3">
+        <TrendMetricCard label={`ยอดซื้อ${label}เฉลี่ย 7 วัน`} value={formatCurrency(data.purchase7Days.dailyAverage)}
+          detail={`รวม ${formatCurrency(data.purchase7Days.paidTotal)}`} formula="Σ ยอดซื้อ 7 วัน ÷ 7" />
+        <TrendMetricCard label={`ต้นทุนซื้อ${label}เฉลี่ย 7 วัน`} value={pricePerKg(data.purchase7Days.averageCostPerKg)}
+          detail={`${formatNumber(data.purchase7Days.netWeight)} กก.`} formula="Σ ยอดซื้อ 7 วัน ÷ Σ น้ำหนักซื้อ 7 วัน" />
+        <TrendMetricCard label={`น้ำหนักสูญเสีย${label} 7 วัน`}
+          value={data.waterLoss7Days.percent == null ? "—" : `${data.waterLoss7Days.weight < 0 ? "น้ำหนักเพิ่ม " : ""}${formatNumber(Math.abs(data.waterLoss7Days.weight))} กก.`}
+          detail={data.waterLoss7Days.percent == null ? "ไม่มีรายการส่งออก" : `${formatNumber(Math.abs(data.waterLoss7Days.percent))}% · ${data.waterLoss7Days.exportCount} เที่ยว`}
+          formula="Σ (น้ำหนักต้นทาง − น้ำหนักจริง) 7 วัน" />
+      </div>}
+  </section>;
 }
 
 function rowKind(row: DashboardMoneyHistoryRow) {
@@ -459,18 +482,9 @@ export function Dashboard({
       </div>
     );
   }
-  const hasWaterLossData = summary.waterLoss7Days.percent != null;
-  const hasWeightGain = hasWaterLossData && summary.waterLoss7Days.weight < 0;
-  const waterLossValue = !hasWaterLossData
-    ? "—"
-    : hasWeightGain
-      ? `น้ำหนักเพิ่ม ${formatNumber(Math.abs(summary.waterLoss7Days.weight))} กก.`
-      : `${formatNumber(summary.waterLoss7Days.weight)} กก.`;
-  const waterLossDetail = !hasWaterLossData
-    ? "ไม่มีรายการส่งออก"
-    : `${hasWeightGain ? "เพิ่ม " : ""}${formatNumber(
-        Math.abs(summary.waterLoss7Days.percent ?? 0),
-      )}% · ${summary.waterLoss7Days.exportCount} เที่ยว`;
+  const showRubber = canInspectPurchaseProduct(selectedLocation, "rubber", canConfigureDashboard);
+  const showDriedCassava = canInspectPurchaseProduct(selectedLocation, "dried_cassava", canConfigureDashboard);
+  const showCassava = canInspectPurchaseProduct(selectedLocation, "cassava", canConfigureDashboard);
   return (
     <div className="space-y-5">
       <div>
@@ -503,15 +517,16 @@ export function Dashboard({
           >
             {formatCurrency(summary.netCashFlow)}
           </p>
+          {(selectedLocation.kipSettings?.visible || summary.netCashFlowKip) ? <p className="mt-2 text-pretty text-2xl font-bold tabular-nums">{formatKip(summary.netCashFlowKip ?? 0)}</p> : null}
           <p className="mt-1 text-pretty text-sm text-ink/60">
             วันนี้ · รับ {formatCurrency(summary.cashToday.income)} · จ่ายจริง {formatCurrency(summary.cashToday.expense)} · สุทธิ {formatCurrency(summary.cashToday.net)}
           </p>
         </section>
 
-        <section className="rounded-xl border border-mint/80 bg-white p-5 shadow-panel xl:col-span-2">
+        {showRubber && <section className="rounded-xl border border-mint/80 bg-white p-5 shadow-panel xl:col-span-2">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h2 className="text-balance text-lg font-bold text-ink">ภาพรวมบิลยาง</h2>
+              <h2 className="text-balance text-lg font-bold text-ink">ภาพรวมบิลยาง {!showsPurchaseProduct(selectedLocation, "rubber") && <span className="text-xs font-normal">ซ่อนในสาขา</span>}</h2>
               <p className="mt-1 text-pretty text-sm text-ink/55">
                 ยอดสะสมรวมยางรับเข้าและไม่รวมรายการที่ส่งออกแล้ว · วันนี้นับเฉพาะบิลซื้อจากลูกค้า
               </p>
@@ -588,9 +603,11 @@ export function Dashboard({
               </p>
             </div>
           </div>
-        </section>
+        </section>}
       </div>
 
+      {showCassava && <CassavaDashboardSummary data={summary.cassava} hidden={!showsPurchaseProduct(selectedLocation, "cassava")} />}
+      {showDriedCassava && <CassavaDashboardSummary product="dried_cassava" data={summary.dried_cassava} hidden={!showsPurchaseProduct(selectedLocation, "dried_cassava")} />}
       <section aria-labelledby="dashboard-trends-heading">
         <div>
           <h2
@@ -604,19 +621,10 @@ export function Dashboard({
           </p>
         </div>
 
-        <div className="mt-3 grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <TrendMetricCard
-            label="ยอดซื้อยางเฉลี่ย 7 วัน"
-            value={formatCurrency(summary.purchase7Days.dailyAverage)}
-            detail={`รวม ${formatCurrency(summary.purchase7Days.paidTotal)}`}
-            formula="Σ ยอดซื้อ 7 วัน ÷ 7"
-          />
-          <TrendMetricCard
-            label="ต้นทุนซื้อเฉลี่ย 7 วัน"
-            value={pricePerKg(summary.purchase7Days.averageCostPerKg)}
-            detail={`${formatNumber(summary.purchase7Days.netWeight)} กก.`}
-            formula="Σ ยอดซื้อ 7 วัน ÷ Σ น้ำหนักซื้อ 7 วัน"
-          />
+        {showRubber && <PurchaseTrends data={summary} label="ยาง" hidden={!showsPurchaseProduct(selectedLocation, "rubber")} />}
+        {showCassava && <PurchaseTrends data={summary.cassava} label="หัวมัน" hidden={!showsPurchaseProduct(selectedLocation, "cassava")} />}
+        {showDriedCassava && <PurchaseTrends data={summary.dried_cassava} label="มันแห้ง" hidden={!showsPurchaseProduct(selectedLocation, "dried_cassava")} />}
+        <div className="mt-3 grid items-stretch gap-3 sm:grid-cols-2">
           <TrendMetricCard
             label="ภาระดำเนินงานต่อยอดซื้อสะสม"
             value={
@@ -625,13 +633,7 @@ export function Dashboard({
                 : `${formatNumber(summary.operatingBurdenPercent)}%`
             }
             detail={`${formatCurrency(summary.operatingExpenseAccumulated)} ÷ ${formatCurrency(summary.payablePurchaseAccumulated)} · ยิ่งต่ำยิ่งดี`}
-            formula="รายจ่ายดำเนินงานสะสม ÷ ยอดซื้อยางที่ต้องจ่ายสะสม × 100"
-          />
-          <TrendMetricCard
-            label="น้ำหนักสูญเสีย 7 วัน"
-            value={waterLossValue}
-            detail={waterLossDetail}
-            formula="Σ (น้ำหนักต้นทาง − น้ำหนักจริง) 7 วัน"
+            formula="รายจ่ายดำเนินงานสะสม ÷ ยอดซื้อยางและมันที่พร้อมจ่ายสะสม × 100"
           />
           <TrendMetricCard
             label="สต็อกสินค้า"

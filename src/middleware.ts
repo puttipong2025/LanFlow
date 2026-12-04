@@ -17,6 +17,18 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
 
+  const purchaseRoute = /^\/api\/lanflow\/(cassava|dried-cassava)-(bills|exports)(\/|$)/.exec(pathname);
+  if (purchaseRoute) {
+    const url = request.nextUrl.clone();
+    url.pathname = pathname.replace(`/${purchaseRoute[1]}-${purchaseRoute[2]}`, `/rubber-${purchaseRoute[2]}`);
+    const headers = new Headers(request.headers);
+    headers.set("X-Lanflow-Product", purchaseRoute[1] === "dried-cassava" ? "dried_cassava" : "cassava");
+    const rewrite = NextResponse.rewrite(url, { request: { headers } });
+    response.cookies.getAll().forEach(cookie => rewrite.cookies.set(cookie));
+    rewrite.headers.set("Cache-Control", "private, no-store");
+    return rewrite;
+  }
+
   return response;
 }
 

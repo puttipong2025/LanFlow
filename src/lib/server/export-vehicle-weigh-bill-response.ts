@@ -53,6 +53,7 @@ export function exportVehicleWeighBillErrorResponse(message: string) {
       : message.includes("WEX_NOT_FOUND") || message.includes("ไม่พบ")
         ? 404
         : message.includes("WEX_STALE")
+          || message.includes("WEX_PRODUCT_MISMATCH")
           || message.includes("WEX_REX_")
           || message.includes("WEX_CARRIER_")
           || message.includes("WEX_OVERWEIGHT")

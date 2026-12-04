@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { QueryClient } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
@@ -23,7 +24,7 @@ test.describe("immediate mutation state contract", () => {
     const pending = new Promise<never[]>(resolve => { release = () => resolve([]); });
     const noop = () => null;
     const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillApprovalModal")>(
-      "src/components/rubber-bills/RubberBillApprovalModal.tsx", {
+      "src/components/rubber-bills/RubberBillApprovalModal.tsx", purchaseContextDependencies({
         react: {
           useState: (value: unknown) => [value, () => {}],
           useRef: (value: unknown) => ({ current: value }),
@@ -41,7 +42,7 @@ test.describe("immediate mutation state contract", () => {
           useRubberApprovalQueue: () => ({ bills: [], isLoading: true }),
         },
         "@/lib/rubber-bills/central-sync": { rubberOwnerWork: () => { reads++; return pending; } },
-      }, { window: { setInterval: (callback: () => void) => { tick = callback; return 1; }, clearInterval: () => {} } },
+      }), { window: { setInterval: (callback: () => void) => { tick = callback; return 1; }, clearInterval: () => {} } },
     );
     module.RubberBillApprovalModal({ locationId: "branch", profile: { id: "owner" } as never, onClose: noop });
     const cleanup = effects[0]();
@@ -62,7 +63,7 @@ test.describe("immediate mutation state contract", () => {
     const operations: string[] = [];
     const hookModule = loadSourceModule<typeof import("../src/hooks/usePersistentFormDraft")>(
       "src/hooks/usePersistentFormDraft.ts",
-      {
+      purchaseContextDependencies({
         react: {
           useCallback: (callback: unknown) => callback,
           useEffect: () => {},
@@ -86,7 +87,7 @@ test.describe("immediate mutation state contract", () => {
             }
           },
         },
-      },
+      }),
     );
     const draft = hookModule.usePersistentFormDraft({
       partition: {
@@ -113,7 +114,7 @@ test.describe("immediate mutation state contract", () => {
     let deleteCalled = false;
     const hookModule = loadSourceModule<typeof import("../src/hooks/usePersistentFormDraft")>(
       "src/hooks/usePersistentFormDraft.ts",
-      {
+      purchaseContextDependencies({
         react: {
           useCallback: (callback: unknown) => callback,
           useEffect: () => {},
@@ -131,7 +132,7 @@ test.describe("immediate mutation state contract", () => {
             throw new Error("write failed");
           },
         },
-      },
+      }),
     );
     const draft = hookModule.usePersistentFormDraft({
       partition: {

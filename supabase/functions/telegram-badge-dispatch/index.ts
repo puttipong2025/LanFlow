@@ -1,21 +1,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2.47.10";
 import {
-  formatDashboardAlertDigest,
-  formatTelegramBadgeDigest,
-  type DashboardTelegramAlert,
-  type TelegramBadgeCount,
-  type TelegramBadgeKey,
+  formatTelegramCashAlertDigest,
+  type TelegramCashAlert,
 } from "../_shared/telegram-badge.ts";
-
-type BadgeCountRow = {
-  badge_key: TelegramBadgeKey;
-  location_id: string | null;
-  branch_name: string;
-  module_name: string;
-  status_label: string;
-  item_count: number;
-  sort_order: number;
-};
 
 type ClaimResult = {
   claimed: boolean;
@@ -27,23 +14,31 @@ type DeliveryCredentials = {
   chatId: string | null;
 };
 
-type DashboardAlertRow = {
+type CashAlertRow = {
   location_id: string;
   branch_name: string;
-  alert_key: string;
-  metric_label: string;
-  current_value: number;
-  minimum_value: number;
-  unit: string;
-  detail: string;
+  current_value: unknown;
+  minimum_value: unknown;
+  calculated_at: string;
 };
-
 
 type DispatchResult = {
   status: string;
   messageCount?: number;
   error?: string;
 };
+
+// Only failures created here may be persisted to the manager-visible status.
+class DispatchError extends Error {}
+
+function cashMetric(value: unknown) {
+  if ((typeof value !== "number" && typeof value !== "string")
+    || (typeof value === "string" && value.trim() === "")
+    || !Number.isFinite(Number(value))) {
+    throw new DispatchError("cash_alert_invalid");
+  }
+  return Number(value);
+}
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -56,9 +51,6 @@ async function sendMessages(
   credentials: DeliveryCredentials,
   messages: string[],
 ) {
-  if (!credentials.botToken || !credentials.chatId) {
-    throw new Error("credentials_missing");
-  }
   for (const text of messages) {
     const telegramResponse = await fetch(
       `https://api.telegram.org/bot${credentials.botToken}/sendMessage`,
@@ -74,7 +66,16 @@ async function sendMessages(
       },
     );
     if (!telegramResponse.ok) {
-      throw new Error(`telegram_http_${telegramResponse.status}`);
+      throw new DispatchError(`telegram_http_${telegramResponse.status}`);
+    }
+    const confirmation: unknown = await telegramResponse.json();
+    if (!confirmation || typeof confirmation !== "object" || !("ok" in confirmation)
+      || confirmation.ok !== true || !("result" in confirmation)
+      || !confirmation.result || typeof confirmation.result !== "object"
+      || !("message_id" in confirmation.result)
+      || !Number.isSafeInteger(confirmation.result.message_id)
+      || Number(confirmation.result.message_id) <= 0) {
+      throw new DispatchError("telegram_unconfirmed");
     }
   }
 }
@@ -85,11 +86,17 @@ async function deliveryCredentials(
   const { data, error } = await supabase.rpc(
     "get_telegram_badge_delivery_credentials",
   );
-  if (error) throw new Error("credentials_failed");
-  return data as DeliveryCredentials;
+  if (error) throw new DispatchError("credentials_failed");
+  const credentials = data as DeliveryCredentials | null;
+  if (!credentials || typeof credentials.botToken !== "string"
+    || typeof credentials.chatId !== "string"
+    || !credentials.botToken.trim() || !credentials.chatId.trim()) {
+    throw new DispatchError("credentials_invalid");
+  }
+  return { botToken: credentials.botToken.trim(), chatId: credentials.chatId.trim() };
 }
 
-async function dispatchBadges(
+async function dispatchCashAlerts(
   supabase: ReturnType<typeof createClient>,
 ): Promise<DispatchResult> {
   let claimToken: string | undefined;
@@ -99,43 +106,27 @@ async function dispatchBadges(
     );
     if (claimError) return { status: "failed", error: "badge_claim_failed" };
     const claim = claimData as ClaimResult | null;
-    if (!claim || typeof claim.claimed !== "boolean") throw new Error("claim_invalid");
+    if (!claim || typeof claim.claimed !== "boolean") throw new DispatchError("claim_invalid");
     if (!claim.claimed) return { status: "not_due" };
-    if (typeof claim.claimToken !== "string" || !claim.claimToken) throw new Error("claim_invalid");
+    if (typeof claim.claimToken !== "string" || !claim.claimToken) throw new DispatchError("claim_invalid");
     claimToken = claim.claimToken;
-    const [countResult, dashboardResult] = await Promise.all([
-      supabase.rpc("get_telegram_badge_counts"),
-      supabase.rpc("get_dashboard_alerts_for_telegram"),
-    ]);
-    if (countResult.error) throw new Error("count_failed");
-    if (dashboardResult.error) throw new Error("dashboard_alert_failed");
-
-    const counts: TelegramBadgeCount[] = (countResult.data as BadgeCountRow[])
-      .map((row) => ({
-        key: row.badge_key,
+    const { data, error: alertError } = await supabase.rpc("get_telegram_cash_alerts");
+    if (alertError) throw new DispatchError("cash_alert_failed");
+    if (!Array.isArray(data)) throw new DispatchError("cash_alert_invalid");
+    const alerts: TelegramCashAlert[] = (data as CashAlertRow[]).map((row) => {
+      if (!row || typeof row.location_id !== "string" || typeof row.branch_name !== "string"
+        || typeof row.calculated_at !== "string" || !Number.isFinite(Date.parse(row.calculated_at))) {
+        throw new DispatchError("cash_alert_invalid");
+      }
+      return {
         locationId: row.location_id,
         locationName: row.branch_name,
-        moduleLabel: row.module_name,
-        statusLabel: row.status_label,
-        count: Number(row.item_count),
-        sortOrder: row.sort_order,
-      }));
-    const dashboardAlerts: DashboardTelegramAlert[] = (
-      dashboardResult.data as DashboardAlertRow[]
-    ).map((row) => ({
-      locationId: row.location_id,
-      locationName: row.branch_name,
-      key: row.alert_key,
-      label: row.metric_label,
-      currentValue: Number(row.current_value),
-      minimumValue: Number(row.minimum_value),
-      unit: row.unit,
-      detail: row.detail,
-    }));
-    const messages = [
-      ...formatTelegramBadgeDigest(counts),
-      ...formatDashboardAlertDigest(dashboardAlerts),
-    ];
+        currentValue: cashMetric(row.current_value),
+        minimumValue: cashMetric(row.minimum_value),
+        calculatedAt: row.calculated_at,
+      };
+    });
+    const messages = formatTelegramCashAlertDigest(alerts);
     if (messages.length > 0) {
       await sendMessages(await deliveryCredentials(supabase), messages);
     }
@@ -145,14 +136,14 @@ async function dispatchBadges(
       p_outcome: messages.length === 0 ? "no_items" : "sent",
       p_error: null,
     });
-    if (error) throw new Error("complete_failed");
+    if (error) throw new DispatchError("complete_failed");
     return {
       status: messages.length === 0 ? "no_items" : "sent",
       messageCount: messages.length,
     };
   } catch (error) {
-    const safeError = error instanceof Error
-      ? error.message.slice(0, 120)
+    const safeError = error instanceof DispatchError
+      ? error.message
       : "badge_dispatch_failed";
     if (claimToken) {
       try {
@@ -203,6 +194,6 @@ async function handleDispatch(request: Request) {
     return jsonResponse({ error: "unauthorized" }, 401);
   }
 
-  const badge = await dispatchBadges(supabase);
+  const badge = await dispatchCashAlerts(supabase);
   return jsonResponse({ badge }, badge.status === "failed" ? 502 : 200);
 }

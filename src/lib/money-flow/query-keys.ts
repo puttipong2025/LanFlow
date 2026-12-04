@@ -25,8 +25,11 @@ export const moneyFlowQueryKeys = {
     mode: string,
     documentStatus: string,
     search: string,
-  ) => ["rubberBillOperationalFeed", ownerUserId, locationId, mode, documentStatus, search] as const,
-  rubberBillWorkCounts: (ownerUserId: string, locationId: string) =>
-    ["rubberBillWorkCounts", ownerUserId, locationId] as const,
+    product: "rubber" | "cassava" | "dried_cassava" = "rubber",
+  ) => product === "rubber" ? ["rubberBillOperationalFeed", ownerUserId, locationId, mode, documentStatus, search] as const
+    : ["rubberBillOperationalFeed", ownerUserId, locationId, mode, documentStatus, search, product] as const,
+  rubberBillWorkCounts: (ownerUserId: string, locationId: string, product: "rubber" | "cassava" | "dried_cassava" = "rubber") =>
+    product === "rubber" ? ["rubberBillWorkCounts", ownerUserId, locationId] as const
+      : ["rubberBillWorkCounts", ownerUserId, locationId, product] as const,
   stock: (locationId: string) => ["stock", locationId] as const,
 };

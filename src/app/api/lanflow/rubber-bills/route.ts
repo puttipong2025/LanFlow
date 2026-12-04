@@ -1,9 +1,11 @@
+import { isPurchasePayloadProduct, purchaseProductIssue, requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextResponse } from "next/server";
 import { isNumberedRubberFinal, isRubberBillNumbering } from "@/lib/rubber-bills/numbering-contract";
 import { isValidRubberPriceAdjustmentTarget } from "@/lib/rubber-bills/calculations";
 import { requireAuth } from "@/lib/server/auth";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
+import { isPostgresText } from "@/lib/validation/primitives";
 import {
   isIsoTimestamp,
   isJsonObject,
@@ -40,15 +42,20 @@ function isRubberBillSubmissionIdentity(value: Record<string, unknown>) {
   const operation = value.operation;
   const expectedRevisionNo = value.expectedRevisionNo;
   const expectedServerId = value.expectedServerId;
-  return (value.contractVersion === undefined || (value.contractVersion === 2
+  return (value.productType === undefined || value.productType === "rubber" || (value.productType === "cassava" || value.productType === "dried_cassava"))
+    && (value.contractVersion === undefined || (value.contractVersion === 2
       && isUuid(value.commandId) && value.commandId === value.idempotencyKey
       && Number.isSafeInteger(value.expectedCommandGeneration) && Number(value.expectedCommandGeneration) >= 0))
     && (operation === "create" || operation === "update" || operation === "delete")
     && isUuid(value.locationId)
     && typeof value.clientTempId === "string"
     && value.clientTempId.trim().length > 0
+    && value.clientTempId.length <= 1024
+    && isPostgresText(value.clientTempId)
+    && (value.clientTempId.length <= 512 || Array.from(value.clientTempId).length <= 512)
     && typeof value.idempotencyKey === "string"
     && value.idempotencyKey.trim().length > 0
+    && isPostgresText(value.idempotencyKey)
     && isNonNegativePostgresInteger(expectedRevisionNo)
     && (expectedServerId === undefined
       || (operation !== "create" && isUuid(expectedServerId)))
@@ -138,6 +145,11 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    if (!isPurchasePayloadProduct(payload.productType, requestPurchaseProduct(request))) {
+      return NextResponse.json({ status: "failed", errorMessage: "ชนิดสินค้าไม่ตรงกับหน้าที่เลือก" }, {
+        status: 400, headers: { "Cache-Control": "private, no-store, max-age=0" },
+      });
+    }
     if (payload.billNumbering !== undefined && !isRubberBillNumbering(payload.billNumbering)) return rejectNumbering(payload);
     if (payload.priceAdjustmentTarget !== undefined
       && payload.priceAdjustmentTarget !== null
@@ -185,7 +197,10 @@ export async function POST(request: Request) {
     if (payload.billNumbering && ["INVALID_BILL_NUMBER", "BILL_NUMBER_CHANGED"].includes(numberingError)) {
       return rejectNumbering(payload, numberingError === "BILL_NUMBER_CHANGED" ? 409 : 400);
     }
+
     if (error) {
+      const issue = purchaseProductIssue(error.message ?? "");
+      if (issue) return NextResponse.json({ status: "failed", errorCode: issue.code, errorMessage: issue.message }, { status: 409 });
       console.error("Rubber Bill sync RPC failed", error.code ?? "unknown");
       return NextResponse.json(
         { status: "failed", errorMessage: "ระบบซิงก์บิลยางไม่พร้อมใช้งานชั่วคราว" },

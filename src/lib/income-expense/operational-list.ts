@@ -34,6 +34,7 @@ export function incomeExpenseFromSyncEvent(event: SyncEvent): IncomeExpense {
     txDate: payload.txDate,
     title: payload.title,
     cost: payload.cost,
+    ...(payload.currencyPayment ? { currencyPayment: payload.currencyPayment } : {}),
     billOption: payload.billOption,
     unit: payload.unit ?? undefined,
     price: payload.price ?? undefined,

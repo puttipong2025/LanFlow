@@ -1,4 +1,7 @@
 "use client";
+import { formatWholeMoney } from "@/lib/reports/report-presentation";
+import { purchaseProductLabel } from "@/lib/purchase-product";
+
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
@@ -29,10 +32,10 @@ function RubberBillTable({ rows }: { rows: RubberBillRow[] }) {
 
   return (
     <table className="report-table">
-      <thead><tr><th>วันที่</th><th>เลขที่</th><th>ลูกค้า</th><th>ประเภท</th><th className="num">น้ำหนักสุทธิ</th><th className="num">ราคาเฉลี่ย</th><th className="num">มูลค่ายาง</th><th className="num">ยอดหักเงิน</th><th className="num">ยอดที่ต้องจ่าย</th></tr></thead>
+      <thead><tr><th>วันที่</th><th>เลขที่</th><th>ลูกค้า</th><th>สินค้า</th><th className="num">น้ำหนักสุทธิ</th><th className="num">ราคาเฉลี่ย</th><th className="num">มูลค่าสินค้า</th><th className="num">ยอดหักเงิน</th><th className="num">ยอดที่ต้องจ่าย</th></tr></thead>
       <tbody>
         {rows.length === 0 && <EmptyRow columns={9} />}
-        {rows.map((row, index) => <tr key={`${row.number}-${index}`}><td>{thaiDate(row.date)}</td><td>{row.number}</td><td>{row.customer}</td><td>{row.billType}</td><td className="num">{quantity(row.netWeight)}</td><td className="num">{money(row.averagePrice)}</td><td className="num">{money(row.rubberValue)}</td><td className="num">{money(row.deduction)}</td><td className="num">{wholeMoney(row.net)}</td></tr>)}
+        {rows.map((row, index) => <tr key={`${row.number}-${index}`}><td>{thaiDate(row.date)}</td><td>{row.number}</td><td>{row.customer}</td><td>{purchaseProductLabel(row.productType)}</td><td className="num">{quantity(row.netWeight)}</td><td className="num">{money(row.averagePrice)}</td><td className="num">{money(row.rubberValue)}</td><td className="num">{money(row.deduction)}</td><td className="num">{wholeMoney(row.net)}</td></tr>)}
       </tbody>
       <tfoot><tr><td colSpan={4}>{formatReportItemCount(rows.length)}</td><td className="num">{quantity(totals.weight)}</td><td className="num">{money(totals.weight > 0 ? totals.value / totals.weight : 0)}</td><td className="num">{money(totals.value)}</td><td className="num">{money(totals.deduction)}</td><td className="num">{wholeMoney(totals.net)}</td></tr></tfoot>
     </table>
@@ -79,15 +82,13 @@ export default function ReportPrintPage() {
   if (!details || !presentation) return <main className="p-8 text-center text-pretty">กำลังโหลดรายงาน...</main>;
   const {
     bankTransfers,
-    branchReceiptRubberBills,
+    purchaseProducts,
     counts,
     dateRange,
-    farmerRubberBills,
     incomeExpense,
     stock,
     timePayroll,
     totals,
-    traderRubberBills,
   } = presentation;
 
   return (
@@ -145,32 +146,28 @@ export default function ReportPrintPage() {
       </header>
 
       <section className="report-section">
-        <h2>1. บิลยาง</h2>
-        <div className="rubber-group">
-          <h3>1.1 ผู้ค้าขาย</h3>
-          <RubberBillTable rows={traderRubberBills} />
-        </div>
-        <div className="rubber-group">
-          <h3>1.2 ชาวสวน</h3>
-          <RubberBillTable rows={farmerRubberBills} />
-        </div>
-        <div className="rubber-group">
-          <h3>1.3 ยางรับเข้าและยางคงเหลือภายในสาขา</h3>
-          <RubberBillTable rows={branchReceiptRubberBills} />
-        </div>
+        <h2>1. บิลรับซื้อยางพารา / หัวมัน / มันแห้ง</h2>
+        {purchaseProducts.map(product => <div key={product.productType} className="rubber-group">
+          <h3>{product.number} {product.label}</h3>
+          {product.groups.map(group => <div key={group.key} className="rubber-group">
+            <h4>{group.number} {group.label}</h4>
+            <RubberBillTable rows={group.rows} />
+          </div>)}
+          <p className="stock-balance">รวม{product.label} {product.count} รายการ · {quantity(product.totals.weight)} กก. · ยอดที่ต้องจ่าย {wholeMoney(product.totals.net)}</p>
+        </div>)}
       </section>
 
       <section className="report-section">
         <h2>2. รับ–จ่ายรวม</h2>
         <table className="report-table">
-          <thead><tr><th>วันที่</th><th>เลขที่</th><th>รายการ</th><th className="num">รายรับ</th><th className="num">รายจ่าย</th></tr></thead>
+          <thead><tr><th>วันที่</th><th>เลขที่</th><th>รายการ</th><th className="num">รับ (บาท)</th><th className="num">จ่าย (บาท)</th><th className="num">รับ (กีบ)</th><th className="num">จ่าย (กีบ)</th></tr></thead>
           <tbody>
-            {incomeExpense.length === 0 && <EmptyRow columns={5} />}
-            {incomeExpense.map((row, index) => <tr key={`${row.number}-${index}`}><td>{thaiDate(row.date)}</td><td>{row.number}</td><td>{row.title}</td><td className="num">{row.income === null ? "" : money(row.income)}</td><td className="num">{row.expense === null ? "" : money(row.expense)}</td></tr>)}
+            {incomeExpense.length === 0 && <EmptyRow columns={7} />}
+            {incomeExpense.map((row, index) => <tr key={`${row.number}-${index}`}><td>{thaiDate(row.date)}</td><td>{row.number}</td><td>{row.title}</td><td className="num">{row.income === null ? "" : money(row.income)}</td><td className="num">{row.expense === null ? "" : money(row.expense)}</td><td className="num">{row.incomeKip ? formatWholeMoney(row.incomeKip) : ""}</td><td className="num">{row.expenseKip ? formatWholeMoney(row.expenseKip) : ""}</td></tr>)}
           </tbody>
           <tfoot>
-            <tr><td colSpan={3}>{formatReportItemCount(counts.incomeExpense)} ({REPORT_OPENING_BALANCE_COUNT_NOTE})</td><td className="num">{money(totals.income)}</td><td className="num">{money(totals.expense)}</td></tr>
-            <tr><td colSpan={5} className="net-balance">ยอดคงเหลือสุทธิ {money(totals.balance)}</td></tr>
+            <tr><td colSpan={3}>{formatReportItemCount(counts.incomeExpense)} ({REPORT_OPENING_BALANCE_COUNT_NOTE})</td><td className="num">{money(totals.income)}</td><td className="num">{money(totals.expense)}</td><td className="num">{formatWholeMoney(totals.incomeKip)}</td><td className="num">{formatWholeMoney(totals.expenseKip)}</td></tr>
+            <tr><td colSpan={7} className="net-balance">ยอดคงเหลือสุทธิ {money(totals.balance)} บาท · {formatWholeMoney(totals.balanceKip)} กีบ</td></tr>
           </tfoot>
         </table>
       </section>

@@ -1,10 +1,11 @@
 "use client";
+import { usePurchaseCopy, usePurchaseFetch } from "@/lib/purchase-product-context";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PackagePlus, Search } from "lucide-react";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { NumberField } from "@/components/shared/NumberField";
-import { assertApiResponse, authFetch } from "@/lib/auth-fetch";
+import { assertApiResponse } from "@/lib/auth-fetch";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
 import { formatNumber } from "@/lib/format";
 import {
@@ -36,6 +37,9 @@ export function BranchRubberReceiptModal({
   onClose: () => void;
   onReceived: (result: BranchRubberReceiptResult) => void | Promise<void>;
 }) {
+  const copy = usePurchaseCopy();
+  const authFetch = usePurchaseFetch();
+
   const [candidates, setCandidates] = useState<BranchRubberReceiptCandidate[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [remainingYardWeight, setRemainingYardWeight] = useState(0);
@@ -85,11 +89,11 @@ export function BranchRubberReceiptModal({
       }
     } catch (caught) {
       if (caught instanceof Error && caught.name === "AbortError") return;
-      setError(caught instanceof Error ? caught.message : "โหลดรายการส่งออกยางไม่สำเร็จ");
+      setError(caught instanceof Error ? caught.message : copy("โหลดรายการส่งออกยางไม่สำเร็จ"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [destinationLocationId, search]);
+  }, [destinationLocationId, search, authFetch, copy]);
 
   const selectedCandidate = candidates.find(
     (candidate) => candidate.sourceRubberExportId === selectedId,
@@ -98,9 +102,9 @@ export function BranchRubberReceiptModal({
   const remainingWeightError = !isSameBranch
     ? null
     : !Number.isFinite(remainingYardWeight)
-      ? "น้ำหนักยางคงเหลือไม่ถูกต้อง"
+      ? copy("น้ำหนักยางคงเหลือไม่ถูกต้อง")
       : remainingYardWeight <= 0
-        ? "กรุณากรอกน้ำหนักยางคงเหลือมากกว่า 0 กก."
+        ? copy("กรุณากรอกน้ำหนักยางคงเหลือมากกว่า 0 กก.")
         : remainingYardWeight > selectedCandidate.currentWeight
           ? `น้ำหนักต้องไม่เกิน ${formatNumber(selectedCandidate.currentWeight)} กก.`
           : !hasAtMostTwoDecimalPlaces(remainingYardWeight)
@@ -158,10 +162,10 @@ export function BranchRubberReceiptModal({
       try {
         await onReceived(received);
       } catch {
-        setRefreshWarning(`รับยางสำเร็จแล้ว · บิล ${received.billNo} แต่โหลดข้อมูลใหม่ไม่สำเร็จ กรุณาปิดแล้วเปิดรายการอีกครั้ง ไม่ต้องรับซ้ำ`);
+        setRefreshWarning(copy(`รับยางสำเร็จแล้ว · บิล ${received.billNo} แต่โหลดข้อมูลใหม่ไม่สำเร็จ กรุณาปิดแล้วเปิดรายการอีกครั้ง ไม่ต้องรับซ้ำ`));
       }
     } catch (caught) {
-      setCommandError(caught instanceof Error ? caught.message : "รับยางเข้าสาขาไม่สำเร็จ");
+      setCommandError(caught instanceof Error ? caught.message : copy("รับยางเข้าสาขาไม่สำเร็จ"));
       await load();
     } finally {
       submitLockRef.current = false;
@@ -171,7 +175,7 @@ export function BranchRubberReceiptModal({
 
   return (
     <ModalShell
-      title="รับยางจากสาขา"
+      title={copy("รับยางจากสาขา")}
       subtitle={`เลือกหนึ่งรายการเพื่อรับเข้า ${destinationLocationName}`}
       onClose={onClose}
       closeDisabled={submitting}
@@ -194,7 +198,7 @@ export function BranchRubberReceiptModal({
           </span>
         </label>
         {loading ? (
-          <div className="space-y-2" aria-label="กำลังโหลดรายการส่งออกยาง">
+          <div className="space-y-2" aria-label={copy("กำลังโหลดรายการส่งออกยาง")}>
             {[1, 2, 3].map((row) => (
               <div key={row} className="h-16 rounded-md bg-slate-100" />
             ))}
@@ -245,8 +249,7 @@ export function BranchRubberReceiptModal({
                       {candidate.sourceLocationName}
                       {candidate.isSameLocation && (
                         <div className="mt-1 w-fit rounded-full bg-amber px-2 py-0.5 text-xs font-semibold text-white">
-                          ยางคงเหลือภายในสาขา
-                        </div>
+                          {copy("ยางคงเหลือภายในสาขา")}</div>
                       )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 font-semibold tabular-nums">{candidate.sourceExportNo}</td>
@@ -268,14 +271,13 @@ export function BranchRubberReceiptModal({
           <section className="space-y-3 rounded-md border border-black/10 bg-white p-4" aria-labelledby="yard-remainder-title">
             <div>
               <h3 id="yard-remainder-title" className="text-balance font-bold text-ink">
-                ยางคงเหลือสำหรับสร้างบิลรอบใหม่
-              </h3>
+                {copy("ยางคงเหลือสำหรับสร้างบิลรอบใหม่")}</h3>
               <p className="text-pretty text-sm text-ink/60">
                 กรอกยอดคงเหลือสุดท้ายในลาน ระบบจะแบ่งมูลค่าต้นทุนตามสัดส่วนให้อัตโนมัติ
               </p>
             </div>
             <NumberField
-              label="น้ำหนักยางคงเหลือในลาน (กก.)"
+              label={copy("น้ำหนักยางคงเหลือในลาน (กก.)")}
               value={remainingYardWeight}
               onChange={setRemainingYardWeight}
               autoFocus
@@ -366,14 +368,16 @@ export function BranchRubberReceiptDetailModal({
   bill: RubberBill;
   onClose: () => void;
 }) {
-  const weightLabel = bill.customerName === SAME_BRANCH_RECEIPT_NAME
-    ? "น้ำหนักยางคงเหลือในลาน"
+  const copy = usePurchaseCopy();
+
+  const weightLabel = bill.customerName === copy(SAME_BRANCH_RECEIPT_NAME)
+    ? copy("น้ำหนักยางคงเหลือในลาน")
     : "น้ำหนักปัจจุบัน";
 
   return (
     <ModalShell
       title={bill.serverBillNo ?? bill.localBillNo}
-      subtitle="บิลรับยางจากสาขา · อ่านอย่างเดียว"
+      subtitle={copy("บิลรับยางจากสาขา · อ่านอย่างเดียว")}
       onClose={onClose}
       size="normal"
     >

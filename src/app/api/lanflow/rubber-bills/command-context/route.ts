@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
+import { isPostgresText } from "@/lib/validation/primitives";
 
 function failure(status: number) {
   return NextResponse.json({ error: "ตรวจสถานะคำสั่งบิลยางไม่สำเร็จ" }, {
@@ -15,7 +16,8 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams;
     const locationId = params.get("locationId");
     const clientTempId = params.get("clientTempId");
-    if (!isUuid(locationId) || !clientTempId?.trim() || clientTempId.length > 512) {
+    if (!isUuid(locationId) || !clientTempId?.trim() || clientTempId.length > 1024
+      || !isPostgresText(clientTempId) || Array.from(clientTempId).length > 512) {
       return NextResponse.json({ error: "ข้อมูลอ้างอิงบิลไม่ถูกต้อง" }, { status: 400 });
     }
     const { data, error } = await auth.supabase.rpc("get_rubber_bill_command_context", {

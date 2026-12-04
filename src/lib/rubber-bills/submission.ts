@@ -1,3 +1,4 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import type { RubberBill } from "@/types";
 import {
   applyRubberBillCalculation,
@@ -51,6 +52,7 @@ export function buildRubberBillRpcPayload(
   return {
     calculatedBill,
     payload: {
+      ...(calculatedBill.currencyPayment ? { currencyPayment: calculatedBill.currencyPayment } : {}),
       operation,
       formulaVersion: 2,
       expectedRevisionNo: calculatedBill.revisionNo,
@@ -68,6 +70,7 @@ export function buildRubberBillRpcPayload(
         : calculatedBill.configuredPriceSnapshot ?? null,
       priceAdjustmentTarget: calculatedBill.priceAdjustmentTarget ?? 0,
       billType: calculatedBill.billType,
+      ...(calculatedBill.productType !== undefined && calculatedBill.productType !== "rubber" ? { productType: readPurchaseProduct(calculatedBill.productType) } : {}),
       deductWeight: calculatedBill.deductWeight,
       weight: calculatedBill.weight,
       netWeight: calculatedBill.netWeight,

@@ -1,5 +1,5 @@
 "use client";
-
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FilePlus2, RotateCw, Search, X } from "lucide-react";
 import { toast } from "sonner";
@@ -25,7 +25,6 @@ import { TablePageSizeSelect } from "@/components/shared/TablePagination";
 import { DeletionAuditTable } from "@/components/shared/DeletionAuditTable";
 import type { RequestBranchCreate } from "@/hooks/useBranchCreateGuard";
 import { isDeviceOnline } from "@/lib/connectivity";
-
 type DetailTarget = Pick<RubberExportSummary, "id" | "exportNo">;
 function editableBills(
   details: RubberExportDetails,
@@ -60,7 +59,6 @@ function editPreview(details: RubberExportDetails): RubberExportPreviewDisplay {
     estimatedAgeItemCount: details.estimatedAgeItemCount ?? 0,
   };
 }
-
 function RubberExportDetailOpeningModal({
   target,
   error,
@@ -70,10 +68,12 @@ function RubberExportDetailOpeningModal({
   error: string | null;
   onClose: () => void;
 }) {
+  const copy = usePurchaseCopy();
+
   return (
     <ModalShell
       title={target.exportNo}
-      subtitle={error ? "โหลดรายละเอียดไม่สำเร็จ" : "กำลังโหลดรายละเอียดรายการส่งออกยาง"}
+      subtitle={error ? "โหลดรายละเอียดไม่สำเร็จ" : copy("กำลังโหลดรายละเอียดรายการส่งออกยาง")}
       onClose={onClose}
       size="wide"
     >
@@ -89,7 +89,7 @@ function RubberExportDetailOpeningModal({
         <div
           className="space-y-4"
           role="status"
-          aria-label="กำลังโหลดรายละเอียดรายการส่งออกยาง"
+          aria-label={copy("กำลังโหลดรายละเอียดรายการส่งออกยาง")}
         >
           <p className="text-pretty text-sm font-semibold text-ink/60">กำลังโหลดรายละเอียด...</p>
           <div className="grid gap-3 sm:grid-cols-5" aria-hidden="true">
@@ -130,6 +130,8 @@ export function RubberExportsModule({
   onOpenBranchBonus?: () => void;
   requestBranchCreate: RequestBranchCreate;
 }) {
+  const copy = usePurchaseCopy();
+
   const [view, setView] = useState<"active" | "history" | "deletions">("active");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -248,7 +250,7 @@ export function RubberExportsModule({
       void open({
         id: initialExportId,
         exportNo: api.exports.find((row) => row.id === initialExportId)?.exportNo
-          ?? "รายการส่งออกยาง",
+          ?? copy("รายการส่งออกยาง"),
       });
     }
     // Opening is intentionally keyed only by the source ID.
@@ -299,7 +301,7 @@ export function RubberExportsModule({
       if (details?.id === pendingSale.row.id) {
         setDetails(await api.details(details.id));
       }
-      toast.success(pendingSale.soldOut ? "ขายยางออกแล้ว" : "ยกเลิกขายแล้ว");
+      toast.success(pendingSale.soldOut ? copy("ขายยางออกแล้ว") : "ยกเลิกขายแล้ว");
       setPendingSale(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : "เปลี่ยนสถานะขายไม่สำเร็จ";
@@ -358,7 +360,7 @@ export function RubberExportsModule({
         toast.info("อุปกรณ์นี้แชร์ไฟล์ไม่ได้ จึงดาวน์โหลด PDF แทนแล้ว");
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "สร้าง PDF รายการส่งออกยางไม่สำเร็จ");
+      toast.error(error instanceof Error ? error.message : copy("สร้าง PDF รายการส่งออกยางไม่สำเร็จ"));
     } finally {
       setSharingId(null);
     }
@@ -368,7 +370,7 @@ export function RubberExportsModule({
     <section className="space-y-4">
       <div className="flex flex-col items-start gap-3 rounded-md border border-black/10 bg-white p-3 shadow-panel sm:p-4">
         <div>
-          <h2 className="text-balance text-xl font-bold text-ink">ส่งออกยาง — {selectedLocation.name}</h2>
+          <h2 className="text-balance text-xl font-bold text-ink">{copy("ส่งออกยาง —")}{selectedLocation.name}</h2>
           <p className="mt-1 text-pretty text-sm text-ink/65">เลือกบิลที่ล็อกในรายงาน และจองบิลที่เลือกทันทีเมื่อสร้างฉบับร่าง</p>
         </div>
         <div className="flex w-full flex-wrap gap-2 sm:w-auto">
@@ -379,7 +381,7 @@ export function RubberExportsModule({
             type="button"
             onClick={() => void openCreate()}
             disabled={!online || api.optionsLoading}
-            title={!online ? "ต้องออนไลน์ก่อนสร้างรายการ" : "สร้างรายการส่งออกยาง"}
+            title={!online ? "ต้องออนไลน์ก่อนสร้างรายการ" : copy("สร้างรายการส่งออกยาง")}
             className="focus-ring inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-leaf px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
           >
             <FilePlus2 size={16} /> {api.optionsLoading ? "กำลังเตรียม..." : "สร้างรายการ"}
@@ -406,7 +408,7 @@ export function RubberExportsModule({
           {api.deletionsError}
         </div>
       )}
-      <div className="flex flex-wrap gap-2" aria-label="มุมมองรายการส่งออกยาง">
+      <div className="flex flex-wrap gap-2" aria-label={copy("มุมมองรายการส่งออกยาง")}>
         {([
           ["active", "กำลังดำเนินการ"],
           ["history", "ประวัติ"],
@@ -513,7 +515,7 @@ export function RubberExportsModule({
           <DeletionAuditTable
             rows={api.deletions}
             loading={api.deletionsLoading}
-            emptyLabel="ยังไม่มีประวัติการลบรายการส่งออกยาง"
+            emptyLabel={copy("ยังไม่มีประวัติการลบรายการส่งออกยาง")}
             showPreviousStatus
             originalActorLabel="ผู้สร้างรายการ"
             onShowCurrent={() => setView("active")}
@@ -557,7 +559,7 @@ export function RubberExportsModule({
             try {
               await api.replaceItems(editing.id, selectedReportItemIds);
               if (details?.id === editing.id) setDetails(await api.details(editing.id));
-              toast.success("แก้รายการส่งออกยางแล้ว");
+              toast.success(copy("แก้รายการส่งออกยางแล้ว"));
               setEditing(null);
             } catch (error) {
               toast.error(error instanceof Error ? error.message : "แก้รายการส่งออกไม่สำเร็จ");
@@ -623,7 +625,7 @@ export function RubberExportsModule({
 
       <AlertDialog confirmClassName="bg-commit hover:bg-commit/90"
         open={Boolean(pendingRevert)}
-        title={`ย้อน ${pendingRevert?.exportNo ?? "รายการส่งออกยาง"} เป็นฉบับร่าง?`}
+        title={copy(`ย้อน ${pendingRevert?.exportNo ?? "รายการส่งออกยาง"} เป็นฉบับร่าง?`)}
         description={`ข้อมูลน้ำหนักปัจจุบัน อัตราและยอดค่าทำงาน ค่าดำเนินการอื่น และข้อมูลการตรวจสอบจะถูกล้าง แต่เลข REX ผู้สร้างรายการ และชุดบิลเดิมจะยังอยู่${pendingRevert?.hasWorkTransfer ? " รายการโอนค่าทำงานและสลิปทั้งหมดจะถูกลบถาวร" : ""}`}
         confirmLabel="ย้อนกลับเป็นฉบับร่าง"
         busy={reverting}
@@ -644,7 +646,7 @@ export function RubberExportsModule({
 
       <AlertDialog
         open={Boolean(pendingDelete)}
-        title={`ลบ ${pendingDelete?.exportNo ?? "รายการส่งออกยาง"} แบบถาวร?`}
+        title={copy(`ลบ ${pendingDelete?.exportNo ?? "รายการส่งออกยาง"} แบบถาวร?`)}
         description={`รายการ ข้อมูลบิลที่บันทึกกับรายการ และรายละเอียดทั้งหมดจะถูกลบถาวรและกู้คืนไม่ได้ บิลต้นทางจะกลับมาใช้งานได้${pendingDelete?.hasWorkTransfer ? " รายการโอนค่าทำงานและสลิปทั้งหมดจะถูกลบถาวรด้วย" : ""} ระบบจะเก็บเฉพาะประวัติการลบขั้นต่ำ`}
         confirmLabel="ยืนยันลบ"
         busy={deleting}
@@ -658,11 +660,11 @@ export function RubberExportsModule({
 
       <AlertDialog
         open={Boolean(pendingSale)}
-        title={pendingSale?.soldOut ? "ยืนยันขายยางออก?" : "ยืนยันยกเลิกขาย?"}
+        title={pendingSale?.soldOut ? copy("ยืนยันขายยางออก?") : "ยืนยันยกเลิกขาย?"}
         description={pendingSale?.soldOut
-          ? `${pendingSale.row.exportNo} จะไม่สามารถเลือกรับยางจากสาขาหรือลบได้จนกว่าจะยกเลิกขาย`
-          : `${pendingSale?.row.exportNo ?? "รายการนี้"} จะกลับเป็นรายการยืนยันข้อมูลแล้วที่พร้อมรับยาง`}
-        confirmLabel={pendingSale?.soldOut ? "ยืนยันขายยางออก" : "ยกเลิกขาย"}
+          ? copy(`${pendingSale.row.exportNo} จะไม่สามารถเลือกรับยางจากสาขาหรือลบได้จนกว่าจะยกเลิกขาย`)
+          : copy(`${pendingSale?.row.exportNo ?? "รายการนี้"} จะกลับเป็นรายการยืนยันข้อมูลแล้วที่พร้อมรับยาง`)}
+        confirmLabel={pendingSale?.soldOut ? copy("ยืนยันขายยางออก") : "ยกเลิกขาย"}
         confirmClassName="bg-commit hover:bg-commit/90"
         busy={selling}
         onCancel={() => {

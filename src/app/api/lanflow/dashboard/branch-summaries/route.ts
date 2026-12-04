@@ -46,8 +46,18 @@ function isBranchSummary(value: unknown): value is DashboardBranchSummary {
   if (value.isOverdue && (value.snapshotStatus === null || value.snapshotStatus === "ready")) return false;
   if (value.snapshotStatus === null && value.summary !== null) return false;
   if (value.snapshotStatus === "ready" && value.summary === null) return false;
+  if (value.weightThresholdKg !== undefined && value.weightThresholdKg !== null
+    && (!Number.isSafeInteger(value.weightThresholdKg) || Number(value.weightThresholdKg) < 1 || Number(value.weightThresholdKg) > 1_000_000)) return false;
   if (value.summary === null) return value.cashStatus === "no_data";
   if (!isJsonObject(value.summary) || value.cashStatus === "no_data") return false;
+  if (value.summary.products !== undefined) {
+    if (!isJsonObject(value.summary.products)) return false;
+    for (const product of ["rubber", "cassava", "dried_cassava"]) {
+      const metrics = value.summary.products[product];
+      if (product === "dried_cassava" && metrics === undefined) continue;
+      if (metrics !== null && (!isJsonObject(metrics) || !isPurchaseToday(metrics.purchaseToday) || !isFiniteNumber(metrics.remainingWeight))) return false;
+    }
+  }
   return isFiniteNumber(value.summary.netCashFlow)
     && isFiniteNumber(value.summary.rubberInventoryWeight)
     && isPurchaseToday(value.summary.purchaseToday);

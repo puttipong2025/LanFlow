@@ -1,4 +1,6 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import { thaiBahtText } from "@/lib/thai-baht-text";
+import { renderReceiptPayment } from "@/lib/currency/receipt-payment";
 import {
   applyRubberBillCalculation,
   multiplyMoneyFloorBaht,
@@ -7,6 +9,8 @@ import type { RubberBill } from "@/types";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
 
 export type RubberBillReceiptModel = {
+  currencyPayment?: RubberBill["currencyPayment"];
+  productType?: import("@/lib/purchase-product").PurchaseProduct;
   receiptKind: "offline" | "synced";
   referenceLabel: "เลขอ้างอิงบนเครื่อง" | "เลขบิล" | "เลขที่บิล";
   referenceNo: string;
@@ -113,6 +117,8 @@ export function buildRubberBillReceiptModel(bill: RubberBill): RubberBillReceipt
 
   return {
     receiptKind,
+    ...(bill.currencyPayment ? { currencyPayment: bill.currencyPayment } : {}),
+    ...(bill.productType !== undefined && bill.productType !== "rubber" ? { productType: readPurchaseProduct(bill.productType) } : {}),
     localReferenceNo: receiptKind === "synced" && !bill.billNumbering ? bill.localBillNo : undefined,
     referenceLabel: bill.billNumbering ? "เลขที่บิล" : receiptKind === "synced" ? "เลขบิล" : "เลขอ้างอิงบนเครื่อง",
     referenceNo: bill.billNumbering ? getDisplayBillNo(bill) : receiptKind === "synced"
@@ -196,6 +202,7 @@ function formatReceiptWeighPrice(value: number) {
 }
 
 export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel) {
+  const productName = model.productType === "dried_cassava" ? "มันแห้ง" : model.productType === "cassava" ? "หัวมัน" : "ยาง";
   const h = escapeReceiptHtml;
   const n = formatReceiptNumber;
   const weight = formatReceiptWeight;
@@ -211,8 +218,8 @@ export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel) {
     : model.deductions.map((item) => `<div class="row"><span>${h(item.label)}</span><span>${n(item.amount)}</span></div>`).join("");
   const isBranchReceipt = Boolean(model.sourceExportNo);
   const title = isBranchReceipt
-    ? "ใบรับยางจากสาขา"
-    : "ใบรับซื้อยาง";
+    ? `ใบรับ${productName}จากสาขา`
+    : `ใบรับซื้อ${productName}`;
   const branchReceiptMeta = isBranchReceipt
     ? `<div class="meta"><div class="row"><span>รายการส่งออกต้นทาง</span><strong>${h(model.sourceExportNo)}</strong></div><div class="row"><span>เวลารับเข้า</span><span>${h(model.receivedAt ? formatBangkokDateTime(new Date(model.receivedAt)) : "-")}</span></div><div class="row"><span>อายุตอนรับ</span><span>${h(model.receivedAgeHours == null ? "-" : `${Math.floor(model.receivedAgeHours / 24)} วัน ${Math.round(model.receivedAgeHours % 24)} ชั่วโมง${model.receivedAgeIsEstimated ? " (ประมาณการ)" : ""}`)}</span></div></div>`
     : "";
@@ -245,11 +252,10 @@ ${branchReceiptMeta}
 ${model.deductWeight > 0 ? `<div class="row"><span>น้ำหนักรวมก่อนหัก</span><span>${weight(model.totalWeight)} กก.</span></div><div class="row"><span>น้ำหนักหัก</span><span>${weight(model.deductWeight)} กก.</span></div>` : ""}
 <div class="row"><strong>น้ำหนักสุทธิ</strong><strong>${weight(model.netWeight)} กก.</strong></div>
 ${isBranchReceipt ? `<div class="row"><span>ราคาเฉลี่ย</span><span>${n(model.averagePrice)}</span></div>` : ""}
-<div class="row"><span>${isBranchReceipt ? "มูลค่ารวมค่าทำงาน" : "มูลค่ายาง"}</span><span>${n(model.rubberValue)}</span></div>
+<div class="row"><span>${isBranchReceipt ? "มูลค่ารวมค่าทำงาน" : `มูลค่า${productName}`}</span><span>${n(model.rubberValue)}</span></div>
 ${priceAdjustmentRow}
 ${model.deductions.length > 0 ? `<div class="totals"><strong>รายการหักเงิน</strong>${deductionRows}<div class="row"><strong>ยอดหักเงิน</strong><strong>${n(model.deductionTotal)}</strong></div></div>` : ""}
-<div class="row payable"><span>${isBranchReceipt ? "ยอดที่ต้องจ่ายลูกค้า" : "ยอดรับสุทธิ"}</span><span>${n(model.netTotal)} บาท</span></div>
-<div class="words">(${h(model.netTotalText)})</div>
+${model.currencyPayment && !isBranchReceipt ? renderReceiptPayment(model.currencyPayment, "expense") : `<div class="row payable"><span>${isBranchReceipt ? "ยอดที่ต้องจ่ายลูกค้า" : "ยอดรับสุทธิ"}</span><span>${n(model.netTotal)} บาท</span></div><div class="words">(${h(model.netTotalText)})</div>`}
 <div class="signature"><div>________________<br>ผู้ขาย</div><div>________________<br>ผู้รับซื้อ</div></div>
 <div class="stamp-space" aria-hidden="true"></div>
 <div class="thank-you">ขอบคุณที่ใช้บริการค่ะ</div>

@@ -1,3 +1,4 @@
+import { purchaseProductText } from "@/lib/purchase-product";
 import type { RubberExportDetails } from "@/types/rubber-exports";
 import {
   A4_LANDSCAPE,
@@ -39,7 +40,7 @@ function drawHeader(
 ) {
   const { doc } = state;
   applyTextStyle(doc, { text: "", bold: true, fontSize: 18 });
-  drawActualText(doc, "รายการส่งออกยาง", A4_LANDSCAPE.left, state.y, {
+  drawActualText(doc, purchaseProductText("รายการส่งออกยาง", details.productType ?? "rubber"), A4_LANDSCAPE.left, state.y, {
     width: A4_LANDSCAPE.tableWidth,
     height: 26,
   });
@@ -133,8 +134,8 @@ function drawRubberExportContent(doc: PdfDocument, details: RubberExportDetails)
     header("เวลาพร้อมออกรายงาน"),
     header("น้ำหนักสุทธิ", "right"),
     header("ราคาเฉลี่ย/กก.", "right"),
-    header("มูลค่ายาง", "right"),
-    header("อายุยาง", "right"),
+    header(purchaseProductText("มูลค่ายาง", details.productType ?? "rubber"), "right"),
+    header(purchaseProductText("อายุยาง", details.productType ?? "rubber"), "right"),
   ], itemRows);
 
   drawTable(state, [396, 397], [
@@ -155,8 +156,8 @@ export function createRubberExportPdfFile(
   }
   return createSearchableA4PdfFile({
     filename: rubberExportPdfFilename(details),
-    title: `รายการส่งออกยาง ${details.exportNo}`,
-    subject: `รายการส่งออกยาง ${details.locationName}`,
+    title: `${purchaseProductText("รายการส่งออกยาง", details.productType ?? "rubber")} ${details.exportNo}`,
+    subject: `${purchaseProductText("รายการส่งออกยาง", details.productType ?? "rubber")} ${details.locationName}`,
     signal,
     render(doc) {
       drawRubberExportContent(doc, details);

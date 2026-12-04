@@ -1,5 +1,6 @@
 import { applyTextStyle, createSearchableRollPdfFile, drawActualText, type PdfDocument } from "@/lib/pdf/searchable-a4";
 import { CASH_DENOMINATIONS, type CashCountDetail } from "@/types/cash-counts";
+import { KIP_DENOMINATIONS, formatKip } from "@/lib/currency/payment";
 
 const money = (value: number) => value.toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const date = (value: string) => new Date(value).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" });
@@ -28,6 +29,16 @@ export function renderCashCountPdf(doc: PdfDocument, detail: CashCountDetail) {
   line(`รวมยอดนับ ${money(detail.countedTotal)} บาท`, true);
   line(`ยอดระบบ ณ เริ่มนับ ${detail.systemBalance == null ? "ไม่มีข้อมูล" : money(detail.systemBalance)}`);
   line(cashCountDifference(detail.systemBalance == null ? null : detail.differenceTotal), true, "center");
+  if (detail.systemBalanceKip || detail.actualTotalKip) {
+    line("รายละเอียดเงินกีบ", true);
+    for (const denomination of KIP_DENOMINATIONS) {
+      const count = detail.actualCounts[`kip_${denomination}`] ?? 0;
+      line(`${denomination.toLocaleString("th-TH")} × ${count} = ${formatKip(denomination * count)}`);
+    }
+    line(`นับจริง ${formatKip(detail.actualTotalKip ?? 0)}`, true);
+    line(`ยอดระบบ ${formatKip(detail.systemBalanceKip ?? 0)}`);
+    line(`ส่วนต่าง ${formatKip(detail.differenceTotalKip ?? 0)}`, true);
+  }
   y += 22; line("ลงชื่อ ........................................", false, "center");
   line(`(${detail.createdByName})`, false, "center"); line("ผู้นับ", false, "center");
   y += 22; line("ลงชื่อ ........................................", false, "center");

@@ -24,6 +24,45 @@ const post = (value: unknown) => new Request("https://example.test/api/lanflow/r
   method: "POST", body: JSON.stringify(value), headers: { "Content-Type": "application/json" },
 });
 
+test("queue reads, drafts and retry responses reject the other product", async () => {
+  for (const product of ["rubber", "cassava"] as const) {
+    const other = product === "rubber" ? "cassava" : undefined;
+    const headers: HeadersInit = product === "cassava" ? { "X-Lanflow-Product": "cassava" } : {};
+    const url = `https://example.test/api/lanflow/rubber-bills/queue?locationId=${branch}`;
+    const wrong = { ...accepted, productType: other };
+    expect((await route(wrong).GET(new Request(`${url}&commandId=${commandId}`, { headers }))).status).toBe(503);
+    const draft = { commandId, locationId: branch, clientTempId: "local", actorUserId: owner,
+      payload: { ...payload, productType: other } };
+    expect((await route(draft).GET(new Request(`${url}&draftCommandId=${commandId}`, { headers }))).status).toBe(503);
+    expect((await route({ ...wrong, version: 2 }).PATCH(new Request(url, {
+      method: "PATCH", headers, body: JSON.stringify({ commandId, version: 1, action: "retry" }),
+    }))).status).toBe(503);
+    const correct = { ...accepted, productType: product === "cassava" ? product : undefined };
+    expect((await route(correct).GET(new Request(`${url}&commandId=${commandId}`, { headers }))).status).toBe(200);
+  }
+});
+
+test("queue pages and admission acknowledgements bind their product", async () => {
+  for (const product of ["rubber", "cassava"] as const) {
+    const headers: HeadersInit = product === "cassava" ? { "X-Lanflow-Product": "cassava" } : {};
+    const correct = { ...accepted, ...(product === "cassava" ? { productType: product } : {}) };
+    const wrong = { ...accepted, ...(product === "rubber" ? { productType: "cassava" } : {}) };
+    const page = (rows: unknown[], notices: unknown[] = []) => ({ rows, notices, counts: { pending: 1, attention: 0 } });
+    const request = () => new Request(`https://example.test?locationId=${branch}`, { headers });
+    expect((await route(page([correct])).GET(request())).status).toBe(200);
+    expect((await route(page([wrong])).GET(request())).status).toBe(503);
+    const notice = { ...wrong, state: "done", completedAt: accepted.acceptedAt,
+      result: { status: "discarded", commandId, clientTempId: "local", operation: "create" } };
+    expect((await route(page([], [notice])).GET(request())).status).toBe(503);
+    const submit = () => new Request("https://example.test", { method: "POST", headers,
+      body: JSON.stringify({ ...payload, ...(product === "cassava" ? { productType: product } : {}) }) });
+    expect((await route(wrong).POST(submit())).status).toBe(503);
+    const response = await route(correct, null, true, async () => true, wrong).POST(submit());
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual(correct);
+  }
+});
+
 test("a changed manager request returns an identity-bound admission rejection", async () => {
   const manager = { ...payload, operation: "update", queueAction: "approve",
     targetRequestId: owner, clientTempId: `request:${owner}` };

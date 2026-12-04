@@ -1,9 +1,10 @@
 "use client";
+import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ACTIONABLE_BADGES_QUERY_KEY } from "@/hooks/useActionableBadges";
-import { assertApiResponse, authFetch } from "@/lib/auth-fetch";
+import { assertApiResponse } from "@/lib/auth-fetch";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
 import type {
   RubberExportAvailableBill,
@@ -23,10 +24,12 @@ export function useRubberExports(
   search: string,
   subfilter: string,
 ) {
+  const product = usePurchaseProduct();
+  const authFetch = usePurchaseFetch();
   const queryClient = useQueryClient();
   const locationIdRef = useRef(locationId);
   locationIdRef.current = locationId;
-  const scopeKey = `${locationId}:${view}:${search}:${subfilter}`;
+  const scopeKey = `${product}:${locationId}:${view}:${search}:${subfilter}`;
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const [exports, setExports] = useState<RubberExportSummary[]>([]);
@@ -57,6 +60,7 @@ export function useRubberExports(
   const exportsRef = useRef<RubberExportSummary[]>([]);
 
   const reload = useCallback(async () => {
+    if (scopeKeyRef.current !== scopeKey) return false;
     if (!locationId || !online) {
       setPermissions({ canVerify: false, canDelete: false });
       setLoading(false);
@@ -110,7 +114,7 @@ export function useRubberExports(
         setLoading(false);
       }
     }
-  }, [locationId, online, search, scopeKey, subfilter, view]);
+  }, [locationId, online, search, scopeKey, subfilter, view, authFetch]);
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || !online || loading || view === "deletions") return false;
@@ -157,7 +161,7 @@ export function useRubberExports(
         setLoadingMore(false);
       }
     }
-  }, [loading, locationId, nextCursor, online, search, scopeKey, subfilter, view]);
+  }, [loading, locationId, nextCursor, online, search, scopeKey, subfilter, view, authFetch]);
 
   const reloadDeletions = useCallback(async (cursor: string | null = null, append = false) => {
     if (!locationId || !online) return;
@@ -199,7 +203,7 @@ export function useRubberExports(
         setDeletionsLoading(false);
       }
     }
-  }, [locationId, online]);
+  }, [locationId, online, authFetch]);
 
   useEffect(() => {
     setPermissions({ canVerify: false, canDelete: false });
@@ -273,11 +277,13 @@ export function useRubberExports(
         setOptionsLoading(false);
       }
     }
-  }, [locationId]);
+  }, [locationId, authFetch]);
 
   async function reloadWithBadges() {
-    optionsCache.current.clear();
-    setAvailableBills([]);
+    if (scopeKeyRef.current === scopeKey) {
+      optionsCache.current.clear();
+      setAvailableBills([]);
+    }
     await Promise.all([
       reload(),
       queryClient.invalidateQueries({ queryKey: [ACTIONABLE_BADGES_QUERY_KEY] }),

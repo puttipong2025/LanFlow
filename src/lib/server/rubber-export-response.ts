@@ -1,3 +1,4 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
 import { rubberExportPaymentError } from "@/lib/server/rubber-export-payment";
 import { NextResponse } from "next/server";
@@ -12,7 +13,7 @@ export function isUuid(value: unknown): value is string {
 
 export function canAccessRubberExports(auth: AuthTokenPayload, locationId: string) {
   return hasSystemManagerAccess(auth)
-    || (auth.role === "admin" && auth.locationIds.includes(locationId));
+    || (auth.role === "admin" && auth.locationIds.some(id => id.toLowerCase() === locationId.toLowerCase()));
 }
 
 export function canAdministerRubberExports(auth: AuthTokenPayload, locationId: string) {
@@ -20,7 +21,7 @@ export function canAdministerRubberExports(auth: AuthTokenPayload, locationId: s
     || (
       auth.role === "admin"
       && auth.canManageRubberExports
-      && auth.locationIds.includes(locationId)
+      && auth.locationIds.some(id => id.toLowerCase() === locationId.toLowerCase())
     );
 }
 
@@ -47,6 +48,7 @@ export function rubberExportErrorResponse(message: string) {
     return NextResponse.json({ error: message }, { status: 404 });
   }
   if (
+    message.includes("PURCHASE_PRODUCT_MISMATCH") ||
     message.includes("INVALID_RUBBER_BILL") ||
     message.includes("RUBBER_EXPORT_SELECTION") ||
     message.includes("REPORT_LOCKED") ||
@@ -82,6 +84,7 @@ export function mapRubberExportRow(row: Record<string, any>): RubberExportSummar
     : Number(reservations?.count ?? 0);
   return {
     id: row.id,
+    ...(row.product_type !== undefined && row.product_type !== "rubber" ? { productType: readPurchaseProduct(row.product_type) } : {}),
     exportNo: row.export_no,
     locationId: row.location_id,
     locationName: location?.name ?? "",

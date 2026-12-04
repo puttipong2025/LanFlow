@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 
@@ -23,9 +24,9 @@ for (const [path, method] of endpoints) {
   test(`${method} ${path} contains an unexpected authentication rejection`, async () => {
     const unavailable = async () => { throw new Error("private diagnostic"); };
     const route = loadSourceModule<Record<string, (request: never, context: { params: Promise<{ id: string }> }) => Promise<Response>>>(
-      `src/app/api/lanflow/rubber-bills/${path}/route.ts`, {
+      `src/app/api/lanflow/rubber-bills/${path}/route.ts`, purchaseContextDependencies({
         "@/lib/server/auth": { requireAuth: unavailable, requireRole: unavailable, requireSystemManager: unavailable },
-      },
+      }),
     );
     const response = await route[method]({} as never, { params: Promise.resolve({ id: locationId }) }).catch(() => undefined);
     expect(response?.status).toBe(503);
@@ -36,9 +37,9 @@ for (const [path, method] of endpoints) {
 
 test("date rule GET contains a rejected RPC", async () => {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-settings/route")>(
-    "src/app/api/lanflow/rubber-bills/approval-settings/route.ts", {
+    "src/app/api/lanflow/rubber-bills/approval-settings/route.ts", purchaseContextDependencies({
       "@/lib/server/auth": { requireAuth: async () => ({ ok: true, supabase: { rpc: async () => { throw new Error("private database"); } } }) },
-    },
+    }),
   );
   const response = await route.GET({ nextUrl: new URL(`http://local/?locationId=${locationId}`) } as never).catch(() => undefined);
   expect(response?.status).toBe(503);
@@ -48,12 +49,12 @@ for (const ack of [null, false, {}, { data: true }]) {
   test(`date rule PUT rejects an invalid save acknowledgement ${JSON.stringify(ack)}`, async () => {
     const calls: string[] = [];
     const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-settings/route")>(
-      "src/app/api/lanflow/rubber-bills/approval-settings/route.ts", {
+      "src/app/api/lanflow/rubber-bills/approval-settings/route.ts", purchaseContextDependencies({
         "@/lib/server/auth": { requireRole: async () => ({ ok: true, supabase: { rpc: async (name: string) => {
           calls.push(name);
           return { data: name === "save_rubber_bill_date_approval_setting" ? ack : policy, error: null };
         } } }) },
-      },
+      }),
     );
     const response = await route.PUT({ nextUrl: new URL(`http://local/?locationId=${locationId}`), json: async () => ({ nonCurrentDateRequiresApproval: true }) } as never);
     expect(response.status).toBe(500);
@@ -64,7 +65,7 @@ for (const ack of [null, false, {}, { data: true }]) {
 async function savePolicy(response: Response, online = true) {
   let mutationIndex = 0;
   let mutationFn: (input: unknown) => Promise<unknown> = async () => { throw new Error("missing mutation"); };
-  const module = loadSourceModule<typeof import("../src/hooks/useRubberBillApprovals")>("src/hooks/useRubberBillApprovals.ts", {
+  const module = loadSourceModule<typeof import("../src/hooks/useRubberBillApprovals")>("src/hooks/useRubberBillApprovals.ts", purchaseContextDependencies({
     react: { useState: (factory: () => unknown) => [factory(), () => {}], useEffect: () => {} },
     "@tanstack/react-query": {
       useQueryClient: () => ({}), useQuery: () => ({}),
@@ -73,7 +74,7 @@ async function savePolicy(response: Response, online = true) {
     "@/lib/auth-fetch": { authFetch: async () => response },
     "@/lib/connectivity": { getConnectivitySnapshot: () => online },
     "@/hooks/useActionableBadges": {}, "@/lib/idb-queue": {},
-  });
+  }));
   module.useRubberBillApprovals({ locationId, ownerUserId: "owner" });
   return mutationFn({ locationId, nonCurrentDateRequiresApproval: true });
 }
@@ -116,7 +117,7 @@ function dateRuleForm() {
     if (type === "input" && props.type === "checkbox") checkbox = props;
     return {};
   };
-  const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillApprovalModal")>("src/components/rubber-bills/RubberBillApprovalModal.tsx", {
+  const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillApprovalModal")>("src/components/rubber-bills/RubberBillApprovalModal.tsx", purchaseContextDependencies({
     "react/jsx-runtime": { jsx, jsxs: jsx },
     react: {
       useState: (initial: unknown) => { const index = stateIndex++; if (!(index in states)) states[index] = initial; return [states[index], (value: unknown) => { states[index] = typeof value === "function" ? value(states[index]) : value; }]; },
@@ -133,7 +134,7 @@ function dateRuleForm() {
     "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[]) => ({ data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false }) },
       "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({ bills: [] }) },
     "@/lib/rubber-bills/central-sync": { rubberOwnerWork: async () => [] },
-  }, { window: { setInterval: () => 0, clearInterval: noop } });
+  }), { window: { setInterval: () => 0, clearInterval: noop } });
   const render = () => {
     stateIndex = 0; refIndex = 0; effectIndex = 0; effects = [];
     module.RubberBillApprovalModal({ locationId, profile: { id: "owner", role: "super_admin" } as never, onClose: noop });

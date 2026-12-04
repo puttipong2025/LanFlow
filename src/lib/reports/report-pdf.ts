@@ -1,3 +1,4 @@
+import { purchaseProductLabel } from "@/lib/purchase-product";
 import type { ReportDetails } from "@/types/reports";
 import {
   buildReportPresentation,
@@ -104,7 +105,7 @@ function rubberRows(rows: RubberBillRow[]): PdfCell[][] {
       data(formatThaiDate(row.date)),
       data(row.number),
       data(row.customer),
-      data(row.billType),
+      data(purchaseProductLabel(row.productType)),
       data(formatQuantity(row.netWeight), "right"),
       data(formatMoney(row.averagePrice), "right"),
       data(formatMoney(row.rubberValue), "right"),
@@ -174,70 +175,81 @@ function drawReportContent(doc: PdfDocument, details: ReportDetails) {
   const state: PdfState = { doc, y: PAGE_TOP };
   const presentation = buildReportPresentation(details);
   const {
-    branchReceiptRubberBills,
+    purchaseProducts,
     bankTransfers,
     counts,
     dateRange,
-    farmerRubberBills,
     incomeExpense,
     stock,
     timePayroll,
     totals,
-    traderRubberBills,
   } = presentation;
   drawReportHeader(state, details, formatReportDateRange(dateRange));
 
-  drawSectionTitle(state, "1. บิลยาง");
+  drawSectionTitle(state, "1. บิลรับซื้อยางพารา / หัวมัน / มันแห้ง");
   const rubberHeader = [
     header("วันที่"),
     header("เลขที่"),
     header("ลูกค้า"),
-    header("ประเภท"),
+    header("สินค้า"),
     header("น้ำหนักสุทธิ", "right"),
     header("ราคาเฉลี่ย", "right"),
-    header("มูลค่ายาง", "right"),
+    header("มูลค่าสินค้า", "right"),
     header("ยอดหักเงิน", "right"),
     header("ยอดที่ต้องจ่าย", "right"),
   ];
   const rubberWidths = [55, 80, 180, 60, 85, 80, 90, 75, 88];
-  drawGroupTitle(state, "1.1 ผู้ค้าขาย");
-  drawTable(state, rubberWidths, rubberHeader, rubberRows(traderRubberBills));
-  drawGroupTitle(state, "1.2 ชาวสวน");
-  drawTable(state, rubberWidths, rubberHeader, rubberRows(farmerRubberBills));
-  drawGroupTitle(state, "1.3 ยางรับเข้าและยางคงเหลือภายในสาขา");
-  drawTable(state, rubberWidths, rubberHeader, rubberRows(branchReceiptRubberBills));
+  for (const product of purchaseProducts) {
+    // Keep the product and first subgroup titles with the first table row.
+    ensureSpace(state, 44 + rowHeight(state.doc, rubberHeader, rubberWidths)
+      + rowHeight(state.doc, rubberRows(product.groups[0].rows)[0], rubberWidths));
+    drawGroupTitle(state, `${product.number} ${product.label}`);
+    for (const group of product.groups) {
+      const rows = rubberRows(group.rows);
+      ensureSpace(state, 22 + rowHeight(state.doc, rubberHeader, rubberWidths) + rowHeight(state.doc, rows[0], rubberWidths));
+      drawGroupTitle(state, `${group.number} ${group.label}`);
+      drawTable(state, rubberWidths, rubberHeader, rows);
+    }
+    drawGroupTitle(state, `รวม${product.label} ${product.count} รายการ · ${formatQuantity(product.totals.weight)} กก. · ยอดที่ต้องจ่าย ${formatWholeMoney(product.totals.net)}`);
+  }
 
   drawSectionTitle(state, "2. รับ-จ่ายรวม");
   const ledgerRows: PdfCell[][] = incomeExpense.length === 0
-    ? [emptyRow(5)]
+    ? [emptyRow(7)]
     : incomeExpense.map((row) => [
       data(formatThaiDate(row.date)),
       data(row.number),
       data(row.title),
       data(row.income === null ? "" : formatMoney(row.income), "right"),
       data(row.expense === null ? "" : formatMoney(row.expense), "right"),
+      data(row.incomeKip ? formatWholeMoney(row.incomeKip) : "", "right"),
+      data(row.expenseKip ? formatWholeMoney(row.expenseKip) : "", "right"),
     ]);
   ledgerRows.push(
     [
       total(`${formatReportItemCount(counts.incomeExpense)} (${REPORT_OPENING_BALANCE_COUNT_NOTE})`, "left", 3),
-      total(formatMoney(totals.income), "right"),
-      total(formatMoney(totals.expense), "right"),
+      { ...total(formatMoney(totals.income), "right"), fontSize: 10 },
+      { ...total(formatMoney(totals.expense), "right"), fontSize: 10 },
+      { ...total(formatWholeMoney(totals.incomeKip), "right"), fontSize: 10 },
+      { ...total(formatWholeMoney(totals.expenseKip), "right"), fontSize: 10 },
     ],
     [{
-      text: `ยอดคงเหลือสุทธิ ${formatMoney(totals.balance)}`,
+      text: `ยอดคงเหลือสุทธิ ${formatMoney(totals.balance)} บาท · ${formatWholeMoney(totals.balanceKip)} กีบ`,
       align: "right",
       bold: true,
       fontSize: 15,
       fill: MINT,
-      colSpan: 5,
+      colSpan: 7,
     }],
   );
-  drawTable(state, [70, 100, 323, 150, 150], [
+  drawTable(state, [65, 95, 203, 105, 105, 110, 110], [
     header("วันที่"),
     header("เลขที่"),
     header("รายการ"),
-    header("รายรับ", "right"),
-    header("รายจ่าย", "right"),
+    header("รับ (บาท)", "right"),
+    header("จ่าย (บาท)", "right"),
+    header("รับ (กีบ)", "right"),
+    header("จ่าย (กีบ)", "right"),
   ], ledgerRows);
 
   drawSectionTitle(state, "3. สต็อกสินค้า");
@@ -260,7 +272,7 @@ function drawReportContent(doc: PdfDocument, details: ReportDetails) {
     header("วันที่"),
     header("เลขที่"),
     header("สินค้า"),
-    header("ประเภท"),
+    header("สินค้า"),
     header("จำนวนเคลื่อนไหว", "right"),
     header("ยอดเงินประกอบ", "right"),
   ], stockRows);
@@ -301,7 +313,7 @@ function drawReportContent(doc: PdfDocument, details: ReportDetails) {
   drawTable(state, [65, 85, 90, 100, 220, 100, 133], [
     header("วันที่"),
     header("เลขที่"),
-    header("ประเภท"),
+    header("สินค้า"),
     header("พนักงาน"),
     header("รายละเอียด"),
     header("ชั่วโมง/วัน", "right"),

@@ -41,6 +41,8 @@ import { getIncomeExpenseDisplayNo } from "./income-expense-display";
 import { IncomeExpenseApprovalModal } from "./IncomeExpenseApprovalModal";
 import { RubberExportPaymentQueue } from "./RubberExportPaymentQueue";
 import { IncomeExpenseModal } from "./IncomeExpenseModal";
+import { IncomeCurrencyActions, IncomeCurrencyAmount, IncomePaymentDialog } from "./IncomeCurrencyActions";
+import { CurrencyExchangeModal } from "./CurrencyExchangeModal";
 import { SharePdfWaitingModal } from "@/components/shared/SharePdfWaitingModal";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { appSwal, runBlockingAction, swalButtonClasses } from "@/lib/swal";
@@ -64,8 +66,8 @@ export function IncomeExpenseModule({
   profile: Profile;
   requestBranchCreate: RequestBranchCreate;
   onOpenMoneyTransferSource?: (transferId: string, locationId: string) => void;
-  onOpenRubberBillSource?: (locationId: string, billDate?: string) => void;
-  onOpenRubberExportSource?: (exportId: string, locationId: string) => void;
+  onOpenRubberBillSource?: (locationId: string, billDate?: string, product?: "rubber" | "cassava" | "dried_cassava") => void;
+  onOpenRubberExportSource?: (exportId: string, locationId: string, product?: "rubber" | "cassava" | "dried_cassava") => void;
   onOpenTimeTrackingSource?: (sourceId: string, sourceType: "time_tracking_withdrawal" | "time_tracking_withdrawal_adjustment" | "payroll_slip") => void;
 }) {
   const pdfShare = useSharePdf();
@@ -127,6 +129,8 @@ export function IncomeExpenseModule({
   const [modalType, setModalType] = useState<"income" | "expense">("income");
   const [editingTransaction, setEditingTransaction] = useState<IncomeExpense | null>(null);
   const [viewingSaleBill, setViewingSaleBill] = useState<IncomeExpense | null>(null);
+  const [salePayment, setSalePayment] = useState<IncomeExpense | null>(null);
+  const [exchange, setExchange] = useState<IncomeExpense | "new" | null>(null);
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
   const [approvalRequestId, setApprovalRequestId] = useState<string | undefined>();
   const [deletingTransactionId, setDeletingTransactionId] = useState<string | null>(null);
@@ -139,7 +143,8 @@ export function IncomeExpenseModule({
   const [page, setPage] = useState(1);
   useEffect(() => {
     setPage(1);
-  }, [selectedLocation.id]);
+    setModalOpen(false); setSalePayment(null); setExchange(null); setEditingTransaction(null); setViewingSaleBill(null); setSaveError(null);
+  }, [profile.id, selectedLocation.id]);
   const filteredTransactions = ledgerTransactions;
   const totalPages = Math.max(Math.ceil(filteredTransactions.length / pageSize), 1);
   const currentPage = Math.min(page, totalPages);
@@ -155,7 +160,7 @@ export function IncomeExpenseModule({
 
   async function openAdd(type: "income" | "expense") {
     const approval = await requestBranchCreate();
-    if (approval?.locationId !== selectedLocation.id) return;
+    if (cashCreateContextRef.current !== cashCreateContext || approval?.locationId !== selectedLocation.id) return;
     setModalType(type);
     setEditingTransaction(null);
     setModalOpen(true);
@@ -180,14 +185,16 @@ export function IncomeExpenseModule({
       reportLockNo: data.reportLockNo ?? transaction.reportLockNo,
       saleLineCount: data.saleLineCount,
       saleLines: data.saleLines,
+      currencyPayment: data.currencyPayment ?? transaction.currencyPayment,
     } satisfies IncomeExpense;
   }
 
   async function openSaleDetails(transaction: IncomeExpense) {
     try {
-      setViewingSaleBill(await loadSaleBillDetails(transaction));
+      const detail = await loadSaleBillDetails(transaction);
+      if (cashCreateContextRef.current === cashCreateContext) setViewingSaleBill(detail);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "โหลดรายการบิลขายไม่สำเร็จ");
+      if (cashCreateContextRef.current === cashCreateContext) toast.error(error instanceof Error ? error.message : "โหลดรายการบิลขายไม่สำเร็จ");
     }
   }
 
@@ -198,13 +205,15 @@ export function IncomeExpenseModule({
       return;
     }
     try {
+      if (transaction.currencyPayment?.kind === "exchange") { setEditingTransaction(transaction); setExchange(transaction); return; }
       const detailedTransaction = await loadSaleBillDetails(transaction);
+      if (cashCreateContextRef.current !== cashCreateContext) return;
       setSaveError(null);
       setModalType(detailedTransaction.type);
       setEditingTransaction(detailedTransaction);
       setModalOpen(true);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "โหลดรายการบิลขายไม่สำเร็จ");
+      if (cashCreateContextRef.current === cashCreateContext) toast.error(error instanceof Error ? error.message : "โหลดรายการบิลขายไม่สำเร็จ");
     }
   }
 
@@ -333,16 +342,17 @@ export function IncomeExpenseModule({
   async function shareSaleReceipt(transaction: IncomeExpense) {
     try {
       const detailedTransaction = await loadSaleBillDetails(transaction);
+      if (cashCreateContextRef.current !== cashCreateContext) return;
       const blockReason = getSaleReceiptShareBlockReason(detailedTransaction, isOnline)
         ?? (pdfShare.busy ? "กำลังสร้าง PDF" : null);
       if (blockReason) {
         toast.error(blockReason);
         return;
       }
-      const delivery = await pdfShare.sharePdf(() => saleReceiptDocument(detailedTransaction));
-      showSaleReceiptDelivery(delivery);
+      const delivery = await pdfShare.sharePdf(() => saleReceiptDocument(detailedTransaction), () => cashCreateContextRef.current === cashCreateContext);
+      if (cashCreateContextRef.current === cashCreateContext) showSaleReceiptDelivery(delivery);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "สร้าง PDF บิลขายไม่สำเร็จ");
+      if (cashCreateContextRef.current === cashCreateContext) toast.error(error instanceof Error ? error.message : "สร้าง PDF บิลขายไม่สำเร็จ");
     }
   }
 
@@ -352,6 +362,7 @@ export function IncomeExpenseModule({
     try {
       const { pendingApprovalCount, persistedTransactions, persistError } =
         await persistSubmittedTransactions(submittedTransactions);
+      if (cashCreateContextRef.current !== cashCreateContext) return !persistError;
       showPersistSummary(pendingApprovalCount, persistedTransactions.length);
       if (persistError) throw persistError;
       if (pendingApprovalCount > 0) {
@@ -362,6 +373,7 @@ export function IncomeExpenseModule({
       const syncResult = persistedTransactions[0]
         ? await syncTransaction(persistedTransactions[0])
         : undefined;
+      if (cashCreateContextRef.current !== cashCreateContext) return true;
       if (syncResult?.status === "pending_approval") {
         toast.info("ส่งคำขออนุมัติ 1 รายการแล้ว");
         setModalOpen(false);
@@ -370,8 +382,10 @@ export function IncomeExpenseModule({
       if (syncResult?.status !== "synced") throw new Error("ไม่พบบิลขายหลังซิงก์");
       setModalOpen(false);
       toast.success("บันทึกบิลขายแล้ว");
+      if (selectedLocation.kipSettings?.visible && submittedTransactions[0].cost > 0 && !editingTransaction && syncResult.receipt) setSalePayment({ ...submittedTransactions[0], ...syncResult.receipt, syncStatus: "synced" });
       return true;
     } catch (error) {
+      if (cashCreateContextRef.current !== cashCreateContext) return false;
       if (error instanceof IncomeExpenseStockShortageError) {
         await appSwal.fire({
           title: "สินค้าในสต็อกไม่พอ",
@@ -476,6 +490,7 @@ export function IncomeExpenseModule({
           <p className="text-pretty text-sm text-ink/60">เพิ่มผ่าน modal และจัดการรายการจากตาราง</p>
         </div>
         <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+          {selectedLocation.kipSettings?.visible && <button type="button" disabled={!isOnline} onClick={async () => { const approval = await requestBranchCreate(); if (cashCreateContextRef.current === cashCreateContext && approval?.locationId === selectedLocation.id) { setEditingTransaction(null); setExchange("new"); } }} className="focus-ring min-h-10 rounded-md bg-river px-3 text-sm font-semibold text-white disabled:opacity-40">แลกเงิน</button>}
           <button
             type="button"
             onClick={() => void openAdd("income")}
@@ -659,11 +674,11 @@ export function IncomeExpenseModule({
                     return;
                   }
                   if (canOpenRubberBillSource) {
-                    onOpenRubberBillSource?.(sourceLocationId, transaction.relationSourceDate);
+                    onOpenRubberBillSource?.(sourceLocationId, transaction.relationSourceDate, transaction.productType);
                     return;
                   }
                   if (canOpenRubberExportSource) {
-                    onOpenRubberExportSource?.(transaction.relationSourceId!, sourceLocationId);
+                    onOpenRubberExportSource?.(transaction.relationSourceId!, sourceLocationId, transaction.productType);
                     return;
                   }
                   if (canOpenTimeTrackingSource) {
@@ -678,6 +693,7 @@ export function IncomeExpenseModule({
                 <tr key={transaction.id} className="border-b border-black/5 hover:bg-field/50">
                   <td className="py-3 pr-3">
                     <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <IncomeCurrencyActions transaction={transaction} location={selectedLocation} blockReason={actionBlockReason} loadDetails={loadSaleBillDetails} onSave={async changed => { const row = await updateTransaction(changed); if (changed.billOption === "บิลขาย") await syncTransaction(row); }} />
                       {canOpenSource && (
                         <button type="button" title={openSourceLabel} aria-label={openSourceLabel} onClick={openRelationSource}
                           className="focus-ring inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-river text-white hover:bg-river/90">
@@ -765,6 +781,7 @@ export function IncomeExpenseModule({
                           title={transaction.approvalReasons?.map((reason) => {
                             if (reason === "keyword") return "ตรงคำที่กำหนด";
                             if (reason === "amount_threshold") return "ยอดถึงเกณฑ์";
+                            if (reason === "currency_correction") return "แก้สกุลเงินที่ยืนยันแล้ว";
                             return "วันที่ไม่ใช่วันปัจจุบัน";
                           }).join(", ")}
                         >
@@ -774,9 +791,9 @@ export function IncomeExpenseModule({
                     </div>
                   </td>
                   <td className={transaction.type === "income" ? "text-right font-semibold text-leaf tabular-nums" : "text-right font-semibold text-clay tabular-nums"}>
-                    {transaction.type === "income" ? "+" : "-"}{transaction.relationSourceType === "payroll_slip"
+                    {transaction.currencyPayment || transaction.cashEffects ? <IncomeCurrencyAmount transaction={transaction} /> : <>{transaction.type === "income" ? "+" : "-"}{transaction.relationSourceType === "payroll_slip"
                       ? formatPayrollCurrency(transaction.cost)
-                      : formatCurrency(transaction.cost)}
+                      : formatCurrency(transaction.cost)}</>}
                   </td>
                   <td>
                     <div className="flex flex-col gap-1">
@@ -843,7 +860,7 @@ export function IncomeExpenseModule({
               );
             if (isSaleSubmission) {
               const saved = await submitSaleBill(savedTransactions);
-              if (saved && isCreating) setPage(1);
+              if (saved && isCreating && cashCreateContextRef.current === cashCreateContext) setPage(1);
               return saved;
             }
 
@@ -851,6 +868,7 @@ export function IncomeExpenseModule({
               setSaveError(null);
               const { pendingApprovalCount, persistedTransactions, persistError } =
                 await persistSubmittedTransactions(savedTransactions);
+              if (cashCreateContextRef.current !== cashCreateContext) return !persistError;
               if (persistError && persistedTransactions.length + pendingApprovalCount > 0) toast.info(`รับไว้แล้ว ${persistedTransactions.length + pendingApprovalCount} รายการ รายการที่เหลือไม่ได้บันทึก`);
               if (persistError) throw persistError;
               setModalOpen(false);
@@ -865,6 +883,8 @@ export function IncomeExpenseModule({
           }}
         />
       )}
+      {exchange && <CurrencyExchangeModal location={selectedLocation} profile={profile} transaction={exchange === "new" ? undefined : exchange} onClose={() => setExchange(null)} onSave={async rows => { const result = await persistSubmittedTransactions(rows); if (result.persistError) throw result.persistError; showPersistSummary(result.pendingApprovalCount, result.persistedTransactions.length); return true; }} />}
+      {salePayment && <IncomePaymentDialog transaction={salePayment} location={selectedLocation} onClose={() => setSalePayment(null)} onSave={async changed => { await syncTransaction(await updateTransaction(changed)); }} />}
 
       {viewingSaleBill && (
         <ModalShell

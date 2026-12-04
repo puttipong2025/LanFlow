@@ -72,7 +72,7 @@ test("v10 upgrade keeps accepted submissions, outbox and shared counters and fen
   const legacy = await new Promise<IDBDatabase>((resolve) => { request.onsuccess = () => resolve(request.result); });
   legacy.close();
   const db = await h.core.getSyncDb();
-  expect(db.version).toBe(11);
+  expect(db.version).toBe(12);
   expect(db.objectStoreNames.contains(h.core.INCOME_HISTORY_STORE)).toBe(true);
   for (const store of [h.core.SYNC_QUEUE_STORE, h.core.INCOME_SUBMISSION_STORE, h.core.RUBBER_NUMBER_STORE]) {
     const get = db.transaction(store).objectStore(store).getAll();

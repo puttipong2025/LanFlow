@@ -1,4 +1,5 @@
 "use client";
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 import { useId, useRef, useState } from "react";
 import { useRubberApprovalControls } from "@/hooks/useRubberApprovalControls";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
@@ -17,6 +18,8 @@ function ControlField({ kind, data, canEdit, busy, onSave }: {
   kind: RubberControlKind; data: RubberApprovalControls; canEdit: boolean; busy: boolean;
   onSave: (value: number, expectedRevision: number) => Promise<unknown>;
 }) {
+  const copy = usePurchaseCopy();
+
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -24,7 +27,7 @@ function ControlField({ kind, data, canEdit, busy, onSave }: {
   const draftRevision = useRef<number | null>(null);
   const helpId = useId(), errorId = useId();
   const isTime = kind === "editWindowMinutes";
-  const title = isTime ? "เวลาแก้ไขได้ (นาที)" : "ส่วนต่างอนุมัติบิลยางของ Admin";
+  const title = isTime ? "เวลาแก้ไขได้ (นาที)" : copy("ส่วนต่างอนุมัติบิลยางของ Admin");
   const current = data[kind];
   const value = draft ?? String(current);
   return <section className="mt-4 border-t border-black/10 pt-4">

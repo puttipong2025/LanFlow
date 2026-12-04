@@ -300,3 +300,17 @@ for (const base of ["2610310001-D01", "0001-261031-D01"]) test(`PDF preserves ${
   expect(edited).not.toBeNull();
   expect(buildRubberBillReceiptModel(edited!).referenceNo).toBe(synced.serverBillNo);
 });
+
+
+test("rubber then cassava then rubber share the same durable sequence across reopening", async () => {
+  const h = harness(); await h.module.prepareRubberBillIssuer(branch);
+  const first = bill(), second = { ...bill(), productType: "cassava" as const }, third = bill();
+  const a = await h.module.enqueueNumberedRubberCreate(event(first), first);
+  const b = await h.module.enqueueNumberedRubberCreate({ ...event(second), payload: { ...event(second).payload, productType: "cassava" } }, second);
+  const reopened = h.newTab();
+  const c = await reopened.enqueueNumberedRubberCreate(event(third), third);
+  expect([a.bill.billNumbering?.sequence, b.bill.billNumbering?.sequence, c.bill.billNumbering?.sequence]).toEqual([1, 2, 3]);
+  expect(b.event.payload.productType).toBe("cassava");
+  expect(a.event.payload.productType).toBeUndefined();
+  expect(h.calls()).toBe(1);
+});

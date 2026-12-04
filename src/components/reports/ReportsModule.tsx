@@ -137,6 +137,10 @@ export function ReportsModule({
   useEffect(() => {
     setReports([]);
     setDeletions([]);
+    setReportsHasMore(false);
+    setReportsCursor(null);
+    setDeletionsHasMore(false);
+    setDeletionsCursor(null);
     if (view === "current") void loadReports();
     else void loadDeletions();
     return () => {

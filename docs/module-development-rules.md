@@ -238,7 +238,7 @@ super_admin
 - `user`: ทำงานในสาขาที่ได้รับสิทธิ์
 - `admin`: จัดการข้อมูลในสาขาที่ได้รับสิทธิ์ และงานอนุมัติบางส่วน
 - `super_admin`: เห็นและจัดการทุกสาขา/งาน critical
-- สิทธิ์ผู้จัดการระบบใช้ `profiles.can_access_super_admin_features`: `super_admin` เข้าได้เสมอ ส่วน `user`/`admin` ต้องให้ `super_admin` จริงเปิดจาก Admin Module
+- สิทธิ์ผู้จัดการระบบใช้ `profiles.can_access_super_admin_features`: `super_admin` เข้าได้เสมอ ส่วน `admin` ต้องให้ `super_admin` จริงเปิดจาก Admin Module; `user` ใช้สิทธิ์นี้ไม่ได้แม้มี flag เก่าค้างอยู่ ตาม ADR 0049
 - สิทธิ์ผู้จัดการระบบครอบคลุมตั้งค่าอนุมัติ, รายการบิลขาย, โอนเงิน, เห็นทุกสาขา และงานผู้ดูแลส่วนใหญ่ แต่ไม่ครอบคลุมการให้/ถอนสิทธิ์นี้, เปลี่ยน role, หรือจัดการ `super_admin`
 - `profiles.can_access_money_transfer` คงไว้เพื่อ compatibility เท่านั้น; feature ใหม่ต้องอิง `Profile.canAccessSystemManager` / `profiles.can_access_super_admin_features` เป็นหลัก
 

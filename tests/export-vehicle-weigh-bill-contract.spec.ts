@@ -198,10 +198,11 @@ test("allows assigned admins and system managers while preserving delete authori
   expect(canManageExportVehicleWeighBills(auth({ locationIds: [] }), locationId)).toBe(false);
   expect(canManageExportVehicleWeighBills(auth({ role: "user" }), locationId)).toBe(false);
   expect(canManageExportVehicleWeighBills(auth({
-    role: "user",
+    role: "admin",
     locationIds: [],
     canAccessSystemManager: true,
   }), locationId)).toBe(true);
+  expect(canManageExportVehicleWeighBills(auth({ role: "user", locationIds: [], canAccessSystemManager: true }), locationId)).toBe(false);
 });
 
 test("maps frozen WEX failures to the HTTP contract", async () => {

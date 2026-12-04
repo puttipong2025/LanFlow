@@ -4,6 +4,7 @@ import { CASH_DENOMINATIONS, type CashCountDetail } from "@/types/cash-counts";
 import { authFetch, assertApiResponse } from "@/lib/auth-fetch";
 import { useSharePdf } from "@/hooks/useSharePdf";
 import { SharePdfWaitingModal } from "@/components/shared/SharePdfWaitingModal";
+import { formatKip } from "@/lib/currency/payment";
 import { cashCountDifference } from "@/lib/cash-count-pdf";
 import { CashCountBankImage } from "./CashCountBankImage";
 
@@ -37,6 +38,7 @@ export function CashCountDetails({ detail, online, onChecked, canCheck = true }:
       ["ยอดรวม", money(detail.countedTotal)], ["ยอดระบบ ณ เริ่มนับ", detail.systemBalance == null ? "ไม่มีข้อมูลฐานเดิม" : money(detail.systemBalance)],
     ].map(([label, value]) => <div key={label} className="rounded-lg bg-field p-3"><p className="text-pretty text-sm text-ink/65">{label}</p><p className="text-pretty text-lg font-bold">{value}</p></div>)}</div>
     <p className="text-pretty font-bold">{cashCountDifference(detail.systemBalance == null ? null : detail.differenceTotal)}</p>
+    {(detail.systemBalanceKip || detail.actualTotalKip) ? <section className="space-y-1 rounded-md border border-mint p-3"><h3 className="text-balance font-semibold">ยอดเงินกีบ</h3><p className="text-pretty">ระบบ {formatKip(detail.systemBalanceKip ?? 0)} · นับจริง {formatKip(detail.actualTotalKip ?? 0)}</p><p className="text-pretty">ส่วนต่าง {formatKip(detail.differenceTotalKip ?? 0)}</p></section> : null}
     <div className="grid grid-cols-3 gap-2">{CASH_DENOMINATIONS.map((d) => <div key={d} className="rounded-md border p-2 text-center"><div>{d} บาท</div><div className="font-bold">{detail.actualCounts[String(d)] ?? 0}</div></div>)}</div>
     <p className="text-pretty text-sm">ผู้นับ: {detail.createdByName} · ผู้ตรวจ: {detail.checkedByName ?? "ยังไม่ตรวจสอบ"}</p>
     {detail.bankAccounts?.map((account) => <section key={account.id} className="space-y-2 rounded-md border border-black/10 p-3">

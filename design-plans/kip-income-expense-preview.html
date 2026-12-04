@@ -1,0 +1,216 @@
+<style>
+#kip-income-expense-preview{--ie-bg:light-dark(#fff,#202b28);--ie-text:light-dark(#203028,#edf3f0);--ie-sub:light-dark(#586c62,#b3c7bc);--ie-field:light-dark(#edf3f0,#293933);--ie-line:light-dark(#d7e5df,#465b50);--ie-leaf:light-dark(#2f7d5c,#81dbb2);--ie-river:light-dark(#28776f,#9ae0d5);--ie-blue:light-dark(#3d73a3,#a0ccf3);--ie-on:light-dark(#fff,#122e28);--ie-red:light-dark(#a94f45,#ffb4a9);--ie-overlay:light-dark(#2030284a,#0008);color:var(--ie-text);font:14px/1.55 Tahoma,'Noto Sans Thai',sans-serif;}
+#kip-income-expense-preview *{box-sizing:border-box;}
+#kip-income-expense-preview [hidden]{display:none!important;}
+#kip-income-expense-preview button,#kip-income-expense-preview input{font:inherit;}
+#kip-income-expense-preview button{border:1px solid var(--ie-line);border-radius:8px;padding:9px 13px;min-height:42px;background:var(--ie-bg);color:var(--ie-text);}
+#kip-income-expense-preview button:disabled{opacity:.45;cursor:not-allowed;}
+#kip-income-expense-preview .ie-primary{background:var(--ie-blue);color:var(--ie-on);border-color:var(--ie-blue);font-weight:600;}
+#kip-income-expense-preview .ie-action{background:var(--ie-river);color:var(--ie-on);border-color:var(--ie-river);}
+#kip-income-expense-preview .ie-muted{font-size:12px;color:var(--ie-sub);}
+#kip-income-expense-preview .ie-page{background:var(--ie-bg);border:1px solid var(--ie-line);border-radius:12px;overflow:hidden;}
+#kip-income-expense-preview .ie-header{padding:18px 20px 14px;border-bottom:1px solid var(--ie-line);}
+#kip-income-expense-preview h2{font-size:20px;margin:0 0 3px;}
+#kip-income-expense-preview .ie-nav{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;}
+#kip-income-expense-preview .ie-nav [aria-pressed=true]{background:var(--ie-river);border-color:var(--ie-river);color:var(--ie-on);}
+#kip-income-expense-preview .ie-stage{display:grid;}
+#kip-income-expense-preview .ie-list,#kip-income-expense-preview .ie-overlay{grid-area:1/1;min-width:0;}
+#kip-income-expense-preview .ie-list{padding:18px 20px 24px;}
+#kip-income-expense-preview .ie-list[inert]{max-height:480px;overflow:hidden;}
+#kip-income-expense-preview .ie-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;}
+#kip-income-expense-preview .ie-search{display:flex;align-items:center;gap:8px;}
+#kip-income-expense-preview input{border:1px solid var(--ie-line);border-radius:7px;background:var(--ie-bg);color:var(--ie-text);padding:9px 11px;min-width:0;min-height:44px;}
+#kip-income-expense-preview .ie-search input{width:180px;max-width:100%;}
+#kip-income-expense-preview table{width:100%;border-collapse:collapse;text-align:left;}
+#kip-income-expense-preview th{font-size:12px;font-weight:500;color:var(--ie-sub);background:var(--ie-field);padding:10px 12px;}
+#kip-income-expense-preview td{padding:15px 12px;border-bottom:1px solid var(--ie-line);vertical-align:middle;}
+#kip-income-expense-preview .ie-number{font-variant-numeric:tabular-nums;text-align:right;}
+#kip-income-expense-preview .ie-amount{font-size:16px;font-weight:600;white-space:nowrap;}
+#kip-income-expense-preview .ie-cell-actions{text-align:right;}
+#kip-income-expense-preview .ie-cell-actions button{white-space:nowrap;}
+#kip-income-expense-preview .ie-badge{display:inline-flex;align-items:center;gap:6px;border-radius:5px;background:var(--ie-field);padding:3px 7px;font-size:12px;margin-top:5px;}
+#kip-income-expense-preview .ie-type{color:var(--ie-red);font-size:12px;}
+#kip-income-expense-preview .ie-type.income{color:var(--ie-leaf);}
+#kip-income-expense-preview .ie-flag{display:inline-block;position:relative;flex:0 0 auto;width:23px;height:15px;border-radius:2px;overflow:hidden;vertical-align:middle;}
+#kip-income-expense-preview .ie-th{background:linear-gradient(#a51931 0 16.667%,#f4f5f8 16.667% 33.333%,#2d2a4a 33.333% 66.667%,#f4f5f8 66.667% 83.333%,#a51931 83.333%);}
+#kip-income-expense-preview .ie-la{background:linear-gradient(#ce1126 0 25%,#002868 25% 75%,#ce1126 75%);}
+#kip-income-expense-preview .ie-la:after{content:'';position:absolute;width:8px;height:8px;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:#fff;}
+#kip-income-expense-preview .ie-flags{display:inline-flex;gap:4px;align-items:center;}
+#kip-income-expense-preview .ie-overlay{z-index:1;display:flex;align-items:flex-start;justify-content:center;background:var(--ie-overlay);padding:32px 20px;}
+#kip-income-expense-preview .ie-dialog{width:100%;max-width:550px;background:var(--ie-bg);border:1px solid var(--ie-line);border-radius:12px;box-shadow:0 12px 40px light-dark(#20302822,#0006);align-self:flex-start;}
+#kip-income-expense-preview .ie-dialog-header{display:flex;justify-content:space-between;gap:12px;align-items:start;padding:18px 20px;border-bottom:1px solid var(--ie-line);}
+#kip-income-expense-preview h3{margin:0;font-size:19px;}
+#kip-income-expense-preview .ie-dialog-header button{padding:4px 12px;min-height:36px;}
+#kip-income-expense-preview .ie-body{padding:18px 20px;}
+#kip-income-expense-preview .ie-context{background:var(--ie-field);padding:12px 14px;border-radius:8px;margin-bottom:16px;}
+#kip-income-expense-preview .ie-line{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:3px 0;}
+#kip-income-expense-preview .ie-line>:last-child{text-align:right;font-variant-numeric:tabular-nums;}
+#kip-income-expense-preview .ie-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;}
+#kip-income-expense-preview .ie-choices button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;padding:16px 6px;font-weight:600;border-color:var(--ie-leaf);color:var(--ie-leaf);}
+#kip-income-expense-preview .ie-label{display:block;margin-bottom:7px;}
+#kip-income-expense-preview #ie-baht{width:100%;font-size:16px;}
+#kip-income-expense-preview .ie-rate{margin-top:12px;color:var(--ie-sub);font-size:12px;}
+#kip-income-expense-preview .ie-payment{margin-top:16px;border:1px solid var(--ie-line);padding:13px 14px;border-radius:8px;}
+#kip-income-expense-preview .ie-payment .ie-line{font-size:19px;}
+#kip-income-expense-preview .ie-payment h4{margin:0 0 5px;font-size:14px;}
+#kip-income-expense-preview .ie-foot{padding:13px 20px;border-top:1px solid var(--ie-line);display:flex;justify-content:space-between;gap:10px;}
+#kip-income-expense-preview .ie-notice{padding:12px 20px;color:var(--ie-leaf);border-bottom:1px solid var(--ie-line);}
+#kip-income-expense-preview .ie-error{color:var(--ie-red);margin:10px 0 0;font-size:12px;}
+#kip-income-expense-preview details{font-size:12px;color:var(--ie-sub);margin-top:12px;}
+#kip-income-expense-preview summary{padding:3px 0;}
+#kip-income-expense-preview .ie-create-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;}
+#kip-income-expense-preview .ie-income{background:var(--ie-leaf);color:var(--ie-on);border-color:var(--ie-leaf);}
+#kip-income-expense-preview .ie-expense{background:var(--ie-red);color:var(--ie-on);border-color:var(--ie-red);}
+#kip-income-expense-preview .ie-create-dialog{max-width:680px;}
+#kip-income-expense-preview .ie-info-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+#kip-income-expense-preview .ie-info-grid input{width:100%;font-size:16px;}
+#kip-income-expense-preview input[readonly]{background:var(--ie-field);color:var(--ie-sub);font-size:13px;}
+#kip-income-expense-preview .ie-entry-list{display:grid;gap:12px;margin:16px 0 12px;}
+#kip-income-expense-preview .ie-entry-line{display:grid;grid-template-columns:minmax(0,1fr) 150px 46px;gap:9px;align-items:end;}
+#kip-income-expense-preview .ie-entry-line input{width:100%;font-size:16px;}
+#kip-income-expense-preview .ie-entry-line label{display:block;font-size:12px;color:var(--ie-sub);margin-bottom:5px;}
+#kip-income-expense-preview .ie-entry-line button{padding:9px 4px;color:var(--ie-red);min-height:44px;}
+#kip-income-expense-preview .ie-entry-footer{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;}
+#kip-income-expense-preview .ie-total{margin-top:16px;padding-top:12px;border-top:1px solid var(--ie-line);}
+#kip-income-expense-preview .ie-total strong{font-size:19px;}
+@media(max-width:540px){#kip-income-expense-preview .ie-info-grid{grid-template-columns:1fr;}#kip-income-expense-preview .ie-entry-line{grid-template-columns:minmax(0,1fr) 46px;}#kip-income-expense-preview .ie-entry-line .ie-title-field{grid-column:1/-1;}#kip-income-expense-preview .ie-create-actions button{flex:1;}#kip-income-expense-preview .ie-total strong{font-size:17px;}}
+@media(max-width:540px){#kip-income-expense-preview .ie-header,#kip-income-expense-preview .ie-list{padding:14px;}#kip-income-expense-preview .ie-overlay{padding:18px 10px;}#kip-income-expense-preview .ie-dialog-header,#kip-income-expense-preview .ie-body{padding:15px 13px;}#kip-income-expense-preview .ie-foot{padding:12px 13px;}#kip-income-expense-preview .ie-dialog-header h3{font-size:18px;}#kip-income-expense-preview .ie-choices{gap:6px;}#kip-income-expense-preview .ie-choices button{font-size:13px;}#kip-income-expense-preview table,#kip-income-expense-preview tbody,#kip-income-expense-preview tr,#kip-income-expense-preview td{display:block;}#kip-income-expense-preview thead{display:none;}#kip-income-expense-preview tr{padding:13px 0;border-bottom:1px solid var(--ie-line);}#kip-income-expense-preview td{border:0;padding:3px 0;}#kip-income-expense-preview .ie-number,#kip-income-expense-preview .ie-cell-actions{text-align:left;}#kip-income-expense-preview .ie-cell-actions{margin-top:8px;}#kip-income-expense-preview .ie-search{width:100%;}#kip-income-expense-preview .ie-search input{width:100%;flex:1;}#kip-income-expense-preview .ie-line{gap:8px;}#kip-income-expense-preview .ie-payment .ie-line{font-size:16px;}}
+</style>
+<div id="kip-income-expense-preview">
+  <section class="ie-page" aria-label="ตัวอย่างหน้ารับ–จ่าย">
+    <header class="ie-header">
+      <h2>รับ–จ่าย · สาขาตัวอย่าง</h2>
+      <div class="ie-muted">ตัวอย่างหน้าจอ · ข้อมูลสมมติ</div>
+      <nav class="ie-nav" aria-label="หน้ารับ–จ่าย">
+        <button id="ie-normal-tab" type="button" aria-pressed="true">รับ–จ่าย</button>
+        <button id="ie-kip-tab" type="button" aria-pressed="false"><span class="ie-flag ie-la" aria-hidden="true"></span> รับ–จ่ายกีบ</button>
+      </nav>
+      <div id="ie-create-actions" class="ie-create-actions"><button id="ie-add-income" class="ie-income" type="button">+ เพิ่มรายรับ</button><button id="ie-add-expense" class="ie-expense" type="button">+ เพิ่มรายจ่าย</button></div>
+    </header>
+    <div id="ie-notice" class="ie-notice" role="status" hidden></div>
+    <div class="ie-stage">
+      <section id="ie-list" class="ie-list" aria-label="รายการรับ–จ่าย">
+        <div class="ie-toolbar"><strong id="ie-list-title">รายการล่าสุด</strong><label class="ie-search">ค้นหา <input id="ie-search" type="search" placeholder="ชื่อรายการ / เลขอ้างอิง"></label></div>
+        <table><thead><tr><th scope="col">รายการ / วันที่</th><th id="ie-amount-heading" scope="col" class="ie-number">รับ–จ่ายจริง</th><th id="ie-action-heading" scope="col" class="ie-cell-actions">จัดการ</th></tr></thead><tbody id="ie-rows"></tbody></table>
+        <p id="ie-empty" class="ie-muted" hidden>ไม่พบรายการ</p>
+        <div id="ie-readonly" class="ie-muted" style="margin-top:14px" hidden>ดูผลเงินกีบ · จัดการรายการจากหน้ารับ–จ่ายหรือต้นทาง</div>
+      </section>
+      <div id="ie-overlay" class="ie-overlay" hidden>
+        <section id="ie-create-dialog" class="ie-dialog ie-create-dialog" role="dialog" aria-modal="true" aria-labelledby="ie-create-title" hidden>
+          <header class="ie-dialog-header"><div><h3 id="ie-create-title">เพิ่มรายจ่าย</h3><div id="ie-create-subtitle" class="ie-muted">ค่าใช้จ่ายทั่วไป · สาขาตัวอย่าง</div></div><button id="ie-create-close" type="button" aria-label="ปิดฟอร์มเพิ่มรายการ">×</button></header>
+          <form id="ie-create-form">
+            <div class="ie-body">
+              <div class="ie-info-grid"><div><label class="ie-label" for="ie-create-number">เลขที่รายการ</label><input id="ie-create-number" value="ออกเลขเมื่อบันทึก" readonly></div><div><label class="ie-label" for="ie-create-date">วันที่</label><input id="ie-create-date" type="date" value="2026-12-04" required></div></div>
+              <div id="ie-entry-list" class="ie-entry-list"></div>
+              <div class="ie-entry-footer"><button id="ie-add-line" type="button">+ เพิ่มรายการ</button><span id="ie-line-count" class="ie-muted">1 รายการ</span></div>
+              <div class="ie-total ie-line"><span>รวมยอดรายการ (บาท)</span><strong id="ie-create-total">0.00 บาท</strong></div>
+              <p class="ie-muted" style="margin:10px 0 0">ตรวจเงื่อนไขอนุมัติตามค่าตั้งรับ–จ่ายเดิม</p>
+              <p id="ie-create-error" class="ie-error" role="alert" hidden></p>
+            </div>
+            <footer class="ie-foot"><button id="ie-create-cancel" type="button">ยกเลิก</button><button id="ie-create-save" class="ie-primary" type="submit">บันทึกรายจ่าย</button></footer>
+          </form>
+        </section>
+        <section id="ie-dialog" class="ie-dialog" role="dialog" aria-modal="true" aria-labelledby="ie-title">
+          <header class="ie-dialog-header"><div><h3 id="ie-title">เลือกวิธีจ่าย</h3><div id="ie-source" class="ie-muted">ค่าใช้จ่าย · รายการตัวอย่าง</div></div><button id="ie-close" type="button" aria-label="ปิดหน้าต่าง">×</button></header>
+          <div class="ie-body">
+            <div class="ie-context"><div class="ie-line"><span>ยอดรายการ</span><strong id="ie-source-total">10,000.00 บาท</strong></div><div class="ie-line ie-muted"><span id="ie-current-label">วิธีจ่ายปัจจุบัน</span><strong id="ie-current">บาททั้งหมด</strong></div></div>
+            <div id="ie-choices" class="ie-choices">
+              <button id="ie-baht-choice" type="button"><span class="ie-flags" aria-hidden="true"><span class="ie-flag ie-th"></span></span><span>จ่ายบาท</span></button>
+              <button id="ie-mixed-choice" type="button"><span class="ie-flags" aria-hidden="true"><span class="ie-flag ie-th"></span><span class="ie-flag ie-la"></span></span><span>จ่ายผสม</span></button>
+              <button id="ie-kip-choice" type="button"><span class="ie-flags" aria-hidden="true"><span class="ie-flag ie-la"></span></span><span>จ่ายกีบ</span></button>
+            </div>
+            <div id="ie-form" hidden>
+              <div id="ie-baht-field"><label id="ie-baht-label" class="ie-label" for="ie-baht">เงินบาทที่จ่าย</label><input id="ie-baht" type="number" min="0" step="0.01" value="4000" inputmode="decimal"></div>
+              <div id="ie-rate" class="ie-rate">อัตราประจำรายการ · 1 บาท = 600 กีบ</div>
+              <section class="ie-payment" aria-live="polite" aria-atomic="true"><h4 id="ie-payment-heading">จ่ายจริง</h4><div id="ie-paid-baht-row" class="ie-line"><span>บาท</span><strong id="ie-paid-baht">4,000.00 บาท</strong></div><div id="ie-paid-kip-row" class="ie-line"><span>กีบ</span><strong id="ie-paid-kip">3,600,000 กีบ</strong></div></section>
+              <details id="ie-conversion"><summary>รายละเอียดการแปลงและปัดเศษ</summary><div class="ie-muted">ปัดยอดจ่ายกีบใกล้เคียง 500 กีบ</div><div class="ie-line"><span>กีบก่อนปัด</span><span id="ie-before"></span></div><div class="ie-line"><span>ส่วนต่าง</span><span id="ie-rounding"></span></div></details>
+              <p id="ie-error" class="ie-error" role="alert" hidden></p>
+            </div>
+          </div>
+          <footer id="ie-foot" class="ie-foot" hidden><button id="ie-back" type="button">ย้อนกลับ</button><button id="ie-confirm" class="ie-primary" type="button">ยืนยันจ่ายผสม</button></footer>
+        </section>
+      </div>
+    </div>
+  </section>
+</div>
+<script>
+(()=>{
+  const root=document.getElementById('kip-income-expense-preview'),$=s=>root.querySelector(s);
+  const originals=[
+    {id:'DEMO-001',title:'ค่าขนส่งสินค้า',type:'expense',total:10000,mode:'baht',baht:10000,kip:0},
+    {id:'DEMO-002',title:'ค่าแรงขนสินค้า',type:'expense',total:10000,mode:'mixed',baht:4000,kip:3600000},
+    {id:'DEMO-003',title:'ค่าวัสดุสิ้นเปลือง',type:'expense',total:1000,mode:'kip',baht:0,kip:600000}
+  ];
+  const state={page:'normal',selected:'DEMO-001',view:'menu',open:false,editor:'payment',baht:4000,query:'',rows:originals.map(r=>({...r,date:'2026-12-04'})),draft:{type:'expense',date:'2026-12-04',lines:[{title:'',amount:''}]}};
+  const fmt=(n,d=2)=>n.toLocaleString('th-TH',{minimumFractionDigits:d,maximumFractionDigits:d});
+  const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const dateText=s=>{const [y,m,d]=s.split('-');return d+'/'+m+'/'+(Number(y)+543);};
+  const selected=()=>state.rows.find(r=>r.id===state.selected)||state.rows[0];
+  const flag=code=>'<span class="ie-flag ie-'+code+'" aria-hidden="true"></span>';
+  const verb=r=>r.type==='income'?'รับ':'จ่าย';
+  const modeText=m=>m==='mixed'?'บาทและกีบ':m==='kip'?'กีบทั้งหมด':'บาททั้งหมด';
+  function totals(){const r=selected(),b=state.view==='baht'?r.total:state.view==='kip'?0:state.baht,valid=Number.isFinite(b)&&b>=0&&(state.view==='mixed'?b<r.total:b<=r.total)&&Math.abs(b*100-Math.round(b*100))<.0000001;const before=valid?Math.round((r.total-b)*100)*6:0,k=r.type==='income'?before:Math.round(before/500)*500;return {b,k,before,rounding:k-before,valid};}
+  function persist(){try{window.openai?.setWidgetState?.({modelContent:{design:'income-expense-create-actions-v2',selectedId:state.selected,page:state.page,payments:state.rows.map(({id,type,mode,baht,kip})=>({id,type,mode,baht,kip}))},privateContent:{view:state.view,open:state.open,editor:state.editor,baht:Number.isFinite(state.baht)?state.baht:0,rows:state.rows,draft:state.draft}})?.catch(()=>{});}catch{}}
+  function rowMarkup(r){const incoming=r.type==='income',v=verb(r),money=state.page==='kip'?'<div class="ie-amount">'+fmt(r.kip,0)+' กีบ</div>':(r.baht>0?'<div class="ie-amount">'+fmt(r.baht)+' บาท</div>':'')+(r.kip>0?'<div class="ie-amount">'+fmt(r.kip,0)+' กีบ</div>':'');return '<tr><td><strong>'+escape(r.title)+'</strong><div class="ie-muted">'+escape(r.id)+' · '+escape(dateText(r.date))+'</div><div class="ie-type'+(incoming?' income':'')+'">'+(incoming?'รายรับ':'ค่าใช้จ่าย')+'</div></td><td class="ie-number">'+money+(state.page==='normal'?'<span class="ie-badge">'+(r.mode!=='kip'?flag('th'):'')+(r.mode!=='baht'?flag('la'):'')+v+(r.mode==='mixed'?'ผสม':r.mode==='kip'?'กีบ':'บาท')+'</span>':'')+'</td>'+(state.page==='normal'?'<td class="ie-cell-actions"><button type="button" class="ie-action" data-open="'+escape(r.id)+'">การ'+v+'</button></td>':'')+'</tr>';}
+  function render(){
+    const r=selected(),v=verb(r),t=totals(),form=state.view!=='menu',bahtOnly=state.view==='baht';
+    $('#ie-normal-tab').setAttribute('aria-pressed',String(state.page==='normal'));$('#ie-kip-tab').setAttribute('aria-pressed',String(state.page==='kip'));
+    const visible=state.rows.filter(row=>(state.page!=='kip'||row.kip>0)&&(!state.query||(row.title+' '+row.id).toLowerCase().includes(state.query.toLowerCase())));
+    $('#ie-rows').innerHTML=visible.map(rowMarkup).join('');$('#ie-empty').hidden=visible.length>0;$('#ie-readonly').hidden=state.page!=='kip';$('#ie-action-heading').hidden=state.page==='kip';$('#ie-list-title').textContent=state.page==='kip'?'รายการเงินกีบ':'รายการล่าสุด';$('#ie-amount-heading').textContent=state.page==='kip'?'รับ–จ่ายกีบ':'รับ–จ่ายจริง';
+    $('#ie-overlay').hidden=!state.open;$('#ie-list').inert=state.open;$('#ie-normal-tab').disabled=state.open;$('#ie-kip-tab').disabled=state.open;
+    $('#ie-create-actions').hidden=state.page==='kip';$('#ie-add-income').disabled=state.open;$('#ie-add-expense').disabled=state.open;
+    $('#ie-dialog').hidden=state.editor!=='payment';$('#ie-create-dialog').hidden=state.editor!=='create';
+    $('#ie-create-title').textContent=state.draft.type==='income'?'เพิ่มรายรับ':'เพิ่มรายจ่าย';$('#ie-create-subtitle').textContent=(state.draft.type==='income'?'รายรับทั่วไป':'ค่าใช้จ่ายทั่วไป')+' · สาขาตัวอย่าง';$('#ie-create-save').textContent=state.draft.type==='income'?'บันทึกรายรับ':'บันทึกรายจ่าย';
+    $('#ie-title').textContent=form?(state.view==='mixed'?'กำหนดการ'+v+'ผสม':v+(bahtOnly?'บาททั้งหมด':'กีบทั้งหมด')):'เลือกวิธี'+v;
+    $('#ie-source').textContent=r.id+' · '+r.title;$('#ie-source-total').textContent=fmt(r.total)+' บาท';$('#ie-current-label').textContent='วิธี'+v+'ปัจจุบัน';$('#ie-current').textContent=modeText(r.mode);
+    $('#ie-choices').hidden=form;$('#ie-form').hidden=!form;$('#ie-foot').hidden=!form;
+    for(const [id,suffix] of [['ie-baht-choice','บาท'],['ie-mixed-choice','ผสม'],['ie-kip-choice','กีบ']])$('#'+id+' > span:last-child').textContent=v+suffix;
+    $('#ie-baht-label').textContent='เงินบาทที่'+v;$('#ie-baht-field').hidden=state.view!=='mixed';$('#ie-rate').hidden=bahtOnly;$('#ie-conversion').hidden=bahtOnly||r.type==='income';
+    $('#ie-payment-heading').textContent=v+'จริง';$('#ie-paid-baht-row').hidden=state.view==='kip';$('#ie-paid-kip-row').hidden=bahtOnly;
+    $('#ie-paid-baht').textContent=t.valid?fmt(t.b)+' บาท':'—';$('#ie-paid-kip').textContent=t.valid?fmt(t.k,0)+' กีบ':'—';$('#ie-before').textContent=fmt(t.before,0)+' กีบ';$('#ie-rounding').textContent=fmt(t.rounding,0)+' กีบ';
+    $('#ie-error').hidden=t.valid;$('#ie-error').textContent='กรอกเงินบาทตั้งแต่ 0 และต่ำกว่า '+fmt(r.total)+' บาท';$('#ie-confirm').disabled=!t.valid;$('#ie-confirm').textContent='ยืนยัน'+v+(state.view==='mixed'?'ผสม':bahtOnly?'บาท':'กีบ');
+    if(document.activeElement!==$('#ie-baht'))$('#ie-baht').value=String(Number.isFinite(state.baht)?state.baht:'');$('#ie-baht').max=String(r.total-.01);
+  }
+  function close(){const wasCreate=state.editor==='create';state.open=false;render();persist();if(wasCreate)$(state.draft.type==='income'?'#ie-add-income':'#ie-add-expense').focus();else root.querySelector('[data-open="'+state.selected+'"]')?.focus();}
+  $('#ie-close').addEventListener('click',close);
+  $('#ie-rows').addEventListener('click',e=>{const b=e.target.closest('[data-open]');if(!b)return;state.selected=b.dataset.open;state.open=true;state.editor='payment';state.view='menu';const r=selected();state.baht=r.mode==='mixed'?r.baht:Math.round(r.total*.4*100)/100;$('#ie-notice').hidden=true;render();$('#ie-close').focus();persist();});
+  for(const [id,view] of [['ie-baht-choice','baht'],['ie-mixed-choice','mixed'],['ie-kip-choice','kip']])$('#'+id).addEventListener('click',()=>{state.view=view;render();if(view==='mixed')$('#ie-baht').focus();else $('#ie-confirm').focus();persist();});
+  $('#ie-back').addEventListener('click',()=>{state.view='menu';render();$('#ie-baht-choice').focus();persist();});
+  $('#ie-baht').addEventListener('input',e=>{state.baht=e.target.value===''?NaN:Number(e.target.value);render();persist();});
+  $('#ie-confirm').addEventListener('click',()=>{const t=totals();if(!state.open||!['baht','mixed','kip'].includes(state.view)||!t.valid)return;const r=selected();Object.assign(r,{mode:state.view,baht:Math.round(t.b*100)/100,kip:t.k});state.open=false;state.view='menu';render();$('#ie-notice').hidden=false;$('#ie-notice').textContent='ตัวอย่าง: ยืนยัน'+verb(r)+'แล้ว · ยอดในตารางอัปเดตตามวิธีที่เลือก';persist();root.querySelector('[data-open="'+r.id+'"]')?.focus();});
+  for(const [id,page] of [['ie-normal-tab','normal'],['ie-kip-tab','kip']])$('#'+id).addEventListener('click',()=>{state.page=page;state.open=false;$('#ie-notice').hidden=true;render();persist();});
+  $('#ie-search').addEventListener('input',e=>{state.query=e.target.value;render();});
+  function validAmount(n){return Number.isFinite(n)&&n>0&&n<=999999999.99&&Math.abs(n*100-Math.round(n*100))<.00001;}
+  function renderEntryTotals(){const cents=state.draft.lines.reduce((sum,line)=>sum+(validAmount(Number(line.amount))?Math.round(Number(line.amount)*100):0),0);$('#ie-create-total').textContent=fmt(cents/100)+' บาท';$('#ie-line-count').textContent=state.draft.lines.length+' รายการ';$('#ie-add-line').disabled=state.draft.lines.length>=8;}
+  function renderEntries(){
+    $('#ie-create-date').value=state.draft.date;
+    $('#ie-entry-list').innerHTML=state.draft.lines.map((line,i)=>'<div class="ie-entry-line"><div class="ie-title-field"><label for="ie-entry-title-'+i+'">รายการ '+(i+1)+'</label><input id="ie-entry-title-'+i+'" data-line="'+i+'" data-field="title" maxlength="80" placeholder="'+(state.draft.type==='income'?'เช่น รับคืนเงินสำรอง':'เช่น ค่าขนส่งสินค้า')+'" value="'+escape(line.title)+'" required></div><div><label for="ie-entry-amount-'+i+'">ยอดรายการ (บาท)</label><input id="ie-entry-amount-'+i+'" data-line="'+i+'" data-field="amount" type="number" min="0.01" max="999999999.99" step="0.01" inputmode="decimal" placeholder="0.00" value="'+escape(line.amount)+'" required></div><button type="button" data-remove="'+i+'" aria-label="ลบรายการ '+(i+1)+'"'+(state.draft.lines.length===1?' disabled':'')+'>ลบ</button></div>').join('');
+    renderEntryTotals();
+  }
+  for(const [id,type] of [['ie-add-income','income'],['ie-add-expense','expense']])$('#'+id).addEventListener('click',()=>{state.draft={type,date:'2026-12-04',lines:[{title:'',amount:''}]};state.editor='create';state.open=true;$('#ie-create-error').hidden=true;$('#ie-notice').hidden=true;renderEntries();render();$('#ie-entry-title-0').focus();persist();});
+  $('#ie-create-close').addEventListener('click',close);$('#ie-create-cancel').addEventListener('click',close);
+  $('#ie-entry-list').addEventListener('input',e=>{const input=e.target;if(!input.matches('input[data-line]'))return;state.draft.lines[Number(input.dataset.line)][input.dataset.field]=input.value;$('#ie-create-error').hidden=true;renderEntryTotals();persist();});
+  $('#ie-create-date').addEventListener('input',e=>{state.draft.date=e.target.value;persist();});
+  $('#ie-add-line').addEventListener('click',()=>{if(state.draft.lines.length>=8)return;state.draft.lines.push({title:'',amount:''});renderEntries();$('#ie-entry-title-'+(state.draft.lines.length-1)).focus();persist();});
+  $('#ie-entry-list').addEventListener('click',e=>{const b=e.target.closest('[data-remove]');if(!b||state.draft.lines.length<=1)return;state.draft.lines.splice(Number(b.dataset.remove),1);renderEntries();$('#ie-add-line').focus();persist();});
+  $('#ie-create-form').addEventListener('submit',e=>{
+    e.preventDefault();if(!state.open||state.editor!=='create')return;
+    const draft=state.draft;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(draft.date)||draft.lines.some(line=>!line.title.trim()||!validAmount(Number(line.amount)))){$('#ie-create-error').textContent='กรอกวันที่ ชื่อรายการ และจำนวนเงินมากกว่า 0 ให้ครบ';$('#ie-create-error').hidden=false;return;}
+    if(state.rows.length+draft.lines.length>30){$('#ie-create-error').textContent='ตัวอย่างนี้รองรับรวม 30 รายการ';$('#ie-create-error').hidden=false;return;}
+    const next=state.rows.reduce((max,row)=>Math.max(max,Number(row.id.slice(5))),0)+1;
+    const added=draft.lines.map((line,i)=>{const total=Math.round(Number(line.amount)*100)/100;return {id:'DEMO-'+String(next+i).padStart(3,'0'),title:line.title.trim(),type:draft.type,date:draft.date,total,mode:'baht',baht:total,kip:0};});
+    state.rows.unshift(...added);state.selected=added[0].id;state.query='';$('#ie-search').value='';state.editor='payment';state.view='menu';state.open=added.length===1;state.baht=Math.round(added[0].total*.4*100)/100;render();
+    $('#ie-notice').hidden=false;$('#ie-notice').textContent=added.length===1?'ตัวอย่าง: บันทึกแล้ว ยอดยังเป็นบาทจนยืนยันเปลี่ยนวิธี'+verb(added[0]):'ตัวอย่าง: บันทึก '+added.length+' รายการแล้ว เลือกวิธีรับ–จ่ายจากปุ่มของแต่ละแถว';
+    if(state.open)$('#ie-baht-choice').focus();else root.querySelector('[data-open="'+state.selected+'"]')?.focus();persist();
+  });
+  $('#ie-overlay').addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();close();return;}if(e.key!=='Tab')return;const dialog=$(state.editor==='create'?'#ie-create-dialog':'#ie-dialog');const items=[...dialog.querySelectorAll('button,input,summary')].filter(el=>!el.disabled&&el.getClientRects().length);const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}});
+  function restore(saved){
+    if(saved?.modelContent?.design!=='income-expense-create-actions-v2')return;const m=saved.modelContent,p=saved.privateContent;
+    if(p&&Array.isArray(p.rows)&&p.rows.length>0&&p.rows.length<=30){const unique=new Set();const rows=p.rows.filter(r=>{if(!r||!/^DEMO-\d{3}$/.test(r.id)||unique.has(r.id)||typeof r.title!=='string'||r.title.length>80||!['income','expense'].includes(r.type)||!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!validAmount(r.total)||!['baht','mixed','kip'].includes(r.mode)||!Number.isFinite(r.baht)||r.baht<0||r.baht>r.total||!Number.isFinite(r.kip)||r.kip<0)return false;const before=Math.round((r.total-r.baht)*100)*6,expected=r.type==='income'?before:Math.round(before/500)*500;if(Math.abs(r.kip-expected)>.01||(r.mode==='baht'&&r.baht!==r.total)||(r.mode==='kip'&&r.baht!==0))return false;unique.add(r.id);return true;});if(rows.length)state.rows=rows.map(r=>({...r}));}
+    if(['normal','kip'].includes(m.page))state.page=m.page;if(state.rows.some(r=>r.id===m.selectedId))state.selected=m.selectedId;
+    if(p){if(['menu','baht','mixed','kip'].includes(p.view))state.view=p.view;if(['payment','create'].includes(p.editor))state.editor=p.editor;if(typeof p.open==='boolean')state.open=p.open&&state.page==='normal';if(Number.isFinite(p.baht))state.baht=p.baht;const d=p.draft;if(d&&['income','expense'].includes(d.type)&&/^\d{4}-\d{2}-\d{2}$/.test(d.date)&&Array.isArray(d.lines)&&d.lines.length>0&&d.lines.length<=8&&d.lines.every(l=>typeof l.title==='string'&&l.title.length<=80&&typeof l.amount==='string'&&l.amount.length<=30))state.draft={type:d.type,date:d.date,lines:d.lines.map(l=>({...l}))};}
+  }
+  restore(window.openai?.widgetState);renderEntries();render();window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.widgetState){restore(e.detail.globals.widgetState);renderEntries();render();}});
+})();
+</script>

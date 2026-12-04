@@ -1,4 +1,7 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest } from "next/server";
+import { isIsoTimestamp } from "@/lib/validation/primitives";
 
 import { requireAuth } from "@/lib/server/auth";
 import {
@@ -12,6 +15,7 @@ import {
 } from "@/lib/server/export-vehicle-weigh-bill-response";
 
 export const dynamic = "force-dynamic";
+const MAX_CURSOR_LENGTH = 4096;
 
 const listColumns = `
   id, wex_no, location_id, revision, created_by_name, created_at, updated_at,
@@ -22,6 +26,7 @@ const listColumns = `
 
 type Cursor = {
   version: 1;
+  productType?: "rubber" | "cassava" | "dried_cassava";
   ownerUserId: string;
   locationId: string;
   createdAt: string;
@@ -31,11 +36,10 @@ type Cursor = {
 function decodeCursor(value: string): Cursor | null {
   try {
     const cursor = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Partial<Cursor>;
-    return cursor.version === 1
+    return (cursor.productType === undefined || (cursor.productType === "cassava" || cursor.productType === "dried_cassava")) && cursor.version === 1
       && typeof cursor.ownerUserId === "string"
       && isWexUuid(cursor.locationId)
-      && typeof cursor.createdAt === "string"
-      && Number.isFinite(Date.parse(cursor.createdAt))
+      && isIsoTimestamp(cursor.createdAt)
       && isWexUuid(cursor.id)
       ? cursor as Cursor
       : null;
@@ -52,6 +56,7 @@ export async function GET(request: NextRequest) {
   const result = await requireAuth(request);
   if (!result.ok) return withExportVehicleWeighBillNoStore(result.response);
 
+  const product = requestPurchaseProduct(request);
   const locationId = request.nextUrl.searchParams.get("locationId");
   if (!isWexUuid(locationId)) {
     return exportVehicleWeighBillErrorResponse("WEX_INVALID_LOCATION: กรุณาระบุสาขาให้ถูกต้อง");
@@ -66,11 +71,14 @@ export async function GET(request: NextRequest) {
     return exportVehicleWeighBillErrorResponse("WEX_INVALID_PAGE: limit ไม่ถูกต้อง");
   }
   const cursorValue = request.nextUrl.searchParams.get("cursor");
+  if (cursorValue && cursorValue.length > MAX_CURSOR_LENGTH) {
+    return exportVehicleWeighBillErrorResponse("WEX_INVALID_CURSOR: cursor ไม่ถูกต้อง");
+  }
   const cursor = cursorValue ? decodeCursor(cursorValue) : null;
   if (cursorValue && !cursor) {
     return exportVehicleWeighBillErrorResponse("WEX_INVALID_CURSOR: cursor ไม่ถูกต้อง");
   }
-  if (cursor && (cursor.ownerUserId !== result.auth.sub || cursor.locationId !== locationId)) {
+  if (cursor && ((cursor.productType ?? "rubber") !== product || cursor.ownerUserId !== result.auth.sub || cursor.locationId !== locationId)) {
     return exportVehicleWeighBillErrorResponse("WEX_INVALID_CURSOR: cursor ไม่ตรงกับขอบเขตรายการ");
   }
 
@@ -78,6 +86,7 @@ export async function GET(request: NextRequest) {
     .from("export_vehicle_weigh_bills")
     .select(listColumns)
     .eq("location_id", locationId)
+    .eq("product_type", product)
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .limit(limit + 1);
@@ -97,6 +106,7 @@ export async function GET(request: NextRequest) {
     nextCursor: hasMore && tail
       ? encodeCursor({
         version: 1,
+        ...(product !== undefined && product !== "rubber" ? { productType: readPurchaseProduct(product) } : {}),
         ownerUserId: result.auth.sub,
         locationId,
         createdAt: tail.created_at,

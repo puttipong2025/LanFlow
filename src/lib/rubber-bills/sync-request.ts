@@ -1,7 +1,9 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import { authFetch } from "@/lib/auth-fetch";
 import type { SyncEvent } from "@/lib/idb-queue";
 import { createScopedSingleFlight } from "@/lib/scoped-single-flight";
 import { isConfirmedRubberSyncResult } from "@/lib/rubber-bills/sync-result";
+import { purchaseProductHeaders } from "@/lib/purchase-product";
 
 const sendOnce = createScopedSingleFlight();
 
@@ -11,7 +13,7 @@ export async function sendRubberBillCommand(event: SyncEvent, submission: Record
     const deleted = await probeDeletedRubberCommand(event);
     if (deleted) return deleted;
     const submitted = await authFetch("/api/lanflow/rubber-bills", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(submission),
+    method: "POST", headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType), { "Content-Type": "application/json" }), body: JSON.stringify(submission),
     });
     if (event.payload.background && event.operation !== "create" && submitted.ok) {
       const result = await submitted.clone().json().catch(() => null);
@@ -34,7 +36,7 @@ export async function probeDeletedRubberCommand(event: SyncEvent): Promise<Respo
       && event.payload.operation === event.operation) {
     try {
       const params = new URLSearchParams({ locationId: event.locationId, clientTempId: event.id });
-      const probe = await authFetch(`/api/lanflow/rubber-bills/command-context?${params}`);
+      const probe = await authFetch(`/api/lanflow/rubber-bills/command-context?${params}`, { headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType)) });
       const context = probe.ok ? await probe.json() : null;
       if (context?.recordStatus === "deleted" && context.serverId === event.serverId) {
         return Response.json({ status: "discarded", commandId: event.payload.commandId, operation: event.operation,

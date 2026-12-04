@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 
 import { requireAuth, requireRole } from "@/lib/server/auth";
 import {
@@ -30,6 +31,14 @@ export async function GET(request: NextRequest) {
       { p_location_id: locationId },
     );
     if (error) return managementErrorResponse(error, "โหลดการตั้งค่าไม่สำเร็จ");
+    const product = requestPurchaseProduct(request);
+    if (product !== "rubber") {
+      const capability = authCheck.purchaseCapability;
+      if (!capability) {
+        return NextResponse.json({ errorMessage: "ระบบหัวมันยังไม่พร้อม กรุณาโหลดใหม่หลังอัปเดตระบบ" }, { status: 503 });
+      }
+      if (!(product === "dried_cassava" ? capability.driedCassavaReady : capability.cassavaReady)) return NextResponse.json({ errorMessage: `กรุณาตั้งค่าราคา${product === "dried_cassava" ? "มันแห้ง" : "หัวมัน"}ก่อนสร้างบิล` }, { status: 409 });
+    }
     if (!isEffectiveRubberApprovalSettings(data, locationId)) {
       return NextResponse.json({ errorMessage: MALFORMED_SETTINGS_MESSAGE }, { status: 500 });
     }

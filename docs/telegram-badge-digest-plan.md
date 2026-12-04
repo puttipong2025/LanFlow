@@ -1,80 +1,48 @@
-# Telegram Badge Digest
+# Telegram cash alerts
 
-## Scope
+## ขอบเขตปัจจุบัน — 2026-12-04
 
-LanFlow sends a count-only reminder to one Telegram chat. Each message groups non-zero pending counts by branch, followed by `ส่วนกลาง` for records without one owning branch. Messages never contain names, bill numbers, amounts, or record-level details.
+Telegram ส่งเฉพาะรับ–จ่ายสุทธิสะสมของสาขาที่ต่ำกว่าเกณฑ์กลุ่มเงินเดียวกับการเตือนในแอป ไม่ส่งสรุปงานค้าง ยอดซื้อเฉลี่ย หรือสต็อกสินค้า แบบที่ผู้ใช้ยืนยันและเกณฑ์ตรวจรับอยู่ใน [telegram-simplification-design.md](telegram-simplification-design.md)
 
-Included registry keys:
+- อ่าน `cash_alert_groups` และ `cash_alert_group_locations` ผ่าน `get_telegram_cash_alerts()` ฝั่งเซิร์ฟเวอร์ เปรียบเทียบแต่ละสาขาแยกกัน
+- ต้องเป็นสาขาเปิดใช้งาน อยู่ในกลุ่มเงิน และมีผลคำนวณ `dashboard_branch_snapshots` สถานะ `ready` พร้อมเวลาและยอดชนิดตัวเลข โดย `snapshot_version = source_version`
+- ยอดต่ำกว่าเกณฑ์จึงเตือน ยอดเท่ากับหรือสูงกว่าไม่เตือน ไม่มีกลุ่มแล้วไม่มีเกณฑ์สำรองจากค่ารายสาขาเดิม
+- ข้ามสาขาที่ข้อมูลไม่พร้อมหรือล้มเหลว และตรวจใหม่รอบถัดไป สาขาที่พร้อมยังส่งได้ตามปกติ
+- รวมสาขาเข้าเงื่อนไขในห้องเดิม ข้อความมีชื่อสาขา ยอดปัจจุบัน เกณฑ์ขั้นต่ำ และเวลาผลคำนวณตาม Asia/Bangkok แบ่งเมื่อเกินขนาดข้อความ
+- ส่งซ้ำได้ทุกรอบขณะยังต่ำ ไม่ส่งข้อความกลับสู่ปกติ และไม่เรียกส่งข้อความธุรกิจเมื่อไม่มีสาขาเข้าเงื่อนไข
 
-| Key | Module / status | Branch |
-| --- | --- | --- |
-| `rubber_bill_approval_pending` | บิลยาง / รออนุมัติ | request location |
-| `income_expense_approval_pending` | รับ–จ่าย / รออนุมัติ | request location |
-| `cash_transfer_pending_receipt` | รับ–จ่าย / รอรับเงินสด | destination |
-| `cash_transfer_mismatched` | รับ–จ่าย / ยอดเงินสดไม่ตรง | destination |
-| `stock_approval_pending` | สต็อกสินค้า / รออนุมัติ | entry location or central product request |
-| `money_transfer_pending` | โอนเงิน / รอโอน | source |
-| `money_transfer_partial` | โอนเงิน / ค้างจ่าย | source |
-| `money_transfer_advance` | โอนเงิน / จ่ายล่วงหน้า | source |
-| `time_tracking_approval_pending` | เวลาและเงินเดือน / รออนุมัติ | central |
-| `rubber_export_draft` | ส่งออกยาง / ฉบับร่าง | export location |
+## การตั้งค่าและสิทธิ์
 
-OCR, device-local sync state, unprinted bills, overpaid transfers, approved debt balances, deleted rows, and successful/completed states are excluded.
+- เหลือสวิตช์เปิดใช้ Bot Token แบบเขียนอย่างเดียว Chat ID เวลาเริ่ม/สิ้นสุด ระยะห่าง 10–240 นาที ปุ่มทดสอบ และผลล่าสุด
+- เกณฑ์เงินและสมาชิกกลุ่มตั้งครั้งเดียวจากจัดการระบบ → การตั้งค่าแจ้งเตือน → เงินต่ำกว่าเกณฑ์
+- Config/UI/API ใช้สิทธิ์ Super Admin หรือ System Manager เดิม ตัวอ่านผลรวมและ credentials ให้ service role เท่านั้น
+- บันทึก Telegram ไม่อ่านหรือบันทึก Dashboard config พ่วงอีกแล้ว ไม่มี catalog หรือ enabledBadgeKeys ในสัญญา config ใหม่
+- Token อยู่ใน Supabase Vault และไม่คืนผ่าน API ใช้ค่าเดิมเมื่อเว้นช่อง Token ว่าง
 
-## Configuration contract
+## รอบส่งและระบบเดิมที่ใช้ต่อ
 
-- One singleton setting for the whole system.
-- Only `super_admin` and system managers may read or change it.
-- Fields: master enabled switch, write-only Bot Token, Chat ID, start/end time, interval `10–240` minutes, and enabled registry keys.
-- Start must be before end on the same `Asia/Bangkok` day.
-- Existing registry keys are seeded enabled. A future catalog row is not added to the enabled-key array automatically.
-- GET responses expose only `tokenConfigured`; they never return the token.
-- Disabling preserves destination, schedule, and category choices.
+Supabase Cron → `dispatch_telegram_badge_tick()` → Edge `telegram-badge-dispatch` → ตรวจ dispatch secret → `claim_telegram_badge_dispatch()` → `get_telegram_cash_alerts()` → จัดข้อความ/ส่ง → `complete_telegram_badge_dispatch(sent | no_items | failed)`
 
-## Schedule and retry contract
+ใช้ singleton setting, cron, claim/retry/idempotency เดิม เปิดครั้งแรกหน่วง 10 นาที รอบปกติอิงเวลาเริ่มในวันเดียวกัน Retry ทุก 10 นาทีภายในช่วงเวลา และกู้ claim ที่ค้างตามสัญญาเดิม การปิดยังรักษา Token/Chat ID/ตารางเวลา ผลทดสอบเชื่อมต่อยังเป็นข้อความทั่วไปและไม่อ่านยอดเงิน
 
-Normal slots are aligned from the configured start time. Enabling creates one initial attempt ten minutes later; a successful/no-op initial attempt returns to normal aligned slots.
+ชื่อ endpoint, singleton table, cron และ RPC จัดตารางที่มี `badge` ใช้ต่อเพื่อรักษาการติดตั้งเดิม ชื่อเหล่านี้ไม่ได้หมายความว่ายังส่ง Badge
 
-Postgres atomically claims one slot. Concurrent or duplicate invocations cannot claim the same slot while a fresh claim exists. A stale claim may be recovered after five minutes.
+## Migration และการนำขึ้นใช้งาน
 
-On Telegram failure, the current slot retries every ten minutes inside the configured window. Each retry recomputes current counts. Retry stops after the end time. When there are no enabled non-zero counts, the slot completes without calling Telegram.
+Migration ใหม่: `20261204010000_telegram_cash_alerts_only.sql`
 
-## Runtime boundaries
+- เปลี่ยน config RPC ให้ไม่มีประเภทงานค้าง เพิ่ม service-role RPC เงินต่ำ และลบ aggregate งานค้าง/aggregate Dashboard ผสม/catalog/คอลัมน์เลือก Badge
+- ไม่เปลี่ยน Token, destination, enabled, schedule หรือสถานะ claim/retry ของข้อมูลเดิม และไม่ลบตารางเกณฑ์ Dashboard ที่หน้าจอ Dashboard ยังใช้งาน
+- ไม่แก้ประวัติ migration เก่า และไม่ใช้ DROP CASCADE
+- ผลใน repository และ local ไม่ได้ยืนยันสถานะ Cloud
 
-1. Supabase Cron runs every minute and invokes the Edge Function only when notification delivery and deployment secrets are configured.
-2. The Edge Function validates the internal Vault-backed dispatch secret.
-3. The Edge Function claims a due slot through a service-role-only RPC.
-4. Postgres aggregates enabled pending counts.
-5. The Edge Function formats/splits count-only messages and calls Telegram `sendMessage`.
-6. A completion RPC records success, no-op, or sanitized failure and calculates retry state.
+ก่อน rollout Cloud ให้จดสถานะเปิดใช้เดิมและปิดส่งชั่วคราว จากนั้นใช้ migration ใหม่และ deploy Edge/Web รุ่นนี้ร่วมกัน เพราะ Edge รุ่นเก่ายังเรียก RPC ที่ถูกลบ ทดสอบ generic message และตรวจสิทธิ์/ยอดกับกลุ่มเงิน แล้วเปิดกลับเฉพาะเมื่อเดิมเปิดอยู่ การเปิดกลับเริ่มรอบแรกหลัง 10 นาทีตามสัญญาเดิม เก็บ URL และ secrets เดิม ใช้ `configure_telegram_badge_dispatcher()` เมื่อเป็นการติดตั้งใหม่หรือ URL เปลี่ยนเท่านั้น
 
-Production setup calls `configure_telegram_badge_dispatcher(edge_function_url)` with service-role authority after the Edge Function is deployed. No secret value belongs in repository files or client-visible environment variables.
+## หลักฐานและไฟล์
 
-## Implementation inventory
-
-- Migration: `20260724030000_telegram_badge_digest.sql`
-- Tables: `telegram_badge_catalog`, `telegram_badge_settings`
-- Manager RPCs: `get_telegram_badge_config`, `save_telegram_badge_config`
-- Service-role RPCs: `configure_telegram_badge_dispatcher`, `verify_telegram_badge_dispatch_secret`, `claim_telegram_badge_dispatch`, `complete_telegram_badge_dispatch`, `get_telegram_badge_delivery_credentials`, `get_telegram_badge_counts`
-- Cron entrypoint: `dispatch_telegram_badge_tick`; job name `telegram-badge-digest-tick`
-- Edge Function: `telegram-badge-dispatch`
-- Next routes: `/api/lanflow/telegram-badge/config`, `/api/lanflow/telegram-badge/test`
-
-## Operational runbook
-
-1. Apply migrations and deploy `telegram-badge-dispatch` with JWT verification disabled; the function validates its own Vault-backed dispatch header.
-2. With service-role authority, call `configure_telegram_badge_dispatcher` once with the deployed function URL.
-3. In LanFlow, open **Telegram** beside the branch selector, save the Bot Token and Chat ID, and use **ทดสอบการส่ง**.
-4. Keep the master switch off until the test message arrives. Enabling schedules the first aggregate attempt ten minutes later.
-5. Diagnose delivery from the Config modal's last attempt/success/sanitized error. Verify the cron job and dispatcher URL only if no attempt is recorded.
-6. To stop delivery without losing configuration, turn off the master switch. Rotate a Bot Token by entering the replacement and saving; the old value is never read back.
-
-## Verification matrix
-
-- Database constraints, role/RPC grants, Vault write-only behavior, registry aggregation, branch/central grouping, no-op, slot alignment, retry and concurrent claims.
-- API authorization, masked Token response, validation, and Telegram test error mapping.
-- UI visibility and Config behavior for system managers versus ordinary admins/users.
-- Edge Function formatter/message splitting and scheduled claim/complete paths.
-- `supabase db reset`, database lint, TypeScript, production build, focused Playwright, secret scan, and end-to-end call-graph review.
-
-Verified on 2026-07-24: local migration reset, schema snapshot, TypeScript, production build, six focused automated cases, 23 source-module regression cases, Vault/grant/cron inspection, repository secret scan, and one live generic Telegram test message. Database lint has no new Phase 4 finding; it still reports pre-existing findings in `sync_rubber_bill_core_20260716020000`, `sync_income_expense`, and `accept_cash_branch_difference`. Local Edge runtime boot is blocked before user-function loading by the development machine's untrusted `deno.land` certificate chain; two scoped recovery attempts confirmed that `DENO_TLS_CA_STORE=system` reaches the container but does not change the `UnknownIssuer` signature. Production deployment/invocation remains an explicit deployment step.
+- แผน/ผลตรวจ: `docs/telegram-simplification-design.md`
+- Schema: `supabase-schema.sql`; SQL: `supabase/tests/telegram_cash_alerts_test.sql`
+- ตัวจัดข้อความ/ตัวส่ง: `supabase/functions/_shared/telegram-badge.ts`, `supabase/functions/telegram-badge-dispatch/index.ts`
+- UI/API: `src/components/lanflow/TelegramBadgeConfigModal.tsx`, `src/app/api/lanflow/telegram-badge/{config,test}/route.ts`
+- ทดสอบ: `tests/telegram-cash-alerts.spec.ts`, `tests/telegram-badge-route-response.spec.ts`, `tests/telegram-config-ui.spec.ts`
+- สถาปัตยกรรมรอบส่งเดิม: `docs/adr/0012-supabase-scheduled-telegram-badge-digest.md`

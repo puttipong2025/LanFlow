@@ -1,4 +1,7 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
+import { isJsonObject, isoTimestampMicros } from "@/lib/validation/primitives";
 import { requireAuth } from "@/lib/server/auth";
 import {
   canAccessRubberExports,
@@ -18,7 +21,7 @@ const CURSOR_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?(?
 
 const columns = `
   rubber_export_payments(contract_version,payment_status,revision,paid_at,paid_by_name),
-  id, export_no, location_id, status, previous_status,
+  id, product_type, export_no, location_id, status, previous_status,
   original_weight_total, paid_total, rubber_value_total, average_price, current_weight,
   weight_loss_percent, work_rate, other_operating_cost, work_total,
   expense_destination, created_by_name, created_at, verified_by_name,
@@ -28,7 +31,7 @@ const columns = `
   rubber_export_items(count), export_vehicle_weigh_bill_reservations(count), locations(name)
 `;
 
-type Cursor = { version: 1; ownerUserId: string; locationId: string; view: string; createdAt: string; id: string };
+type Cursor = { version: 1; productType?: "rubber" | "cassava" | "dried_cassava"; ownerUserId: string; locationId: string; view: string; createdAt: string; id: string };
 function isCursorTimestamp(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const match = CURSOR_TIMESTAMP.exec(value);
@@ -36,10 +39,23 @@ function isCursorTimestamp(value: unknown): value is string {
   const parsed = new Date(`${match[1]}Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 19) === match[1];
 }
+type ExportPage = { ids: string[]; hasMore: boolean; nextCreatedAt: string | null; nextId: string | null };
+function isExportPage(value: unknown, limit: number): value is ExportPage {
+  if (!isJsonObject(value) || !Array.isArray(value.ids) || value.ids.length > limit
+    || !value.ids.every(isUuid) || new Set(value.ids.map(id => id.toLowerCase())).size !== value.ids.length
+    || typeof value.hasMore !== "boolean") return false;
+  if (!value.hasMore && value.nextCreatedAt === null && value.nextId === null) return true;
+  return value.ids.length > 0 && (!value.hasMore || value.ids.length === limit)
+    && isCursorTimestamp(value.nextCreatedAt) && isUuid(value.nextId)
+    && value.nextId.toLowerCase() === value.ids.at(-1)?.toLowerCase();
+}
+const unavailable = () => NextResponse.json({ error: "โหลดรายการส่งออกไม่ครบ กรุณาลองใหม่" }, {
+  status: 503, headers: { "Cache-Control": "private, no-store, max-age=0" },
+});
 function decodeCursor(value: string): Cursor | null {
   try {
     const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Cursor;
-    if (!(parsed?.version === 1
+    if (!((parsed?.productType === undefined || (parsed.productType === "cassava" || parsed.productType === "dried_cassava")) && parsed?.version === 1
       && isUuid(parsed.ownerUserId)
       && isUuid(parsed.locationId)
       && ["active", "history", "deletions"].includes(parsed.view)
@@ -49,6 +65,7 @@ function decodeCursor(value: string): Cursor | null {
     }
     return {
       version: 1,
+      ...((parsed.productType === "cassava" || parsed.productType === "dried_cassava") ? { productType: parsed.productType } : {}),
       ownerUserId: parsed.ownerUserId,
       locationId: parsed.locationId,
       view: parsed.view,
@@ -65,6 +82,7 @@ export async function GET(request: NextRequest) {
   try {
     const result = await requireAuth(request);
     if (!result.ok) return result.response;
+    const product = requestPurchaseProduct(request);
     const locationId = request.nextUrl.searchParams.get("locationId");
     if (!isUuid(locationId)) {
       return NextResponse.json({ error: "พารามิเตอร์สาขาไม่ถูกต้อง" }, { status: 400 });
@@ -85,7 +103,7 @@ export async function GET(request: NextRequest) {
       if (cursorValue && !cursor) {
         return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400 });
       }
-      if (cursor && (cursor.ownerUserId !== result.auth.sub || cursor.locationId !== locationId || cursor.view !== "deletions")) {
+      if (cursor && ((cursor.productType ?? "rubber") !== product || cursor.ownerUserId !== result.auth.sub || cursor.locationId.toLowerCase() !== locationId.toLowerCase() || cursor.view !== "deletions")) {
         return NextResponse.json({ error: "cursor ไม่ตรงกับขอบเขตประวัติ" }, { status: 400 });
       }
       let query = result.supabase
@@ -93,6 +111,7 @@ export async function GET(request: NextRequest) {
         .select(deletionAuditColumns)
         .eq("location_id", locationId)
         .eq("document_kind", "rubber_export")
+        .eq("product_type", product)
         .order("deleted_at", { ascending: false })
         .order("id", { ascending: false })
         .limit(51);
@@ -105,7 +124,7 @@ export async function GET(request: NextRequest) {
         deletions: page.map((row) => mapDeletionAuditRow(row)),
         hasMore: (data?.length ?? 0) > 50,
         nextCursor: (data?.length ?? 0) > 50 && tail ? encodeCursor({
-          version: 1, ownerUserId: result.auth.sub, locationId, view: "deletions",
+          version: 1, ...(product !== undefined && product !== "rubber" ? { productType: readPurchaseProduct(product) } : {}), ownerUserId: result.auth.sub, locationId, view: "deletions",
           createdAt: tail.deleted_at, id: tail.id,
         }) : null,
       }, {
@@ -139,7 +158,7 @@ export async function GET(request: NextRequest) {
     if (cursorValue && !cursor) {
       return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400 });
     }
-    if (cursor && (cursor.ownerUserId !== result.auth.sub || cursor.locationId !== locationId || cursor.view !== view)) {
+    if (cursor && ((cursor.productType ?? "rubber") !== product || cursor.ownerUserId !== result.auth.sub || cursor.locationId.toLowerCase() !== locationId.toLowerCase() || cursor.view !== view)) {
       return NextResponse.json({ error: "cursor ไม่ตรงกับขอบเขตรายการ" }, { status: 400 });
     }
 
@@ -153,10 +172,9 @@ export async function GET(request: NextRequest) {
       p_subfilter: subfilter,
     });
     if (pageResult.error) return rubberExportErrorResponse(pageResult.error.message);
-    const page = (pageResult.data ?? {}) as {
-      ids?: string[]; hasMore?: boolean; nextCreatedAt?: string | null; nextId?: string | null;
-    };
-    const ids = page.ids ?? [];
+    if (!isExportPage(pageResult.data, limit)) return unavailable();
+    const page = pageResult.data;
+    const ids = page.ids.map(id => id.toLowerCase());
     const [{ data: rows, error }, { data: ages, error: agesError }, { data: workTransferIds, error: workTransferError }] = ids.length === 0
       ? [{ data: [], error: null }, { data: [], error: null }, { data: [], error: null }]
       : await Promise.all([
@@ -164,6 +182,7 @@ export async function GET(request: NextRequest) {
         .from("rubber_exports")
         .select(columns)
         .eq("location_id", locationId)
+        .eq("product_type", product)
         .in("id", ids),
         result.supabase.rpc("get_rubber_export_age_summaries_for_ids", {
           p_location_id: locationId,
@@ -182,25 +201,35 @@ export async function GET(request: NextRequest) {
     );
 
     const canVerifyOrDelete = canAdministerRubberExports(result.auth, locationId);
-    const rowsById = new Map((rows ?? []).map((row) => [row.id, row]));
+    if (!Array.isArray(rows) || rows.length !== ids.length) return unavailable();
+    const expectedIds = new Set(ids), rowsById = new Map<string, Record<string, any>>();
+    for (const row of rows) {
+      if (!isJsonObject(row) || !isUuid(row.id) || !expectedIds.has(row.id.toLowerCase())
+        || rowsById.has(row.id.toLowerCase()) || !isUuid(row.location_id)
+        || row.location_id.toLowerCase() !== locationId.toLowerCase() || row.product_type !== product
+        || (row.status !== "draft" && row.status !== "verified") || !isCursorTimestamp(row.created_at)) return unavailable();
+      rowsById.set(row.id.toLowerCase(), row);
+    }
+    if (page.nextCreatedAt !== null && isoTimestampMicros(rowsById.get(ids.at(-1)!)!.created_at)
+      !== isoTimestampMicros(page.nextCreatedAt!)) return unavailable();
 
     return NextResponse.json({
-      exports: ids.flatMap((id) => {
-        const row = rowsById.get(id);
-        return row ? [mapRubberExportRow({
+      exports: ids.map((id) => {
+        const row = rowsById.get(id)!;
+        return mapRubberExportRow({
         ...(row as Record<string, any>),
         official_age_cutoff_at: row.age_cutoff_at,
         official_average_age_hours: row.average_age_hours,
         official_oldest_age_hours: row.oldest_age_hours,
         official_estimated_age_item_count: row.estimated_age_item_count,
-        ...(agesByExport.get(row.id) ?? {}),
-        age_calculated_at: agesByExport.get(row.id)?.calculated_at ?? null,
-        has_work_transfer: linkedWorkTransferIds.has(row.id),
-        })] : [];
+        ...(agesByExport.get(id) ?? {}),
+        age_calculated_at: agesByExport.get(id)?.calculated_at ?? null,
+        has_work_transfer: linkedWorkTransferIds.has(id),
+        });
       }),
       hasMore: Boolean(page.hasMore),
       nextCursor: page.hasMore && page.nextCreatedAt && page.nextId ? encodeCursor({
-        version: 1, ownerUserId: result.auth.sub, locationId, view,
+        version: 1, ...(product !== undefined && product !== "rubber" ? { productType: readPurchaseProduct(product) } : {}), ownerUserId: result.auth.sub, locationId, view,
         createdAt: page.nextCreatedAt, id: page.nextId,
       }) : null,
       permissions: {

@@ -7,6 +7,7 @@ export type RubberExportPaymentState = {
 };
 
 export type RubberExportPaymentRow = {
+  product_type?: "rubber" | "cassava" | "dried_cassava";
   export_id: string;
   location_id: string;
   export_no: string;
@@ -31,6 +32,7 @@ export type RubberExportPaymentWorkspace = {
   canApprove: boolean;
 };
 export type RubberExportWorkDetails = {
+  productType?: "rubber" | "cassava" | "dried_cassava";
   id: string;
   exportNo: string;
   locationId: string;

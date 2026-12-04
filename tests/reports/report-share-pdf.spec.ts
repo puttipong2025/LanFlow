@@ -53,7 +53,7 @@ async function openPreview(page: Page) {
   }).click();
   const preview = page.getByRole("dialog", { name: "ชุดรายงาน LanFlow" });
   await expect(preview).toBeVisible();
-  await expect(preview.getByText("1. บิลยาง", { exact: true })).toBeVisible();
+  await expect(preview.getByText("1. บิลรับซื้อยางพารา / หัวมัน", { exact: true })).toBeVisible();
   return preview;
 }
 
@@ -70,7 +70,7 @@ test("shows report counts and actual data date range in the preview", async ({ p
   await expect(summary).not.toContainText("จำนวน source");
   await expect(preview).toContainText("รวม 72 รายการ (ไม่รวมยอดยกมา)");
   await expect(preview.getByText("รวม 72 รายการ (ไม่รวมยอดยกมา)", { exact: true })).toBeVisible();
-  await expect(preview.getByText("รวม 0 รายการ", { exact: true })).toBeVisible();
+  await expect(preview.getByText("รวม 0 รายการ", { exact: true }).first()).toBeVisible();
   const ledgerRows = preview.locator("section").filter({
     has: page.getByRole("heading", { name: "2. รับ–จ่ายรวม" }),
   }).locator("tbody tr");
@@ -255,8 +255,9 @@ test("downloads an actual multi-page PDF when file sharing is unsupported", asyn
   expect(allText).not.toContain("ผู้ตรวจนับ");
   expect(allText).not.toContain("คะแนนพิรุธ");
   expect(allText).not.toContain("ความเชื่อมั่น");
-  expect(allText).toContain("1.1 ผู้ค้าขาย");
-  expect(allText).toContain("1.2 ชาวสวน");
+  expect(allText).toContain("1.1.1 ผู้ค้าขาย");
+  expect(allText).toContain("1.1.2 ชาวสวน");
+  expect(allText).toContain("1.2 หัวมัน");
   expect(allText).toContain("2. รับ-จ่ายรวม");
   expect(allText).toContain("3. สต็อกสินค้า");
   expect(allText).toContain("4. เวลาและเงินเดือน");
@@ -362,7 +363,7 @@ test("shows a structural loading state and horizontally scrollable report tables
   const preview = page.getByRole("dialog", { name: "ชุดรายงาน LanFlow" });
   await expect(preview).toBeVisible();
   for (const title of [
-    "1. บิลยาง",
+    "1. บิลรับซื้อยางพารา / หัวมัน",
     "2. รับ–จ่ายรวม",
     "3. สต็อกสินค้า",
     "4. เวลาและเงินเดือน",

@@ -3,7 +3,6 @@ import type { MoneyTransferBranchReceiptFields } from "./branch-money-transfer";
 import type { MoneyTransferBundleFields } from "./payment-bundle";
 export type { BranchMoneyTransferSummary, BranchTransferDeleteRequest, MoneyTransferVirtualStatus } from "./branch-money-transfer";
 export type { MoneyTransferBundleSummary } from "./payment-bundle";
-
 export type AppRole = "user" | "admin" | "super_admin";
 export type SyncStatus = "pending" | "syncing" | "synced" | "failed" | "conflict";
 export type RecordStatus = "active" | "deleted" | "cancelled";
@@ -13,9 +12,8 @@ export type Location = {
   id: string;
   name: string;
   code: string;
-  active: boolean;
+  active: boolean; kipSettings?: import("@/lib/currency/payment").KipSettings; purchaseUi?: import("@/lib/lanflow/purchase-ui").PurchaseUi;
 };
-
 export type Profile = { smsRequired?: boolean;
   id: string;
   name: string;
@@ -67,7 +65,7 @@ export type SelfPasswordChangeResponse = {
   readablePasswordAvailable: boolean;
 };
 
-export type RubberBill = { canCorrectSyncFailure?: boolean; canRestartDelete?: boolean; canDiscardSyncFailure?: boolean;
+export type RubberBill = { currencyPayment?: import("@/lib/currency/payment").CurrencyPayment; canCorrectSyncFailure?: boolean; canRestartDelete?: boolean; canDiscardSyncFailure?: boolean;
   id: string;
   clientTempId: string;
   localBillNo: string;
@@ -81,6 +79,7 @@ export type RubberBill = { canCorrectSyncFailure?: boolean; canRestartDelete?: b
   customerId?: string | null;
   customerName: string;
   billType: string;
+  productType?: import("@/lib/purchase-product").PurchaseProduct;
   deductWeight: number;
   weight: number;
   netWeight: number;
@@ -276,7 +275,7 @@ export type StockEntryApprovalRequest = {
 export type IncomeExpenseApprovalAppliesTo = "income" | "expense" | "both";
 export type IncomeExpenseApprovalMatchMode = "contains" | "exact";
 export type IncomeExpenseApprovalStatus = "pending" | "approved" | "rejected" | "cancelled";
-export type IncomeExpenseApprovalReason = "keyword" | "amount_threshold" | "non_current_date";
+export type IncomeExpenseApprovalReason = "keyword" | "amount_threshold" | "non_current_date" | "currency_correction";
 
 export type IncomeExpenseApprovalSettings = {
   appliesTo: IncomeExpenseApprovalAppliesTo;
@@ -325,7 +324,7 @@ export type IncomeExpenseSaleLine = {
   sequenceNo: number;
 };
 
-export type IncomeExpense = { billNumbering?: import("@/lib/income-expense/numbering-contract").IncomeExpenseNumbering;
+export type IncomeExpense = { currencyPayment?: import("@/lib/currency/payment").CurrencyPayment; billNumbering?: import("@/lib/income-expense/numbering-contract").IncomeExpenseNumbering;
   id: string;
   clientTempId: string;
   localBillNo: string;
@@ -357,7 +356,8 @@ export type IncomeExpense = { billNumbering?: import("@/lib/income-expense/numbe
   deletedByName?: string;
   deletedByPhone?: string;
   syncErrorMessage?: string;
-  relationSourceType?: "money_transfer" | "rubber_bill_daily" | "rubber_export" | "time_tracking_withdrawal" | "time_tracking_withdrawal_adjustment" | "payroll_slip";
+  productType?: import("@/lib/purchase-product").PurchaseProduct;
+  cashEffects?: { incomeBaht: number; expenseBaht: number; incomeKip: number; expenseKip: number }; relationSourceType?: "money_transfer" | "rubber_bill_daily" | "rubber_export" | "time_tracking_withdrawal" | "time_tracking_withdrawal_adjustment" | "payroll_slip";
   relationSourceId?: string;
   relationSourceLocationId?: string;
   relationSourceDate?: string;
@@ -465,6 +465,7 @@ export type MoneyTransferSlip = {
 };
 
 export type MoneyTransferItem = {
+  productType?: "rubber" | "cassava" | "dried_cassava";
   id: string;
   sourceType: 'rubber_bill';
   sourceId: string;
@@ -478,7 +479,6 @@ export type MoneyTransferItem = {
   averagePrice?: number | null;
   rubberValue?: number | null;
 };
-
 export interface MoneyTransfer extends MoneyTransferBranchReceiptFields, MoneyTransferBundleFields {
   id: string;
   clientTempId?: string;

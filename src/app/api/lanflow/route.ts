@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { parseRubberWeightAlertConfig } from "@/lib/lanflow/rubber-weight-alert";
 import { requireAuth } from "@/lib/server/auth";
+import { locationPurchaseUi } from "@/lib/lanflow/purchase-ui";
+import { locationKipSettings } from "@/lib/currency/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -68,7 +70,9 @@ export async function GET(request: NextRequest) {
       code: row.code,
       name: row.name,
       address: row.address,
-      active: row.is_active
+      active: row.is_active,
+      purchaseUi: locationPurchaseUi(row),
+      kipSettings: locationKipSettings(row),
     }));
 
     return NextResponse.json(

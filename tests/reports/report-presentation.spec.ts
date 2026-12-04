@@ -1,6 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import {
   buildReportPresentation,
   formatReportDateRange,
@@ -96,9 +94,8 @@ test("builds shared report groups, split ledger columns and totals", () => {
   const details = reportDetails();
   const presentation = buildReportPresentation(details);
 
-  expect(presentation.traderRubberBills.map((row) => row.number)).toEqual(["RB-TRADER"]);
-  expect(presentation.farmerRubberBills.map((row) => row.number)).toEqual(["RB-FARMER"]);
-  expect(presentation.branchReceiptRubberBills.map((row) => row.number)).toEqual(["RB-BRANCH"]);
+  expect(presentation.purchaseProducts[0].groups.map(group => group.rows.map(row => row.number)))
+    .toEqual([["RB-TRADER"], ["RB-FARMER"], ["RB-BRANCH"]]);
   expect(presentation.incomeExpense).toMatchObject([
     { number: "RPT-OPENING", title: "ยอดยกมา", income: 5_000, expense: null },
     { number: "EXP-001", income: null, expense: 2_500 },
@@ -157,7 +154,7 @@ test("sorts every report table and excludes the opening balance from counts and 
 
   const presentation = buildReportPresentation(details);
 
-  expect(presentation.traderRubberBills.map((row) => row.number)).toEqual([
+  expect(presentation.purchaseProducts[0].groups[0].rows.map((row) => row.number)).toEqual([
     "RB-2",
     "RB-10",
     "",
@@ -177,9 +174,6 @@ test("sorts every report table and excludes the opening balance from counts and 
   expect(presentation.timePayroll.map((row) => row.number)).toEqual(["TM-2", "TM-10"]);
   expect(presentation.bankTransfers.map((row) => row.number)).toEqual(["TR-2", "TR-10"]);
   expect(presentation.counts).toEqual({
-    traderRubberBills: 4,
-    farmerRubberBills: 0,
-    branchReceiptRubberBills: 0,
     incomeExpense: 3,
     stock: 3,
     timePayroll: 2,
@@ -203,9 +197,6 @@ test("reports zero counts and no date range when every table is empty", () => {
   const presentation = buildReportPresentation(details);
 
   expect(presentation.counts).toEqual({
-    traderRubberBills: 0,
-    farmerRubberBills: 0,
-    branchReceiptRubberBills: 0,
     incomeExpense: 0,
     stock: 0,
     timePayroll: 0,
@@ -225,8 +216,27 @@ test("formats a sanitized filename and human share title in Bangkok time", () =>
   expect(reportShareTitle(report)).toContain("15:04");
 });
 
-test("uses the combined branch-receipt and current-branch heading in preview and PDF", () => {
-  const expected = "1.3 ยางรับเข้าและยางคงเหลือภายในสาขา";
-  expect(readFileSync(resolve("src/components/reports/ReportPreviewModal.tsx"), "utf8")).toContain(expected);
-  expect(readFileSync(resolve("src/lib/reports/report-pdf.ts"), "utf8")).toContain(expected);
+test("preserves the combined branch-receipt grouping for each product", () => {
+  const products = buildReportPresentation(reportDetails()).purchaseProducts;
+  expect(products.map(product => product.groups.find(group => group.key === "branch_receipt")?.label))
+    .toEqual(["สินค้ารับเข้าและสินค้าคงเหลือภายในสาขา", "สินค้ารับเข้าและสินค้าคงเหลือภายในสาขา", "สินค้ารับเข้าและสินค้าคงเหลือภายในสาขา"]);
+  expect(products[0].groups.find(group => group.key === "branch_receipt")?.rows).toHaveLength(1);
+  expect(products[1].groups.find(group => group.key === "branch_receipt")?.rows).toHaveLength(0);
+});
+
+test("mixed and exchange native legs stay in one ledger without counting opening as a transaction", () => {
+  const details = reportDetails();
+  details.incomeExpense = [
+    { date: "2026-07-28", number: "OPEN", type: "income", title: "ยอดยกมา", amount: 5000, isOpeningBalance: true,
+      incomeBaht: 5000, expenseBaht: 0, incomeKip: 6000000, expenseKip: 0 },
+    { date: "2026-07-29", number: "MIXED", type: "expense", title: "จ่ายผสม", amount: 10000,
+      incomeBaht: 0, expenseBaht: 4000, incomeKip: 0, expenseKip: 3600000 },
+    { date: "2026-07-29", number: "EXCHANGE", type: "expense", title: "แลกบาทเป็นกีบ", amount: 1000,
+      incomeBaht: 0, expenseBaht: 1000, incomeKip: 600000, expenseKip: 0 },
+  ];
+  const presentation = buildReportPresentation(details);
+  expect(presentation.incomeExpense).toHaveLength(3);
+  expect(presentation.counts.incomeExpense).toBe(2);
+  expect(presentation.totals).toMatchObject({ income: 5000, expense: 5000, balance: 0,
+    incomeKip: 6600000, expenseKip: 3600000, balanceKip: 3000000 });
 });

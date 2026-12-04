@@ -1,4 +1,5 @@
 "use client";
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
@@ -40,6 +41,8 @@ export function RubberExportCreateModal({
   onSubmit: (reportItemIds: string[]) => Promise<void>;
   onClose: () => void;
 }) {
+  const copy = usePurchaseCopy();
+
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSelectedIds);
   const [preview, setPreview] = useState<RubberExportPreviewDisplay | null>(initialPreview);
   const [loading, setLoading] = useState(false);
@@ -93,7 +96,7 @@ export function RubberExportCreateModal({
   return (
     <>
       <ModalShell
-        title={mode === "edit" ? "แก้รายการส่งออกยาง" : "สร้างรายการส่งออกยาง"}
+        title={mode === "edit" ? copy("แก้รายการส่งออกยาง") : copy("สร้างรายการส่งออกยาง")}
         subtitle={mode === "edit"
           ? "เลือกรายการใหม่ทั้งชุด บิลที่ติ๊กออกจะถูกปลดล็อกเมื่อบันทึก"
           : "เลือกบิลที่ต้องการจองสำหรับรายการนี้"}
@@ -135,7 +138,7 @@ export function RubberExportCreateModal({
                 <th className="px-3 py-2 text-left">เลขบิล</th>
                 <th className="px-3 py-2 text-left">ลูกค้า</th>
                 <th className="px-3 py-2 text-right">น้ำหนักสุทธิ</th>
-                <th className="px-3 py-2 text-right">มูลค่ายาง</th>
+                <th className="px-3 py-2 text-right">{copy("มูลค่ายาง")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-black/5">
@@ -169,7 +172,7 @@ export function RubberExportCreateModal({
             <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
               <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">จำนวนบิล</div><div className="font-bold tabular-nums">{preview.itemCount}</div></div>
               <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">น้ำหนักสุทธิรวม</div><div className="font-bold tabular-nums">{number(preview.originalWeightTotal)} กก.</div></div>
-              <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">มูลค่ายางรวม</div><div className="font-bold tabular-nums">฿{number(preview.rubberValueTotal)}</div></div>
+              <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">{copy("มูลค่ายางรวม")}</div><div className="font-bold tabular-nums">฿{number(preview.rubberValueTotal)}</div></div>
               <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">ราคาจากบิล/กก.</div><div className="font-bold tabular-nums">฿{number(preview.averagePrice)}</div></div>
               <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">อายุเฉลี่ยถ่วงน้ำหนัก</div><div className="font-bold tabular-nums">{formatRubberAge(preview.averageAgeHours)}</div></div>
               <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">อายุมากที่สุด</div><div className="font-bold tabular-nums">{formatRubberAge(preview.oldestAgeHours)}</div></div>
@@ -214,7 +217,7 @@ export function RubberExportCreateModal({
           title={mode === "edit" ? "กำลังแก้รายการ" : "กำลังสร้างฉบับร่าง"}
           message={mode === "edit"
             ? "ระบบกำลังแทนที่รายการและปลดล็อกบิลที่เอาออก"
-            : "ระบบกำลังจองบิลและอัปเดตตารางส่งออกยาง"}
+            : copy("ระบบกำลังจองบิลและอัปเดตตารางส่งออกยาง")}
         />
       )}
     </>

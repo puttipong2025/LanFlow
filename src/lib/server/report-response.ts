@@ -1,5 +1,6 @@
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
 import { NextResponse } from "next/server";
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 
 const REPORT_ERROR_GROUPS = [
   {
@@ -37,10 +38,10 @@ export function reportErrorResponse(message: string) {
   const locked = cashCountLockResponse(message); if (locked) return locked;
   const normalized = message.toLowerCase();
   if (message.includes("ไม่มีสิทธิ์") || normalized.includes("access denied")) {
-    return NextResponse.json({ error: message }, { status: 403 });
+    return NextResponse.json({ error: message }, { status: 403, headers: NO_STORE_HEADERS });
   }
   if (message.includes("ไม่พบ")) {
-    return NextResponse.json({ error: message }, { status: 404 });
+    return NextResponse.json({ error: message }, { status: 404, headers: NO_STORE_HEADERS });
   }
   if (
     message.includes("ไม่มีรายการ") ||
@@ -51,13 +52,14 @@ export function reportErrorResponse(message: string) {
     message.includes("CASH_COUNT_LINKED") ||
     message.includes("ไม่อยู่ในสถานะ active")
   ) {
-    return NextResponse.json({ error: message }, { status: 409 });
+    return NextResponse.json({ error: message }, { status: 409, headers: NO_STORE_HEADERS });
   }
   console.error("Report operation failed", { message });
-  return NextResponse.json({ error: "ระบบรายงานขัดข้อง กรุณาลองใหม่" }, { status: 500 });
+  return NextResponse.json({ error: "ระบบรายงานขัดข้อง กรุณาลองใหม่" }, { status: 500, headers: NO_STORE_HEADERS });
 }
 
 export function reportCreateErrorResponse(message: string) {
+  const locked = cashCountLockResponse(message); if (locked) return locked;
   if (
     message.includes("ไม่มีสิทธิ์")
     || message.includes("access denied")
@@ -71,5 +73,5 @@ export function reportCreateErrorResponse(message: string) {
   return NextResponse.json({
     error: "สร้างรายงานไม่สำเร็จ",
     errorGroups: reportErrorGroups(message),
-  }, { status });
+  }, { status, headers: NO_STORE_HEADERS });
 }

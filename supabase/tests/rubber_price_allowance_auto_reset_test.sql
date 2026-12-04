@@ -135,7 +135,7 @@ set central_price = 42,
     ungrouped_updated_at = '2026-10-13 13:00:00+00',
     price_rule_revision = 100,
     price_allowance_auto_reset_enabled = false
-where id = true;
+where id = true and product_type='rubber';
 
 -- These business tests impersonate the live local Super Admin. Provide a real
 -- session because credential changes now create a revocation record for it.
@@ -217,7 +217,7 @@ select extensions.is(
 );
 select extensions.is(
   (select price_allowance_auto_reset_enabled::text
-   from public.rubber_bill_approval_settings where id = true),
+   from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   'true',
   'enabled value is persisted'
 );
@@ -294,7 +294,7 @@ select extensions.is(
     'name', ungrouped_updated_by_name,
     'phone', ungrouped_updated_by_phone,
     'at', ungrouped_updated_at
-  ) from public.rubber_bill_approval_settings where id = true),
+  ) from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   jsonb_build_object(
     'allowance', 0,
     'revision', 11,
@@ -306,7 +306,7 @@ select extensions.is(
   'ungrouped reset updates allowance revision actor and time together'
 );
 select extensions.is(
-  (select price_rule_revision from public.rubber_bill_approval_settings where id = true),
+  (select price_rule_revision from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   101::bigint,
   'one worker invocation increments the global price revision once'
 );
@@ -324,7 +324,7 @@ select extensions.is(
   'repeated worker is idempotent for ungrouped defaults'
 );
 select extensions.is(
-  (select price_rule_revision from public.rubber_bill_approval_settings where id = true),
+  (select price_rule_revision from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   101::bigint,
   'no-op worker preserves the global price revision'
 );
@@ -394,7 +394,7 @@ select updated_at from public.rubber_approval_groups
 where id = '75000000-0000-4000-8000-000000000002';
 update public.rubber_bill_approval_settings
 set price_allowance_auto_reset_enabled = true
-where id = true;
+where id = true and product_type='rubber';
 select extensions.is(
   private.reset_rubber_price_allowances(
     (select updated_at + interval '23 hours 59 minutes 59 seconds' from edited_scope_clock)
@@ -432,7 +432,7 @@ set configured_price = 51,
 where id = '75000000-0000-4000-8000-000000000002';
 update public.rubber_bill_approval_settings
 set price_allowance_auto_reset_enabled = true
-where id = true;
+where id = true and product_type='rubber';
 create function pg_temp.fail_rubber_reset_revision()
 returns trigger
 language plpgsql

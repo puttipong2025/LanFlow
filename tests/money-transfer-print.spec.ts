@@ -213,7 +213,7 @@ test.describe("Money transfer 80mm print", () => {
     const html = renderMoneyTransferReceiptHtml(buildMoneyTransferReceiptModel(transfer, locations));
 
     expect(html).toContain("@page { size: 80mm auto;");
-    expect(html).toContain("รายการบิลยางต้นทาง (2)");
+    expect(html).toContain("รายการบิลรับซื้อต้นทาง (2)");
     expect(html).toContain("ยอดรายการต้นทางรวม");
     expect(html).toContain("บิลยาง #FEDCBA98");
     expect(html).toContain("ลูกค้าบิลยาง 2");

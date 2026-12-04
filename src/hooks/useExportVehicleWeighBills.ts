@@ -1,8 +1,9 @@
 "use client";
+import { usePurchaseFetch } from "@/lib/purchase-product-context";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { assertApiResponse, authFetch } from "@/lib/auth-fetch";
+import { assertApiResponse } from "@/lib/auth-fetch";
 import type {
   WexDeleteReceipt,
   WexDetails,
@@ -37,6 +38,7 @@ export function useExportVehicleWeighBills({
   locationId: string;
   online: boolean;
 }) {
+    const authFetch = usePurchaseFetch();
   const [bills, setBills] = useState<WexSummary[]>([]);
   const [permissions, setPermissions] = useState<WexPermissions>(noPermissions);
   const [loading, setLoading] = useState(false);
@@ -92,7 +94,7 @@ export function useExportVehicleWeighBills({
         else setLoading(false);
       }
     }
-  }, [cancelListRequest, locationId, online]);
+  }, [cancelListRequest, locationId, online, authFetch]);
 
   const reload = useCallback(async () => {
     cursorRef.current = null;
@@ -129,7 +131,7 @@ export function useExportVehicleWeighBills({
     });
     await assertApiResponse(response);
     return response.json() as Promise<WexDetails>;
-  }, []);
+  }, [authFetch]);
 
   const options = useCallback(async (wexId?: string, signal?: AbortSignal) => {
     const query = new URLSearchParams({ locationId });
@@ -140,7 +142,7 @@ export function useExportVehicleWeighBills({
     });
     await assertApiResponse(response);
     return response.json() as Promise<WexOptionsResponse>;
-  }, [locationId]);
+  }, [locationId, authFetch]);
 
   const create = useCallback(async (payload: ExportVehicleWeighBillPayload) => {
     const response = await authFetch(API_BASE, {
@@ -152,7 +154,7 @@ export function useExportVehicleWeighBills({
     const created = await response.json() as WexMutationReceipt;
     await reload();
     return created;
-  }, [locationId, reload]);
+  }, [locationId, reload, authFetch]);
 
   const update = useCallback(async (
     wexId: string,
@@ -168,7 +170,7 @@ export function useExportVehicleWeighBills({
     const updated = await response.json() as WexMutationReceipt;
     await reload();
     return updated;
-  }, [reload]);
+  }, [reload, authFetch]);
 
   const remove = useCallback(async (wexId: string, expectedRevision: number) => {
     const requestScope = scopeRef.current;
@@ -184,7 +186,7 @@ export function useExportVehicleWeighBills({
     setBills((current) => current.filter((bill) => bill.id !== wexId));
     await reload();
     return deleted;
-  }, [cancelListRequest, reload]);
+  }, [cancelListRequest, reload, authFetch]);
 
   return {
     bills,

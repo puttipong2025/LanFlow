@@ -36,7 +36,7 @@ export function RubberWeightAlertSettings({
   const groups = useRubberWeightAlertGroups(kind);
   const cash = kind === "cash";
   const unit = cash ? "บาท" : "กก.";
-  const subject = cash ? "เงิน" : "น้ำหนัก";
+  const subject = cash ? "เงิน" : "น้ำหนักยาง/มัน";
   const thresholdError = cash ? "กรอกเกณฑ์เงินในช่วงที่กำหนดและทศนิยมไม่เกินสองตำแหน่ง" : "เกณฑ์ต้องอยู่ระหว่าง 1–1,000,000 กก.";
   const [savedInterval, setSavedInterval] = useState(initialConfig.intervalMinutes);
   const [intervalValue, setIntervalValue] = useState(String(initialConfig.intervalMinutes));

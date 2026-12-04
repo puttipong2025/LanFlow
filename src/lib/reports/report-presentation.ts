@@ -1,3 +1,4 @@
+import { purchaseProductLabel } from "@/lib/purchase-product";
 import type { ReportDetails, ReportHeader, ReportLedgerRow } from "@/types/reports";
 
 const BANGKOK_TIME_ZONE = "Asia/Bangkok";
@@ -130,33 +131,36 @@ export function rubberBillTotals(rows: RubberBillRow[]) {
 
 export function buildReportPresentation(details: ReportDetails) {
   const rubberBills = sortReportRows(details.rubberBills);
+  const purchaseProducts = (["rubber", "cassava", "dried_cassava"] as const).map((productType, index) => {
+    const rows = rubberBills.filter(row => (row.productType ?? "rubber") === productType);
+    return {
+      productType, label: purchaseProductLabel(productType), number: `1.${index + 1}`,
+      count: rows.length, totals: rubberBillTotals(rows),
+      groups: ([{ key: "trader", label: "ผู้ค้าขาย" }, { key: "farmer", label: "ชาวสวน" },
+        { key: "branch_receipt", label: "สินค้ารับเข้าและสินค้าคงเหลือภายในสาขา" }] as const)
+        .map((group, groupIndex) => ({ ...group, number: `1.${index + 1}.${groupIndex + 1}`, rows: rows.filter(row => row.customerGroup === group.key) })),
+    };
+  });
   const incomeExpense = sortReportRows(details.incomeExpense.map((row) => ({
     ...row,
-    income: row.type === "income" ? row.amount : null,
-    expense: row.type === "expense" ? row.amount : null,
+    income: row.incomeBaht ?? (row.type === "income" ? row.amount : null),
+    expense: row.expenseBaht ?? (row.type === "expense" ? row.amount : null),
+    incomeKip: row.incomeKip ?? 0, expenseKip: row.expenseKip ?? 0,
   })));
   const stock = sortReportRows(details.stock);
   const timePayroll = sortReportRows(details.timePayroll);
   const bankTransfers = sortReportRows(details.bankTransfers);
   const periodIncomeExpense = incomeExpense.filter((row) => !isOpeningBalance(row));
-  const traderRubberBills = rubberBills.filter((row) => row.customerGroup === "trader");
-  const farmerRubberBills = rubberBills.filter((row) => row.customerGroup === "farmer");
-  const branchReceiptRubberBills = rubberBills.filter((row) => row.customerGroup === "branch_receipt");
-  const income = incomeExpense.reduce((sum, row) => sum + (row.income ?? 0), 0);
-  const expense = incomeExpense.reduce((sum, row) => sum + (row.expense ?? 0), 0);
+  const incomeSatang = incomeExpense.reduce((sum, row) => sum + Math.round((row.income ?? 0) * 100), 0);
+  const expenseSatang = incomeExpense.reduce((sum, row) => sum + Math.round((row.expense ?? 0) * 100), 0);
 
   return {
-    traderRubberBills,
-    farmerRubberBills,
-    branchReceiptRubberBills,
+    purchaseProducts,
     incomeExpense,
     stock,
     timePayroll,
     bankTransfers,
     counts: {
-      traderRubberBills: traderRubberBills.length,
-      farmerRubberBills: farmerRubberBills.length,
-      branchReceiptRubberBills: branchReceiptRubberBills.length,
       incomeExpense: periodIncomeExpense.length,
       stock: stock.length,
       timePayroll: timePayroll.length,
@@ -170,9 +174,12 @@ export function buildReportPresentation(details: ReportDetails) {
       ...bankTransfers,
     ]),
     totals: {
-      income,
-      expense,
-      balance: income - expense,
+      income: incomeSatang / 100,
+      expense: expenseSatang / 100,
+      balance: (incomeSatang - expenseSatang) / 100,
+      incomeKip: incomeExpense.reduce((sum, row) => sum + row.incomeKip, 0),
+      expenseKip: incomeExpense.reduce((sum, row) => sum + row.expenseKip, 0),
+      balanceKip: incomeExpense.reduce((sum, row) => sum + row.incomeKip - row.expenseKip, 0),
       stockQuantity: stock.reduce((sum, row) => sum + row.quantity, 0),
       stockAmount: stock.reduce((sum, row) => sum + row.amount, 0),
       payrollAmount: timePayroll.reduce((sum, row) => sum + (row.amount ?? 0), 0),

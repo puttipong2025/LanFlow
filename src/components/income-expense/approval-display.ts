@@ -12,7 +12,7 @@ export const matchModeLabels: Record<IncomeExpenseApprovalMatchMode, string> = {
   contains: "พบข้อความ", exact: "ตรงทั้งรายการ",
 };
 export const reasonLabels: Record<IncomeExpenseApprovalReason, string> = {
-  keyword: "ข้อความที่กำหนด", amount_threshold: "ยอดถึงเกณฑ์", non_current_date: "วันที่ไม่ใช่วันปัจจุบัน",
+  keyword: "ข้อความที่กำหนด", amount_threshold: "ยอดถึงเกณฑ์", non_current_date: "วันที่ไม่ใช่วันปัจจุบัน", currency_correction: "แก้สกุลเงินที่ยืนยันแล้ว",
 };
 export const statusLabels: Record<IncomeExpenseApprovalStatus, string> = {
   pending: "รออนุมัติ", approved: "อนุมัติแล้ว", rejected: "ปฏิเสธแล้ว", cancelled: "ยกเลิกแล้ว",

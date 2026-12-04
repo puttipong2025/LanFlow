@@ -1,8 +1,10 @@
+import { purchaseProductLabel } from "@/lib/purchase-product";
 import { useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { toast } from "sonner";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import { ModalShell } from "@/components/shared/ModalShell";
+import { PurchaseProductProvider } from "@/lib/purchase-product-context";
 import { RubberExportWorkDetails } from "@/components/rubber-exports/RubberExportWorkDetails";
 import { useRubberExportPayments } from "@/hooks/useRubberExportPayments";
 
@@ -42,7 +44,7 @@ export function RubberExportPaymentQueue({ ownerUserId, locationId, online, sele
       <h3 className="text-balance font-bold">ค่าทำงาน REX รอยืนยันจ่าย <span className="tabular-nums">({data.total})</span></h3>
       <p className="text-pretty text-sm text-ink/65">ยังไม่หักยอดเงินจนกดยืนยันจ่าย เปิดดูรายละเอียด REX ก่อนทำรายการ</p>
       {data.rows.map(row => <div key={row.export_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-white p-3">
-        <span className="min-w-0 truncate text-sm font-semibold">{row.export_no} · <span className="tabular-nums">{MONEY.format(row.work_total)}</span></span>
+        <span className="min-w-0 truncate text-sm font-semibold">{purchaseProductLabel(row.product_type)} · {row.export_no} · <span className="tabular-nums">{MONEY.format(row.work_total)}</span></span>
         <button type="button" disabled={!online} className={cn(button, "bg-actionSecondary/90")} onClick={() => onSelect(row.export_id)}>ดูรายละเอียด REX</button>
       </div>)}
       {page > 1 && data.rows.length === 0 && <button type="button" disabled={!online} className={cn(button, "bg-actionSecondary/90")} onClick={() => setPage(1)}>กลับหน้าแรก</button>}
@@ -68,7 +70,7 @@ export function RubberExportPaymentQueue({ ownerUserId, locationId, online, sele
         : detail.isError ? <div role="alert"><p className="text-pretty text-sm text-danger">{detail.error.message}</p>
           <button type="button" className={cn(button, "mt-2 bg-actionSecondary/90")} onClick={() => void detail.refetch()}>ลองใหม่</button></div>
         : current && <div className="space-y-4">
-          <RubberExportWorkDetails details={current} />
+          <PurchaseProductProvider product={current.productType ?? "rubber"}><RubberExportWorkDetails details={current} /></PurchaseProductProvider>
           <p className="text-pretty text-sm">{current.paymentStatus === "paid"
             ? `ยืนยันจ่ายแล้ว · ${current.paidByName} · ${new Date(current.paidAt!).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}` : current.paymentStatus === "legacy" ? "รายการเดิม · คงผลบัญชีเดิม ไม่ต้องยืนยันจ่ายซ้ำ" : "รอยืนยันจ่าย"}</p>
           {current.reportLockNo && <p className="text-pretty text-sm text-danger">ล็อกโดยรายงาน {current.reportLockNo} ต้องลบรายงานตามลำดับก่อน</p>}

@@ -1,4 +1,6 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import { authFetch, assertApiResponse } from "@/lib/auth-fetch";
+import { purchaseProductHeaders } from "@/lib/purchase-product";
 import { RubberPreparationError } from "@/lib/rubber-bills/preparation-failure";
 export { sendRubberBillCommand } from "@/lib/rubber-bills/sync-request";
 export { isConfirmedRubberSyncResult } from "@/lib/rubber-bills/sync-result";
@@ -11,7 +13,7 @@ export async function prepareRubberBillCommand(payload: Record<string, any>, act
   let queueVersion = 0;
   if (!options.deferContext && (typeof navigator === "undefined" || navigator.onLine)) {
     const params = new URLSearchParams({ locationId: payload.locationId, clientTempId: payload.clientTempId });
-    const response = await authFetch(`/api/lanflow/rubber-bills/command-context?${params}`, { signal: AbortSignal.timeout(10_000) }, { background: options.completingLocal === true });
+    const response = await authFetch(`/api/lanflow/rubber-bills/command-context?${params}`, { signal: AbortSignal.timeout(10_000), headers: purchaseProductHeaders(readPurchaseProduct(payload.productType)) }, { background: options.completingLocal === true });
     await assertApiResponse(response);
     const context = await response.json();
     if (!Number.isSafeInteger(context.generation) || context.generation < 0

@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 
 import { loadSourceModule } from "./helpers/load-source-module";
@@ -55,13 +56,13 @@ test("rubber search finds the proposed customer displayed in the table", () => {
 async function retryWith(response: Response) {
   const event = { id: "local", entity: "rubber_bills", operation: "create", status: "failed", payload: { clientTempId: "local", operation: "create", expectedRevisionNo: 0 } };
   let removed = false;
-  const hook = loadSourceModule<typeof import("../src/hooks/usePerRecordSyncRetry")>("src/hooks/usePerRecordSyncRetry.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/usePerRecordSyncRetry")>("src/hooks/usePerRecordSyncRetry.ts", purchaseContextDependencies({
     "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (options: { mutationFn: (args: unknown) => Promise<unknown> }) => ({ mutateAsync: options.mutationFn }) },
     "@/lib/idb-queue": { getPendingEvents: async () => [event], reconcileSyncEventsIfCurrent: async () => true, updateSyncEventIfCurrent: async () => true, removeSyncEventIfCurrent: async () => { removed = true; return true; } },
     "@/lib/auth-fetch": { authFetch: async () => response },
     "@/lib/money-flow/invalidation": { invalidateMoneyFlowLocation: async () => {} },
     "@/lib/rubber-bills/feed-cache": {},
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
   await hook.usePerRecordSyncRetry("location", "owner").retrySyncEvent({ entity: "rubber_bills", id: "local" }).catch(() => {});
   return { event, removed };
 }
@@ -327,14 +328,14 @@ test(`correcting a rejected ${operation} preserves the queued revision and key (
   await updateSyncEvent(event);
   const bill = rubberBillFromSyncEvent(event, "owner")!;
   expect(bill.revisionNo).toBe(operation === "create" ? 1 : 4);
-  const hooks = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+  const hooks = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", purchaseContextDependencies({
     "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (options: { mutationFn: (args: unknown) => Promise<unknown> }) => ({ mutateAsync: options.mutationFn }) },
     "@/lib/idb-queue": queue,
     "sonner": { toast: {} },
     "@/lib/auth-fetch": {},
     "@/lib/money-flow/invalidation": {},
     "@/lib/rubber-bills/feed-cache": {},
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
   const saving = hooks.useRubberBillMutations("location", "owner", {
     locationId: "location", groupId: null, ruleSource: "ungrouped", editWindowMinutes: 30,
     centralPrice: 100, priceAllowance: 0, effectivePriceCap: 100, priceRuleRevision: 1, nonCurrentDateRequiresApproval: false,
@@ -405,14 +406,14 @@ for (const online of [true, false]) {
     event.payload.customerName = "unconfirmed local change";
     const server = { ...rubberBillFromSyncEvent(event, "owner")!, customerName: "authoritative", syncStatus: "synced", serverBillNo: "B1" };
     let queryFn: (context: { pageParam: null; signal: AbortSignal }) => Promise<{ bills: { customerName: string }[] }> = async () => ({ bills: [] });
-    const hooks = loadSourceModule<typeof import("../src/hooks/useRubberBillList")>("src/hooks/useRubberBillList.ts", {
+    const hooks = loadSourceModule<typeof import("../src/hooks/useRubberBillList")>("src/hooks/useRubberBillList.ts", purchaseContextDependencies({
       "@tanstack/react-query": { useQuery: () => ({}), useInfiniteQuery: (options: { queryFn: typeof queryFn }) => { queryFn = options.queryFn; return {}; } },
       "@/components/rubber-bills/bill-display": { buildRubberBillReceiptModel: () => ({}) },
       "@/lib/auth-fetch": { authFetch: async () => Response.json({ rows: [server] }), assertApiResponse: async () => {} },
       "@/lib/idb-queue": { getPendingEvents: async () => [event], getRubberBillReceiptSnapshots: async () => { snapshotReads++; return [{ bill: server }]; }, putRubberBillReceiptSnapshots: async () => {}, pruneRubberBillReceiptSnapshots: async () => {} },
       "@/lib/rubber-bills/map-feed-row": { mapRubberBillFeedRow: (row: unknown) => row },
       "@/lib/supabase/client": {},
-    }, { navigator: { onLine: online } });
+    }), { navigator: { onLine: online } });
     hooks.useRubberBillList({ ownerUserId: "owner", locationId: "location", mode: "latest", documentStatus: "any", search: "" });
     const result = await queryFn({ pageParam: null, signal: new AbortController().signal });
     expect(result.bills.map((bill) => bill.customerName)).toEqual(["authoritative"]);

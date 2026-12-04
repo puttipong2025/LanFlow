@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { IDBFactory } from "fake-indexeddb";
 import * as idb from "../src/lib/idb-core";
@@ -36,7 +37,7 @@ async function fixture(locationId = branch): Promise<queue.SyncEvent> {
 test("pending rows keep edits locked and allow deletion only before a new bill starts sending", async () => {
   const event = await fixture();
   const { RubberBillsTable } = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillsTable")>(
-    "src/components/rubber-bills/RubberBillsTable.tsx", {});
+    "src/components/rubber-bills/RubberBillsTable.tsx", purchaseContextDependencies({}));
   type Element = { props: { children?: unknown; disabled?: boolean; onClick?: unknown; className?: string } };
   function nodes(value: unknown): Element[] {
     if (Array.isArray(value)) return value.flatMap(nodes);
@@ -75,7 +76,7 @@ test("a numbered pending row displays its base once without a second local refer
   event.payload.localBillNo = "2610310001-D01";
   event.payload.billNumbering = { version: 1, issuerId: server, date: "2026-10-31", sequence: 1 };
   const { RubberBillsTable } = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillsTable")>(
-    "src/components/rubber-bills/RubberBillsTable.tsx", {});
+    "src/components/rubber-bills/RubberBillsTable.tsx", purchaseContextDependencies({}));
   const noop = () => {};
   const tree = RubberBillsTable({ bills: [rubberBillFromSyncEvent(event, owner)!], page: 1, pageSize: 50,
     onPageChange: noop, onView: noop, onEdit: noop, onDelete: noop, onPrint: noop,
@@ -97,13 +98,13 @@ test("save and delete publish the local queue before releasing the mutation lock
   const mutations: Mutation[] = [];
   let release!: () => void;
   let gate: Promise<void>;
-  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", purchaseContextDependencies({
     "@tanstack/react-query": { useQueryClient: () => client, useMutation: (options: Mutation) => {
       mutations.push(options); return {};
     } },
     "@/lib/idb-queue": { ...queue, getPendingEvents: async () => { await gate; return [event]; } },
     "@/lib/money-flow/invalidation": { invalidateMoneyFlowLocation: () => new Promise(() => {}) },
-  }, { navigator: { onLine: false } });
+  }), { navigator: { onLine: false } });
   hook.useRubberBillMutations(branch, owner, null);
   for (const mutation of mutations) {
     client.setQueryData(["rubberBillLocalState", owner, branch], { events: [] });
@@ -126,11 +127,11 @@ test("a post-commit queue read failure preserves success and keeps the committed
   const client = new QueryClient();
   type Mutation = { onSuccess: (data: { approvalPending: boolean; committedLocalEvent: queue.SyncEvent }, variables: { bill: RubberBill }) => unknown };
   const mutations: Mutation[] = [];
-  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", purchaseContextDependencies({
     "@tanstack/react-query": { useQueryClient: () => client, useMutation: (options: Mutation) => { mutations.push(options); return {}; } },
     "@/lib/idb-queue": { ...queue, getPendingEvents: async () => { throw new Error("storage unavailable after commit"); } },
     "@/lib/money-flow/invalidation": { invalidateMoneyFlowLocation: async () => {} },
-  }, { navigator: { onLine: false } });
+  }), { navigator: { onLine: false } });
   hook.useRubberBillMutations(branch, owner, null);
   for (const mutation of mutations) {
     client.setQueryData(["rubberBillLocalState", owner, branch], { events: [] });
@@ -154,9 +155,9 @@ test("failed local publication preserves concurrent progress but replaces a stal
   const client = new QueryClient();
   const key = ["rubberBillLocalState", owner, branch];
   let rejectRead!: (reason: Error) => void;
-  const cache = loadSourceModule<typeof import("../src/lib/rubber-bills/feed-cache")>("src/lib/rubber-bills/feed-cache.ts", {
+  const cache = loadSourceModule<typeof import("../src/lib/rubber-bills/feed-cache")>("src/lib/rubber-bills/feed-cache.ts", purchaseContextDependencies({
     "@/lib/idb-queue": { ...queue, getPendingEvents: () => new Promise((_resolve, reject) => { rejectRead = reject; }) },
-  });
+  }));
   client.setQueryData(key, { events: [event, unrelated] });
   const publishing = cache.publishRubberBillLocalQueue(client, { ownerUserId: owner, locationId: branch }, event.id, event);
   const progressed = { ...event, status: "failed" as const, failureHttpStatus: 400 };
@@ -190,16 +191,43 @@ function row(event: queue.SyncEvent, done = false): RubberQueueRow {
 }
 function runner(fetch: (url: string, init?: RequestInit) => Promise<Response>, session = async () => true,
   acknowledge = completion.acknowledgeRubberCommand) {
-  return loadSourceModule<typeof import("../src/lib/rubber-bills/central-sync")>("src/lib/rubber-bills/central-sync.ts", {
+  return loadSourceModule<typeof import("../src/lib/rubber-bills/central-sync")>("src/lib/rubber-bills/central-sync.ts", purchaseContextDependencies({
     "@/lib/idb-core": idb, "@/lib/idb-queue": queue,
     "@/lib/auth-fetch": { authFetch: fetch, canSyncCurrentSession: session },
     "./complete-command": { ...completion, acknowledgeRubberCommand: acknowledge },
     "@/lib/rubber-bills/complete-command": completion,
     "@/lib/money-flow/invalidation": { invalidateMoneyFlowLocation: async () => {} },
     "@/lib/rubber-bills/background-notifications": { notifyRubberBackgroundFailure: async () => {}, notifyRubberManagerOutcome: () => {} },
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
 }
 const client = { invalidateQueries: async () => {} } as never;
+
+test("accepted cassava receipt polls retain their product header", async () => {
+  const base = await fixture();
+  const event = { ...base, centralAccepted: true, payload: { ...base.payload, productType: "cassava" } };
+  await queue.updateSyncEvent(event);
+  let headers: Headers | undefined;
+  const sync = runner(async (_url, init) => {
+    headers = new Headers(init?.headers);
+    return Response.json({ ...row(event, true), productType: "cassava" });
+  });
+  await sync.runRubberCentralQueue(client, owner);
+  expect(headers?.get("X-Lanflow-Product")).toBe("cassava");
+  expect(await queue.getPendingEvents(event)).toHaveLength(0);
+});
+
+test("the opposite product receipt cannot acknowledge a matching command", async () => {
+  for (const product of ["rubber", "cassava"] as const) {
+    const base = await fixture();
+    const event = { ...base, payload: { ...base.payload, ...(product === "cassava" ? { productType: product } : {}) } };
+    await queue.updateSyncEvent(event);
+    const sync = runner(async () => Response.json({ ...row(event, true),
+      ...(product === "rubber" ? { productType: "cassava" } : {}) }));
+    await sync.runRubberCentralQueue(client, owner);
+    expect((await queue.getPendingEvents(event)).some(current => current.queueId === event.queueId)).toBe(true);
+    await queue.removeSyncEvent(event.queueId!);
+  }
+});
 
 test("a canonical terminal receipt completes an uppercase command saved in the local queue", async () => {
   const event = await fixture();
@@ -346,7 +374,7 @@ test(`active polling schedules only eligible work (${scenario})`, async () => {
   let release!: (events: queue.SyncEvent[]) => void;
   let calls = 0;
   const delays: number[] = [];
-  const hook = loadSourceModule<typeof import("../src/hooks/useLanFlowOfflineSyncCoordinator")>("src/hooks/useLanFlowOfflineSyncCoordinator.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useLanFlowOfflineSyncCoordinator")>("src/hooks/useLanFlowOfflineSyncCoordinator.ts", purchaseContextDependencies({
     "@/hooks/useBusinessCacheStatus": { useBusinessCacheStatus: () => undefined },
     react: { useEffect: (effect: () => () => void) => { cleanup = effect(); } },
     sonner: { toast: { error: () => {} } },
@@ -364,7 +392,7 @@ test(`active polling schedules only eligible work (${scenario})`, async () => {
         return () => {};
       },
       rubberOwnerWork: () => new Promise(resolve => { release = resolve; }) },
-  }, { window: { addEventListener: () => {}, removeEventListener: () => {} },
+  }), { window: { addEventListener: () => {}, removeEventListener: () => {} },
     setInterval: () => 1,
     clearInterval: () => {}, setTimeout: (callback: () => Promise<void>, delay: number) => {
       if (delay === 2_000 || delay === 30_000) { poll = callback; delays.push(delay); } return 1;
@@ -398,11 +426,11 @@ for (const central of [false, true]) {
     await queue.updateSyncEvent(event);
     expect(rubberBillFromSyncEvent(event, owner)?.canDiscardSyncFailure).toBe(!central);
     let deletedReceipts = 0;
-    const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+    const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", purchaseContextDependencies({
       "@tanstack/react-query": { useQueryClient: () => client, useMutation: (options: unknown) => options },
       "@/lib/idb-queue": { ...queue, deleteRubberBillReceiptSnapshotsByClientTempId: async () => { deletedReceipts++; } },
       "@/lib/money-flow/invalidation": { invalidateMoneyFlowLocation: async () => {} },
-    }, { navigator: { onLine: true } });
+    }), { navigator: { onLine: true } });
     const discard = hook.useRubberBillMutations(branch, owner).discardSyncProblem(event.id);
     const error = await discard.then(() => null, (cause: Error) => cause.message);
     if (central) expect(error).toContain("คิวซิงก์กลาง");
@@ -415,7 +443,7 @@ for (const central of [false, true]) {
 test("central correction displays a disabled discard action while legacy failure remains discardable", async () => {
   const event = await fixture(); event.status = "failed"; event.failureHttpStatus = 400;
   const { RubberBillsTable } = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillsTable")>(
-    "src/components/rubber-bills/RubberBillsTable.tsx", {});
+    "src/components/rubber-bills/RubberBillsTable.tsx", purchaseContextDependencies({}));
   type Element = { props: { children?: unknown; "aria-label"?: string; disabled?: boolean } };
   function nodes(value: unknown): Element[] {
     if (Array.isArray(value)) return value.flatMap(nodes);
@@ -700,7 +728,7 @@ test("new create returns after durable local commit without submitting business 
   const event = await fixture(); await queue.removeSyncEvent(event.queueId!);
   const bill = { ...rubberBillFromSyncEvent(event, owner)!, revisionNo: 0 };
   let posts = 0;
-  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", purchaseContextDependencies({
     "@tanstack/react-query": { useQueryClient: () => client, useMutation: (options: { mutationFn: (v: unknown) => Promise<unknown> }) => ({ mutateAsync: options.mutationFn }) },
     "@/lib/idb-queue": queue,
     "@/lib/auth-fetch": { authFetch: async (_url: string, init?: RequestInit) => {
@@ -708,7 +736,7 @@ test("new create returns after durable local commit without submitting business 
       return Response.json({ generation: 0, revisionNo: 0, queueVersion: 0, recordStatus: null });
     }, assertApiResponse: async () => {} },
     "sonner": { toast: {} },
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
   const mutations = hook.useRubberBillMutations(branch, owner, { effectivePriceCap: 50 } as never);
   const saved = await mutations.addBill(bill);
   expect(saved.syncStatus).toBe("pending");
@@ -726,7 +754,7 @@ test("origin printing is serial and a branch change permanently skips retrospect
   const next = await fixture();
   const bill = rubberBillFromSyncEvent(event, owner)!;
   bill.netTotal = 100;
-  const prints = loadSourceModule<typeof import("../src/lib/rubber-bills/central-print")>("src/lib/rubber-bills/central-print.ts", {}, { navigator: { onLine: true } });
+  const prints = loadSourceModule<typeof import("../src/lib/rubber-bills/central-print")>("src/lib/rubber-bills/central-print.ts", purchaseContextDependencies({}), { navigator: { onLine: true } });
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
   const calls: string[] = [];
   const stop = prints.registerRubberQueuePrinter(owner, branch, async current => { calls.push(current.clientTempId); await gate; });
@@ -741,7 +769,7 @@ test("origin printing is serial and a branch change permanently skips retrospect
 
 test("origin printing waits for a busy PDF and starts when idle", async () => {
   const event = await fixture(); const bill = rubberBillFromSyncEvent(event, owner)!; bill.netTotal = 100;
-  const prints = loadSourceModule<typeof import("../src/lib/rubber-bills/central-print")>("src/lib/rubber-bills/central-print.ts", {},
+  const prints = loadSourceModule<typeof import("../src/lib/rubber-bills/central-print")>("src/lib/rubber-bills/central-print.ts", purchaseContextDependencies({}),
     { navigator: { onLine: true }, setTimeout });
   let busy = true, calls = 0;
   const stop = prints.registerRubberQueuePrinter(owner, branch, async () => { calls++; }, () => busy);
@@ -777,7 +805,7 @@ test("fair uploader round reserves a slot for another branch despite a large fir
 
 test("a failed PDF handoff cannot replay business or prevent the next ready receipt", async () => {
   const first = await fixture(), second = await fixture(); const bill = rubberBillFromSyncEvent(first, owner)!; bill.netTotal = 100;
-  const prints = loadSourceModule<typeof import("../src/lib/rubber-bills/central-print")>("src/lib/rubber-bills/central-print.ts", {}, { navigator: { onLine: true } });
+  const prints = loadSourceModule<typeof import("../src/lib/rubber-bills/central-print")>("src/lib/rubber-bills/central-print.ts", purchaseContextDependencies({}), { navigator: { onLine: true } });
   const calls: string[] = [];
   const stop = prints.registerRubberQueuePrinter(owner, branch, async current => {
     calls.push(current.clientTempId); if (calls.length === 1) throw new Error("PDF cancelled");
@@ -791,13 +819,13 @@ test("a failed PDF handoff cannot replay business or prevent the next ready rece
 
 test("PDF handoff awaits an asynchronous account check before delivery", async () => {
   let delivered = false;
-  const hook = loadSourceModule<typeof import("../src/hooks/useSharePdf")>("src/hooks/useSharePdf.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useSharePdf")>("src/hooks/useSharePdf.ts", purchaseContextDependencies({
     react: { useCallback: (callback: unknown) => callback, useRef: (current: unknown) => ({ current }),
       useEffect: () => {}, useState: (current: unknown) => [current, () => {}] },
     "@/lib/rubber-bills/print-receipt": { shareReceiptPdf: async (_html: string, _filename: string, options: { onBeforeHandoff: () => Promise<void> }) => {
       await options.onBeforeHandoff(); delivered = true; return "downloaded";
     } },
-  }, { DOMException, requestAnimationFrame: (callback: () => void) => callback() });
+  }), { DOMException, requestAnimationFrame: (callback: () => void) => callback() });
   const result = await hook.useSharePdf().sharePdf(() => ({ html: "receipt", filename: "bill.pdf" }), async () => false);
   expect(result).toBe("cancelled"); expect(delivered).toBe(false);
 });

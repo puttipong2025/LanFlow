@@ -1,6 +1,7 @@
 import type { EffectiveRubberApprovalSettings } from "@/types";
 import { bangkokDateString } from "@/lib/bangkok-date";
 import { isUuid } from "@/lib/validation/primitives";
+import type { PurchaseProduct } from "@/lib/purchase-product";
 
 export function isPendingRubberApprovalIdentity(row: Record<string, unknown>): boolean {
   if (row.approval_pending !== true || !isUuid(row.approval_request_id)) return false;
@@ -25,8 +26,8 @@ function browserStorage() {
   }
 }
 
-function cacheKey(locationId: string) {
-  return `${CACHE_PREFIX}${locationId}`;
+function cacheKey(locationId: string, product: PurchaseProduct = "rubber") {
+  return `${CACHE_PREFIX}${locationId}${product === "rubber" ? "" : `:${product}`}`;
 }
 
 export function assertOfflineRubberBillPriceAllowed(
@@ -54,7 +55,8 @@ export function assertOfflineRubberBillPriceAllowed(
 export function saveRubberBillApprovalSettingsCache(
   settings: EffectiveRubberApprovalSettings,
   cachedAt = new Date(),
-  storage = browserStorage()
+  storage = browserStorage(),
+  product: PurchaseProduct = "rubber",
 ) {
   if (!storage) return;
   const cache: CachedRubberBillApprovalSettings = {
@@ -62,7 +64,7 @@ export function saveRubberBillApprovalSettingsCache(
     cachedAt: cachedAt.toISOString(),
   };
   try {
-    storage.setItem(cacheKey(settings.locationId), JSON.stringify(cache));
+    storage.setItem(cacheKey(settings.locationId, product), JSON.stringify(cache));
   } catch {
     // Browser storage is an optional offline optimization.
   }
@@ -70,11 +72,12 @@ export function saveRubberBillApprovalSettingsCache(
 
 export function loadRubberBillApprovalSettingsCache(
   locationId: string,
-  storage = browserStorage()
+  storage = browserStorage(),
+  product: PurchaseProduct = "rubber",
 ): CachedRubberBillApprovalSettings | null {
   if (!storage || !locationId) return null;
   try {
-    const parsed = JSON.parse(storage.getItem(cacheKey(locationId)) ?? "null") as Partial<CachedRubberBillApprovalSettings> | null;
+    const parsed = JSON.parse(storage.getItem(cacheKey(locationId, product)) ?? "null") as Partial<CachedRubberBillApprovalSettings> | null;
     if (!parsed) return null;
     const hasValidCachedAt = typeof parsed.cachedAt === "string" && Number.isFinite(Date.parse(parsed.cachedAt));
     if (!hasValidCachedAt || !isRubberBillApprovalSettings(parsed, locationId)) return null;
@@ -109,6 +112,8 @@ export function clearRubberBillApprovalSettingsCache(locationIds: string[], stor
   for (const locationId of locationIds) {
     try {
       storage.removeItem(cacheKey(locationId));
+      storage.removeItem(cacheKey(locationId, "cassava"));
+      storage.removeItem(cacheKey(locationId, "dried_cassava"));
     } catch {
       // A successful Server mutation must not fail because local storage is unavailable.
     }

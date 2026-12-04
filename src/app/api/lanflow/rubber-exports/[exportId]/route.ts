@@ -1,3 +1,4 @@
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
 import {
@@ -12,7 +13,7 @@ type RouteContext = { params: Promise<{ exportId: string }> };
 
 const detailColumns = `
   rubber_export_payments(contract_version,payment_status,revision,paid_at,paid_by_name),
-  id, export_no, location_id, status, previous_status,
+  id, product_type, export_no, location_id, status, previous_status,
   original_weight_total, paid_total, rubber_value_total, average_price, current_weight,
   weight_loss_percent, work_rate, other_operating_cost, work_total,
   expense_destination, created_by_name, created_at,
@@ -44,6 +45,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         .from("rubber_exports")
         .select(detailColumns)
         .eq("id", exportId)
+        .eq("product_type", requestPurchaseProduct(request))
         .in("status", ["draft", "verified"])
         .maybeSingle(),
       result.supabase.rpc("get_rubber_export_age_detail", { p_export_id: exportId }),
@@ -79,7 +81,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       receipt_bill_id: age.receivedBy?.billId ?? null,
       receipt_bill_no: age.receivedBy?.billNo ?? null,
       receipt_location_name: age.receivedBy?.locationName ?? null,
-      has_work_transfer: (workTransferIds ?? []).includes(exportId),
+      has_work_transfer: (workTransferIds ?? []).includes(row.id),
       rubber_export_items: [{ count: row.rubber_export_items.length }],
     } as Record<string, any>);
     return NextResponse.json({

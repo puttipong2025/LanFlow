@@ -262,7 +262,7 @@ test.describe.serial("safe branch provisioning", () => {
             .eq("location_id", locationId)
         ).error,
       ).toBeNull();
-      const alertsBefore = await db.rpc("get_dashboard_alerts_for_telegram");
+      const alertsBefore = await db.rpc("get_telegram_cash_alerts");
       expect(alertsBefore.error).toBeNull();
       expect(
         (alertsBefore.data ?? []).filter(
@@ -304,13 +304,13 @@ test.describe.serial("safe branch provisioning", () => {
         .single();
       expect(thresholdAfter.error).toBeNull();
       expect(thresholdAfter.data?.is_configured).toBe(true);
-      const alertsAfter = await db.rpc("get_dashboard_alerts_for_telegram");
+      const alertsAfter = await db.rpc("get_telegram_cash_alerts");
       expect(alertsAfter.error).toBeNull();
       expect(
         (alertsAfter.data ?? []).some(
           (alert: { location_id: string }) => alert.location_id === locationId,
         ),
-      ).toBe(true);
+      ).toBe(false);
     } finally {
       await user.close();
       await manager.close();

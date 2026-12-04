@@ -1,4 +1,6 @@
 "use client";
+import { purchaseProductLabel } from "@/lib/purchase-product";
+
 
 import { useQuery } from "@tanstack/react-query";
 
@@ -6,9 +8,8 @@ import { RubberExportWorkDetails } from "@/components/rubber-exports/RubberExpor
 import { ModalShell } from "@/components/shared/ModalShell";
 import { getMoneyTransferReceiptSourceDetails } from "@/hooks/useMoneyTransfers";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
-import { authFetch } from "@/lib/auth-fetch";
+import { loadMoneyTransferExportDetails } from "@/lib/money-transfer-export-details";
 import type { MoneyTransfer } from "@/types";
-import type { RubberExportDetails } from "@/types/rubber-exports";
 
 const DECIMAL = new Intl.NumberFormat("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const MONEY = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB" });
@@ -31,14 +32,7 @@ export function MoneyTransferSourceDetailsModal({
   const workQuery = useQuery({
     queryKey: ["rubberExportDetail", transfer.rubberExportId],
     enabled: isWork && Boolean(transfer.rubberExportId),
-    queryFn: async ({ signal }) => {
-      const response = await authFetch(`/api/lanflow/rubber-exports/${transfer.rubberExportId}`, { cache: "no-store", signal });
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null);
-        throw new Error(payload?.error || "โหลดบิลค่าทำงานไม่สำเร็จ");
-      }
-      return response.json() as Promise<RubberExportDetails>;
-    },
+    queryFn: ({ signal }) => loadMoneyTransferExportDetails(transfer.rubberExportId!, signal),
   });
   const rows = query.data ?? [];
   const total = (key: "netWeightAfterDeduction" | "rubberValue" | "deductedAmount" | "netPayableAmount") =>
@@ -50,7 +44,7 @@ export function MoneyTransferSourceDetailsModal({
   return (
     <ModalShell
       title={isWork ? "รายละเอียดบิลค่าทำงาน" : "รายละเอียดต้นทางรายการโอนเงิน"}
-      subtitle={isWork ? transfer.rubberExportNo ?? "รายการส่งออกยาง" : `${rows.length || transfer.sourceCount || 0} รายการ · ${transfer.customerName ?? transfer.transportStaffName ?? transfer.targetLocationName ?? "ไม่ระบุปลายทาง"}`}
+      subtitle={isWork ? transfer.rubberExportNo ?? "รายการส่งออกสินค้า" : `${rows.length || transfer.sourceCount || 0} รายการ · ${transfer.customerName ?? transfer.transportStaffName ?? transfer.targetLocationName ?? "ไม่ระบุปลายทาง"}`}
       size="wide"
       closeOnEscape
       nativeModal={nativeModal}
@@ -73,12 +67,12 @@ export function MoneyTransferSourceDetailsModal({
           <table className="min-w-[900px] whitespace-nowrap text-sm">
             <thead className="bg-field text-left text-xs font-bold text-ink/60">
               <tr><th className="px-3 py-3">ประเภท</th><th className="px-3 py-3">เลขที่บิล/ใบชั่ง</th><th className="px-3 py-3 text-right">น้ำหนักสุทธิ</th>
-                <th className="px-3 py-3 text-right">ราคาเฉลี่ย</th><th className="px-3 py-3 text-right">มูลค่ายาง</th>
+                <th className="px-3 py-3 text-right">ราคาเฉลี่ย</th><th className="px-3 py-3 text-right">มูลค่าสินค้า</th>
                 <th className="px-3 py-3 text-right">ยอดหักเงิน (บาท)</th><th className="px-3 py-3 text-right">ยอดที่ต้องจ่ายลูกค้า</th></tr>
             </thead>
             <tbody>
               {rows.map((row) => <tr key={row.id} data-source-id={row.sourceId} className="border-t border-black/5">
-                <td className="px-3 py-3">บิลยาง</td>
+                <td className="px-3 py-3">{`บิล${row.productType === undefined || row.productType === "rubber" ? "ยาง" : purchaseProductLabel(row.productType)}`}</td>
                 <td className="px-3 py-3 font-mono font-semibold">{row.sourceNumber ?? "—"}</td>
                 <td className="px-3 py-3 text-right tabular-nums">{DECIMAL.format(row.netWeightAfterDeduction ?? 0)}</td>
                 <td className="px-3 py-3 text-right tabular-nums">{row.averagePrice == null ? "—" : MONEY.format(row.averagePrice)}</td>

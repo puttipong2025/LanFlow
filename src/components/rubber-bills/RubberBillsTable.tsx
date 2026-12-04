@@ -1,3 +1,5 @@
+import { purchaseProductLabel } from "@/lib/purchase-product";
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 import { Eye, FileImage, Trash2 } from "lucide-react";
 import { formatNumber } from "@/lib/format";
 import type { RubberBill } from "@/types";
@@ -17,6 +19,7 @@ export type RubberBillsTableProps = {
   onEdit: (bill: RubberBill) => void;
   onDelete: (bill: RubberBill) => void;
   onPrint: (bill: RubberBill) => void;
+  onPayment?: (bill: RubberBill) => void;
   onRetry: (bill: RubberBill) => void;
   onRestartDelete?: (bill: RubberBill) => void;
   onDiscardLocal: (bill: RubberBill) => void;
@@ -31,6 +34,7 @@ export type RubberBillsTableProps = {
 };
 
 export function RubberBillsTable({
+  onPayment,
   bills,
   page,
   pageSize,
@@ -51,6 +55,8 @@ export function RubberBillsTable({
   hasMore = false,
   isLoadingMore = false,
 }: RubberBillsTableProps) {
+  const copy = usePurchaseCopy();
+
   const totalPages = Math.max(Math.ceil(bills.length / pageSize), 1);
   const currentPage = Math.min(page, totalPages);
   const visibleBills = bills.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -68,9 +74,9 @@ export function RubberBillsTable({
               <th>วันที่ออกบิล</th>
               <th>TimestampBill</th>
               <th>ผู้สร้างรายการ</th>
-              <th>ประเภทบิล</th>
+              <th>สินค้า</th>
               <th>น้ำหนักสุทธิ</th>
-              <th>มูลค่ายาง (บาท)</th>
+              <th>{copy("มูลค่ายาง (บาท)")}</th>
               <th>ราคาเฉลี่ย</th>
               <th>ยอดหักเงิน</th>
               <th>ยอดที่ต้องจ่ายลูกค้า</th>
@@ -120,11 +126,12 @@ export function RubberBillsTable({
                         <FileImage size={16} aria-hidden="true" />
                       </button>
                     )}
-                    <button type="button" title={printBlockReason ?? "แชร์ PDF ใบรับซื้อยาง"} aria-label={printBlockReason ?? "แชร์ PDF ใบรับซื้อยาง"}
+                    <button type="button" title={printBlockReason ?? copy("แชร์ PDF ใบรับซื้อยาง")} aria-label={printBlockReason ?? copy("แชร์ PDF ใบรับซื้อยาง")}
                       disabled={Boolean(printBlockReason)} onClick={() => onPrint(bill)}
                       className={`inline-flex h-10 items-center gap-1.5 rounded-md bg-actionSecondary px-3 text-sm font-semibold text-white hover:bg-actionSecondary/90 ${printBlockReason ? "cursor-not-allowed opacity-45" : ""}`}>
                       PDF
                     </button>
+                    {onPayment && bill.netTotal > 0 && !bill.sourceRubberExportId && <button type="button" disabled={actionsDisabled} title={actionTitle ?? "การจ่าย"} onClick={() => onPayment(bill)} className="focus-ring min-h-10 rounded-md bg-river px-3 text-sm font-semibold text-white disabled:opacity-40">การจ่าย</button>}
                     {!bill.sourceRubberExportId && <button
                       type="button"
                        title={actionTitle ?? "แก้ไข"}
@@ -231,7 +238,7 @@ export function RubberBillsTable({
                 <td>{proposal?.billDate ?? bill.billDate}</td>
                 <td>{formatBillTimestamp(bill.clientCreatedAt)}</td>
                 <td>{bill.createdByName?.trim() || "ไม่ระบุ"}</td>
-                <td>{proposal?.billType ?? bill.billType}</td>
+                <td>{purchaseProductLabel(bill.productType)}</td>
                 <td className="tabular-nums">{formatNumber(proposal?.netWeight ?? bill.netWeight)}</td>
                 <td className="tabular-nums">{formatNumber(proposal?.netRubberValue ?? bill.rubberValue)}</td>
                 <td className="tabular-nums">{formatNumber(proposal?.averagePrice ?? bill.price)}</td>

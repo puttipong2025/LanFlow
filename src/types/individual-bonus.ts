@@ -1,7 +1,10 @@
 export type IndividualBonusBranchInput = {
   locationId: string; rate: number; countRate: number; lossTarget: number;
   ageTarget: number; lossWeight: number; ageWeight: number;
+  cassava?: IndividualBonusProductInput;
+  dried_cassava?: IndividualBonusProductInput;
 };
+export type IndividualBonusProductInput = Pick<IndividualBonusBranchInput, "rate" | "lossTarget" | "ageTarget" | "lossWeight" | "ageWeight">;
 export type IndividualBonusInput = {
   profileId: string; days: Array<{ date: string; locationId: string }>;
   branches: IndividualBonusBranchInput[];
@@ -17,6 +20,7 @@ export type IndividualBonusContext = {
   locations: Array<{ id: string; name: string }>; calendar: IndividualBonusDay[];
 };
 export type IndividualBonusPurchase = {
+  productType?: "rubber" | "cassava" | "dried_cassava";
   id: string; billNo: string; date: string; netWeight: number; weight: number;
   exportId: string | null; exportNo: string | null; exportLocationId: string | null;
   originalWeight?: number | null; currentWeight?: number | null;
@@ -35,6 +39,7 @@ export type IndividualBonusPreview = {
     weight: number; pendingWeight: number; lossActual: number | null; ageActual: number | null;
     lossAdjustment: number; ageAdjustment: number; adjustment: number;
     base: number; rubberAmount: number; countAmount: number; amount: number; countDays: number;
+    products?: Array<IndividualBonusPreview["branches"][number] & { productType: "rubber" | "cassava" | "dried_cassava" }>;
   }>;
 };
 export type IndividualBonusRow = {

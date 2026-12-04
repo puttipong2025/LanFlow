@@ -6,15 +6,16 @@ import path from 'node:path';
 
 // Only this disposable project is managed. Never reset/seed the ordinary Local.
 const root = process.cwd();
-const target = path.join(tmpdir(), 'lanflow-individual-bonus-integration');
-const id = 'lanflow-individual-bonus-test';
+const purchase = process.argv.includes('--purchase-products');
+const target = path.join(tmpdir(), purchase ? 'lanflow-purchase-product-integration' : 'lanflow-individual-bonus-integration');
+const id = purchase ? 'lanflow-purchase-product-test' : 'lanflow-individual-bonus-test';
 const container = `supabase_db_${id}`;
-const logs = path.join(root, 'output', 'individual-bonus');
+const logs = path.join(root, 'output', purchase ? 'cassava-implementation' : 'individual-bonus');
 mkdirSync(path.join(target, 'supabase', 'migrations'), { recursive: true });
 mkdirSync(logs, { recursive: true });
 let config = readFileSync('supabase/config.toml', 'utf8')
   .replace(/^project_id = .*$/m, `project_id = "${id}"`)
-  .replace(/\b5542([0-9])\b/g, (_, n) => String(55530 + Number(n)))
+  .replace(/\b5542([0-9])\b/g, (_, n) => String((purchase ? 55630 : 55530) + Number(n)))
   .replace(/(\[db.seed\][\s\S]*?enabled = )true/, '$1false');
 assert.ok(config.includes(`project_id = "${id}"`));
 writeFileSync(path.join(target, 'supabase', 'config.toml'), config);
@@ -34,7 +35,7 @@ function cli(args, label) {
 cli(['start', '--exclude', 'studio,postgres-meta,realtime,storage-api,imgproxy,inbucket,edge-runtime,logflare,vector,supavisor'], 'start');
 cli(['db', 'push', '--local', '--yes'], 'migrations');
 const status = JSON.parse(cli(['status', '--output', 'json'], 'status'));
-assert.equal(status.API_URL, 'http://127.0.0.1:55531');
+assert.equal(status.API_URL, purchase ? 'http://127.0.0.1:55631' : 'http://127.0.0.1:55531');
 assert.ok(status.ANON_KEY && status.SERVICE_ROLE_KEY);
 writeFileSync(path.join(target, 'status.json'), JSON.stringify(status), { mode: 0o600 });
 const sql = spawnSync('docker', ['exec', '-i', container, 'psql', '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'postgres'], {
@@ -48,4 +49,4 @@ const sql = spawnSync('docker', ['exec', '-i', container, 'psql', '-X', '-q', '-
 });
 assert.equal(sql.status, 0, 'Dedicated SQL preparation failed');
 assert.equal(sql.stdout.trim(), 't');
-console.log('Dedicated individual-bonus test stack ready on 55531; credentials remain in the temporary status file.');
+console.log(`Dedicated ${purchase ? 'purchase-product' : 'individual-bonus'} test stack ready; credentials remain in the temporary status file.`);

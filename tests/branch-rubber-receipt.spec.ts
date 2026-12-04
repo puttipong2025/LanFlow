@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { NextRequest } from "next/server";
 import {
   buildRubberBillReceiptModel,
   renderRubberBillReceiptHtml,
@@ -52,6 +53,56 @@ function branchReceiptRouteDependencies(rpc: (name: string, args: unknown) => Pr
     },
   };
 }
+
+test("branch receipt pagination rejects a cursor from the other product", async () => {
+  for (const product of ["rubber", "cassava"] as const) {
+    let calls = 0;
+    const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/branch-receipts/route")>(
+      "src/app/api/lanflow/rubber-bills/branch-receipts/route.ts", branchReceiptRouteDependencies(async () => {
+        calls++; return { data: { rows: [], hasMore: false, nextSameLocation: null, nextVerifiedAt: null, nextId: null }, error: null };
+      }));
+    const cursor = (type: string) => Buffer.from(JSON.stringify({ version: 1, ownerUserId: "user-1",
+      ...(type === "rubber" ? {} : { productType: type }), destinationLocationId: caseVariantLocationId,
+      search: "", sameLocation: true, verifiedAt: "2026-10-08T00:00:00Z", id: caseVariantExportId })).toString("base64url");
+    const request = (type: string) => new NextRequest(`http://local/branch-receipts?destinationLocationId=${caseVariantLocationId}&cursor=${cursor(type)}`,
+      { headers: product === "cassava" ? { "X-Lanflow-Product": product } : {} });
+    expect((await route.GET(request(product))).status).toBe(200);
+    expect(calls).toBe(1);
+    expect((await route.GET(request(product === "rubber" ? "cassava" : "rubber"))).status).toBe(400);
+    expect((await route.GET(request("potato"))).status).toBe(400);
+    expect(calls).toBe(1);
+  }
+});
+
+test("cassava branch receipt next-page cursor preserves its product", async () => {
+  const rows = Array.from({ length: 50 }, (_, index) => branchReceiptRow(
+    `6b000000-0000-4000-8000-${(100 - index).toString(16).padStart(12, "0")}`, "2026-10-08T00:00:00Z"));
+  const last = rows.at(-1)!;
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/branch-receipts/route")>(
+    "src/app/api/lanflow/rubber-bills/branch-receipts/route.ts", branchReceiptRouteDependencies(async () => ({
+      data: { rows, hasMore: true, nextSameLocation: true, nextVerifiedAt: last.verified_at, nextId: last.source_rubber_export_id }, error: null,
+    })));
+  const request = (cursor = "") => new NextRequest(`http://local/branch-receipts?destinationLocationId=${caseVariantLocationId}&cursor=${cursor}`,
+    { headers: { "X-Lanflow-Product": "cassava" } });
+  const response = await route.GET(request());
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(JSON.parse(Buffer.from(body.nextCursor, "base64url").toString("utf8"))).toMatchObject({ productType: "cassava" });
+  expect((await route.GET(request(body.nextCursor))).status).toBe(200);
+});
+
+for (const method of ["GET", "POST"] as const) test(`branch receipt ${method} contains a rejected RPC in private retryable JSON`, async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/branch-receipts/route")>(
+    "src/app/api/lanflow/rubber-bills/branch-receipts/route.ts", branchReceiptRouteDependencies(async () => { throw new Error("private upstream failure"); }));
+  const response = await route[method](new NextRequest(`http://local/branch-receipts?destinationLocationId=${caseVariantLocationId}`, {
+    method, ...(method === "POST" ? { body: JSON.stringify({ destinationLocationId: caseVariantLocationId, sourceRubberExportId: caseVariantExportId }) } : {}),
+  }));
+  expect(response.status).toBe(503);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  const body = await response.text();
+  expect(JSON.parse(body)).toEqual({ error: expect.any(String) });
+  expect(body).not.toContain("private upstream");
+});
 
 function branchReceiptBill(): RubberBill {
   return {

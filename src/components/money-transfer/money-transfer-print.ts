@@ -1,3 +1,4 @@
+import { purchaseProductLabel } from "@/lib/purchase-product";
 import type { Location, MoneyTransfer, MoneyTransferItem, MoneyTransferSlip } from "@/types";
 
 const PRINTABLE_STATUSES = new Set<MoneyTransfer["transferStatus"]>([
@@ -21,7 +22,7 @@ const TYPE_LABELS: Record<MoneyTransfer["transferType"], string> = {
   customer: "โอนให้ลูกค้า",
   transport: "จ่ายค่าขนส่ง",
   branch: "โอนให้สาขา",
-  rubber_export_work: "ค่าทำงานส่งออกยาง",
+  rubber_export_work: "ค่าทำงานส่งออกสินค้า",
   time_payroll: "เวลาและเงินเดือน",
 };
 
@@ -122,7 +123,7 @@ export function buildMoneyTransferReceiptModel(
     }));
   const items = (transfer.items ?? []).map((item) => ({
     ...item,
-    sourceLabel: "บิลยาง",
+    sourceLabel: `บิล${item.productType === undefined || item.productType === "rubber" ? "ยาง" : purchaseProductLabel(item.productType)}`,
     shortSourceId: shortTransferId(item.sourceId),
   }));
   const slipTotal = slips.reduce((sum, slip) => sum + slip.amount, 0);
@@ -230,7 +231,7 @@ export function renderMoneyTransferReceiptHtml(model: MoneyTransferReceiptModel)
     model.accountNumber && `<div class="row"><span>เลขบัญชี</span><strong>${h(model.accountNumber)}</strong></div>`,
   ].filter(Boolean).join("");
   const itemRows = model.items.length === 0
-    ? '<div class="muted">ไม่มีรายการบิลยางต้นทาง</div>'
+    ? '<div class="muted">ไม่มีรายการบิลรับซื้อต้นทาง</div>'
     : model.items.map((item, index) => {
       const deductionLabel = "ยอดหักเงิน (บาท)";
       return `
@@ -298,7 +299,7 @@ ${model.isTimePayroll ? `<div class="row"><span>รายการต้นท�
 ${!model.isBranchReceipt && model.items.length > 0 ? `<div class="row"><span>ยอดรายการต้นทางรวม</span><strong>${money(model.sourceItemTotal)}</strong></div>` : ""}
 ${model.branchPaidAmount > 0 ? `<div class="row"><span>สาขาจ่าย</span><strong>${money(model.branchPaidAmount)}</strong></div>` : ""}
 ${model.isBranchReceipt ? "" : `<div class="row"><span>ส่วนต่าง</span><strong>${money(model.difference)}</strong></div>`}
-${!model.isBranchReceipt && model.items.length > 0 ? `<div class="section"><div class="section-title">รายการบิลยางต้นทาง (${model.items.length})</div>${itemRows}</div>` : ""}
+${!model.isBranchReceipt && model.items.length > 0 ? `<div class="section"><div class="section-title">รายการบิลรับซื้อต้นทาง (${model.items.length})</div>${itemRows}</div>` : ""}
 <div class="section"><div class="section-title">สลิปประกอบรายการ (${model.slips.length})</div>${slipRows}</div>
 <div class="section">
   <div class="row"><span>ผู้สร้างรายการ</span><strong>${h(model.createdByName)}</strong></div>

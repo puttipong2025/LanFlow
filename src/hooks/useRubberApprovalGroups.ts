@@ -1,3 +1,4 @@
+import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { authFetch } from "@/lib/auth-fetch";
@@ -66,17 +67,18 @@ async function readResponse(response: Response, fallback: string) {
 function isClientGroupsResponse(
   data: unknown,
   expected?: Parameters<typeof isRubberApprovalGroupsResult>[1],
+  allowUnconfigured = false,
 ): data is GroupsResponse {
   if (!isJsonObject(data)) return false;
   const { canEditMaxPriceAllowance, canEditPriceAllowanceAutoReset, ...settings } = data;
   return typeof canEditMaxPriceAllowance === "boolean"
     && typeof canEditPriceAllowanceAutoReset === "boolean"
-    && isRubberApprovalGroupsResult(settings, expected);
+    && isRubberApprovalGroupsResult(settings, expected, allowUnconfigured);
 }
 
-async function mutationFetch(url: string, init: RequestInit) {
+async function baseMutationFetch(url: string, init: RequestInit, fetcher = authFetch) {
   if (!getConnectivitySnapshot()) throw new Error("การตั้งค่าบิลยางใช้ได้เมื่อออนไลน์เท่านั้น");
-  return authFetch(url, init);
+  return fetcher(url, init);
 }
 
 export type RubberPriceAllowanceAutoResetLockInput = {
@@ -88,13 +90,17 @@ export type RubberPriceAllowanceAutoResetLockInput = {
 );
 
 export function useRubberApprovalGroups() {
+  const product = usePurchaseProduct();
+  const authFetch = usePurchaseFetch();
+  const mutationFetch = (url: string, init: RequestInit) => baseMutationFetch(url, init, authFetch);
   const queryClient = useQueryClient();
+  const key = product === "rubber" ? [RUBBER_APPROVAL_GROUPS_KEY] : [RUBBER_APPROVAL_GROUPS_KEY, product];
   const groupsQuery = useQuery({
-    queryKey: [RUBBER_APPROVAL_GROUPS_KEY],
+    queryKey: key,
     queryFn: async (): Promise<GroupsResponse> => {
       const response = await authFetch("/api/lanflow/rubber-bills/approval-groups");
       const data = await readResponse(response, "โหลดกลุ่มตั้งค่าบิลยางไม่สำเร็จ");
-      if (!isClientGroupsResponse(data)) throw new Error(INVALID_RESPONSE);
+      if (!isClientGroupsResponse(data, undefined, product !== "rubber")) throw new Error(INVALID_RESPONSE);
       return data;
     },
     refetchInterval: false,
@@ -106,6 +112,8 @@ export function useRubberApprovalGroups() {
     return Promise.all([
       queryClient.invalidateQueries({ queryKey: [RUBBER_BILL_APPROVAL_SETTINGS_KEY] }),
       queryClient.invalidateQueries({ queryKey: [RUBBER_APPROVAL_GROUPS_KEY] }),
+      queryClient.invalidateQueries({ queryKey: ["rubberApprovalControls"] }),
+      queryClient.invalidateQueries({ queryKey: ["rubberApprovalPrices"] }),
     ]);
   }
 
@@ -184,7 +192,7 @@ export function useRubberApprovalGroups() {
     networkMode: "always",
     mutationFn: (input: { centralPrice: number; expectedRevision: number }) => saveGlobalSettings("central", input),
     onSuccess: async (data) => {
-      queryClient.setQueryData([RUBBER_APPROVAL_GROUPS_KEY], data);
+      queryClient.setQueryData(key, data);
       await invalidateAllLocations();
     },
   });
@@ -192,7 +200,7 @@ export function useRubberApprovalGroups() {
     networkMode: "always",
     mutationFn: (input: { editWindowMinutes?: number; priceAllowance: number; expectedRevision: number }) => saveGlobalSettings("ungrouped", input),
     onSuccess: async (data) => {
-      queryClient.setQueryData([RUBBER_APPROVAL_GROUPS_KEY], data);
+      queryClient.setQueryData(key, data);
       await invalidateAllLocations();
     },
   });
@@ -235,7 +243,7 @@ export function useRubberApprovalGroups() {
     },
     onSuccess: async (data) => {
       queryClient.setQueryData<GroupsResponse>(
-        [RUBBER_APPROVAL_GROUPS_KEY],
+        key,
         (current) => current
           ? { ...current, priceAllowanceAutoResetEnabled: data.enabled }
           : current,
@@ -265,7 +273,7 @@ export function useRubberApprovalGroups() {
     },
     onSuccess: async (data) => {
       queryClient.setQueryData<GroupsResponse>(
-        [RUBBER_APPROVAL_GROUPS_KEY],
+        key,
         (current) => {
           if (!current) return current;
           if (data.scope === "ungrouped") {

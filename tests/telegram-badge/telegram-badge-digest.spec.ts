@@ -1,43 +1,14 @@
 import { expect, test, type Browser, type BrowserContext } from "@playwright/test";
 import { createClient } from "@supabase/supabase-js";
 
-import {
-  formatDashboardAlertDigest,
-  formatTelegramBadgeDigest,
-  TELEGRAM_BADGE_KEYS,
-  type DashboardTelegramAlert,
-  type TelegramBadgeCount,
-} from "../../src/lib/telegram-badge";
-
 const supabaseUrl =
   process.env.NEXT_PUBLIC_SUPABASE_URL || "http://127.0.0.1:54321";
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-  || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-  || "";
-const password = process.env.TEST_PASSWORD || "password123";
-const superAdminId =
-  process.env.TEST_USER_ID || "00000000-0000-4000-8000-000000000001";
-
 function service() {
   expect(serviceRoleKey).toBeTruthy();
   return createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-}
-
-async function signedInSuperAdmin() {
-  expect(publishableKey).toBeTruthy();
-  const client = createClient(supabaseUrl, publishableKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const phone = (process.env.TEST_PHONE || "0800000000").replace(/\D/g, "");
-  const { error } = await client.auth.signInWithPassword({
-    phone: phone.startsWith("0") ? `+66${phone.slice(1)}` : `+${phone}`,
-    password,
-  });
-  expect(error).toBeNull();
-  return client;
 }
 
 async function authContext(
@@ -58,99 +29,12 @@ async function saveConfig(
       startTime: "00:01",
       endTime: "23:59",
       intervalMinutes: 60,
-      enabledBadgeKeys: TELEGRAM_BADGE_KEYS,
       ...overrides,
     },
   });
 }
 
 test.describe.serial("Telegram badge digest @telegram-badge", () => {
-  test("formatter sends count-only groups, omits zero, and puts central last", () => {
-    const counts: TelegramBadgeCount[] = [
-      {
-        key: "time_tracking_approval_pending",
-        locationId: null,
-        locationName: null,
-        moduleLabel: "ลงเวลางาน",
-        statusLabel: "รออนุมัติ",
-        count: 3,
-        sortOrder: 90,
-      },
-      {
-        key: "rubber_bill_approval_pending",
-        locationId: "branch-a",
-        locationName: "สาขา ก",
-        moduleLabel: "บิลยาง",
-        statusLabel: "รออนุมัติ",
-        count: 2,
-        sortOrder: 10,
-      },
-      {
-        key: "rubber_export_draft",
-        locationId: "branch-a",
-        locationName: "สาขา ก",
-        moduleLabel: "ส่งออกยาง",
-        statusLabel: "ฉบับร่าง",
-        count: 0,
-        sortOrder: 100,
-      },
-    ];
-
-    const messages = formatTelegramBadgeDigest(
-      counts,
-      new Date("2026-07-24T03:00:00.000Z"),
-    );
-
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("📍 สาขา ก");
-    expect(messages[0]).toContain("• บิลยาง — รออนุมัติ: 2");
-    expect(messages[0]).toContain("📍 ส่วนกลาง");
-    expect(messages[0]).toContain("• ลงเวลางาน — รออนุมัติ: 3");
-    expect(messages[0]).not.toContain("ส่งออกยาง");
-    expect(messages[0].indexOf("สาขา ก")).toBeLessThan(
-      messages[0].indexOf("ส่วนกลาง"),
-    );
-    expect(messages[0].length).toBeLessThanOrEqual(4096);
-    expect(formatTelegramBadgeDigest([])).toEqual([]);
-  });
-
-  test("Dashboard formatter sends only values below each branch threshold", () => {
-    const alerts: DashboardTelegramAlert[] = [
-      {
-        locationId: "branch-a",
-        locationName: "สาขา ก",
-        key: "purchase_average_7_days",
-        label: "ยอดซื้อเฉลี่ย 7 วัน",
-        currentValue: 25_000,
-        minimumValue: 30_000,
-        unit: "บาท/วัน",
-        detail: "ต่ำกว่ายอดขั้นต่ำ",
-      },
-      {
-        locationId: "branch-a",
-        locationName: "สาขา ก",
-        key: "net_cash_accumulated",
-        label: "รับ–จ่ายสุทธิสะสม",
-        currentValue: 40_000,
-        minimumValue: 30_000,
-        unit: "บาท",
-        detail: "ต่ำกว่ายอดขั้นต่ำ",
-      },
-    ];
-
-    const messages = formatDashboardAlertDigest(
-      alerts,
-      new Date("2026-07-28T03:00:00.000Z"),
-    );
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("Dashboard ต่ำกว่าเกณฑ์");
-    expect(messages[0]).toContain("ยอดซื้อเฉลี่ย 7 วัน");
-    expect(messages[0]).toContain("25,000");
-    expect(messages[0]).toContain("30,000");
-    expect(messages[0]).not.toContain("รับ–จ่ายสุทธิสะสม");
-  });
-
-
   test("config API is manager-only and never returns the Bot Token", async ({
     browser,
   }) => {
@@ -184,9 +68,7 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
       const savedBody = await saved.json();
       expect(saved.ok(), JSON.stringify(savedBody)).toBeTruthy();
       expect(savedBody.tokenConfigured).toBe(true);
-      expect(savedBody.enabledBadgeKeys).toEqual(
-        expect.arrayContaining([...TELEGRAM_BADGE_KEYS]),
-      );
+      expect(savedBody).not.toHaveProperty("enabledBadgeKeys");
       expect(JSON.stringify(savedBody)).not.toContain(
         "test-token-never-returned",
       );
@@ -196,7 +78,7 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
       );
       const loadedBody = await loaded.json();
       expect(loaded.ok(), JSON.stringify(loadedBody)).toBeTruthy();
-      expect(loadedBody.catalog).toHaveLength(TELEGRAM_BADGE_KEYS.length);
+      expect(loadedBody).not.toHaveProperty("catalog");
       expect(JSON.stringify(loadedBody)).not.toContain(
         "test-token-never-returned",
       );
@@ -283,146 +165,18 @@ test.describe.serial("Telegram badge digest @telegram-badge", () => {
         }),
       ).toBeVisible();
       await expect(managerPage.getByText("ระยะห่าง (นาที)")).toBeVisible();
-      await expect(
-        managerPage.getByText("เกณฑ์ Dashboard แยกต่อสาขา"),
-      ).toBeVisible();
-      await expect(
-        managerPage.getByText("ยอดซื้อเฉลี่ย 7 วัน", { exact: true }).first(),
-      ).toBeVisible();
-      await expect(
-        managerPage.getByText("รับ–จ่ายสุทธิสะสม", { exact: true }).first(),
-      ).toBeVisible();
-      await expect(
-        managerPage.getByText("สต็อกสินค้า", { exact: true }).first(),
-      ).toBeVisible();
+      await expect(managerPage.getByText("ใช้กลุ่มสาขาและเกณฑ์เดียวกับ", { exact: false })).toBeVisible();
+      await expect(managerPage.getByText("เกณฑ์ Dashboard แยกต่อสาขา")).toHaveCount(0);
       await expect(
         managerPage.getByRole("button", { name: "ทดสอบการส่ง" }),
       ).toBeVisible();
       await expect(
         managerPage.getByText("Badge ที่ต้องการส่ง"),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(managerPage.getByText("ส่งสรุปตรวจหลักฐาน")).toHaveCount(0);
       await expect(managerPage.getByText("ระยะห่างสรุปหลักฐาน (นาที)")).toHaveCount(0);
     } finally {
       await Promise.all([user.close(), manager.close()]);
-    }
-  });
-
-  test("aggregation includes pending rows and excludes completed rows", async () => {
-    const db = service();
-    const marker = crypto.randomUUID();
-    const pendingId = crypto.randomUUID();
-    const approvedId = crypto.randomUUID();
-
-    const { error: insertError } = await db
-      .from("stock_product_approval_requests")
-      .insert([
-        {
-          id: pendingId,
-          request_status: "pending",
-          request_type: "create_product",
-          request_idempotency_key: `telegram-pending-${marker}`,
-          requested_payload: {},
-          product_name: `Telegram pending ${marker}`,
-          requested_by_user_id: superAdminId,
-          requested_by_name: "LanFlow super_admin",
-          requested_by_phone: "0800000000",
-        },
-        {
-          id: approvedId,
-          request_status: "approved",
-          request_type: "create_product",
-          request_idempotency_key: `telegram-approved-${marker}`,
-          requested_payload: {},
-          product_name: `Telegram approved ${marker}`,
-          requested_by_user_id: superAdminId,
-          requested_by_name: "LanFlow super_admin",
-          requested_by_phone: "0800000000",
-        },
-      ]);
-    expect(insertError).toBeNull();
-
-    try {
-      const { data, error } = await db.rpc("get_telegram_badge_counts");
-      expect(error).toBeNull();
-      const stockCentral = data?.find(
-        (row: { badge_key: string; location_id: string | null }) =>
-          row.badge_key === "stock_approval_pending" &&
-          row.location_id === null,
-      );
-      expect(Number(stockCentral?.item_count)).toBe(1);
-    } finally {
-      await db
-        .from("stock_product_approval_requests")
-        .delete()
-        .in("id", [pendingId, approvedId]);
-    }
-  });
-
-  test("advance payment stays in Telegram badges until it is completed or deleted", async () => {
-    const db = service();
-    const authenticated = await signedInSuperAdmin();
-    const transferId = crypto.randomUUID();
-    const { data: location, error: locationError } = await db
-      .from("locations")
-      .select("id")
-      .eq("is_active", true)
-      .limit(1)
-      .single();
-    expect(locationError).toBeNull();
-
-    const readAdvanceCount = async () => {
-      const { data, error } = await db.rpc("get_telegram_badge_counts");
-      expect(error).toBeNull();
-      const row = data?.find(
-        (item: { badge_key: string; location_id: string | null }) =>
-          item.badge_key === "money_transfer_advance" &&
-          item.location_id === location!.id,
-      );
-      return Number(row?.item_count ?? 0);
-    };
-
-    const baseline = await readAdvanceCount();
-    const inserted = await db.from("money_transfers").insert({
-      id: transferId,
-      client_temp_id: transferId,
-      idempotency_key: `telegram-advance:${transferId}`,
-      location_id: location!.id,
-      customer_name: "ทดสอบแจ้งเตือนจ่ายล่วงหน้า",
-      net_amount_to_pay: 0,
-      transfer_method: "bank",
-      transfer_type: "customer",
-      transfer_status: "advance_payment",
-      created_by_user_id: superAdminId,
-      created_by_name: "LanFlow super_admin",
-      created_by_phone: "0800000000",
-    });
-    expect(inserted.error).toBeNull();
-
-    try {
-      expect(await readAdvanceCount()).toBe(baseline + 1);
-
-      expect(
-        (await db
-          .from("money_transfers")
-          .update({ transfer_status: "paid" })
-          .eq("id", transferId)).error,
-      ).toBeNull();
-      expect(await readAdvanceCount()).toBe(baseline);
-
-      expect((await db.from("money_transfers").update({
-        transfer_status: "advance_payment",
-      }).eq("id", transferId)).error).toBeNull();
-      expect(await readAdvanceCount()).toBe(baseline + 1);
-
-      const deleted = await authenticated.rpc("delete_money_transfer", {
-        p_transfer_id: transferId,
-        p_expected_revision: 0,
-      });
-      expect(deleted.error).toBeNull();
-      expect(await readAdvanceCount()).toBe(baseline);
-    } finally {
-      await db.from("money_transfers").delete().eq("id", transferId);
     }
   });
 

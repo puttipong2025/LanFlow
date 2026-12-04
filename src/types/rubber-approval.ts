@@ -1,5 +1,5 @@
 export type RubberBillApprovalOperation = "create" | "update" | "delete";
-export type RubberBillApprovalReason = "price" | "time" | "non_current_date";
+export type RubberBillApprovalReason = "price" | "time" | "non_current_date" | "currency_correction";
 
 export type EffectiveRubberApprovalSettings = {
   locationId: string;

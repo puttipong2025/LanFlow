@@ -18,7 +18,7 @@ import { bonusNumber, primaryButton, secondaryButton } from "./bonus-display";
 const empty: IndividualBonusInput = { profileId: "", days: [], branches: [] };
 const steps = ["เลือกวันและสาขา", "ตั้งค่ารายสาขา", "ตรวจยอดและยืนยัน"];
 export function IndividualBonusModule({ profile, online, onOpenSource }: {
-  profile: Profile; online: boolean; onOpenSource?: (id: string, locationId: string) => void;
+  profile: Profile; online: boolean; onOpenSource?: (id: string, locationId: string, product?: "rubber" | "cassava" | "dried_cassava") => void;
 }) {
   const [initial] = useState(() => ({ pending: pendingIndividualBonus(profile.id), draft: readIndividualDraft(profile.id) }));
   const [input, setInput] = useState<IndividualBonusInput>(initial.pending?.input ?? initial.draft ?? empty);
@@ -134,10 +134,10 @@ export function IndividualBonusModule({ profile, online, onOpenSource }: {
       <fieldset disabled={busy || !!pending} className="space-y-4">
         {step === 1 && <><label className="block text-sm font-semibold">พนักงานผู้รับโบนัส<select value={input.profileId} onChange={e => edit({ ...empty, profileId: e.target.value })} className="focus-ring mt-1 h-11 w-full rounded-md border border-black/15 bg-white px-3"><option value="">เลือกพนักงาน</option>{context.employees.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
           {input.profileId && <IndividualBonusCalendar context={context} input={input} month={month} location={location} setMonth={setMonth} setLocation={setLocation} change={selectDays} />}</>}
-        {step === 2 && <IndividualBonusSettings input={input} context={context} change={(id, field, value) => edit({ ...input, branches: input.branches.map(b => b.locationId === id ? { ...b, [field]: value } : b) })} />}
-        {step === 3 && result && <IndividualBonusReview result={result} openSource={(id, loc) => {
+        {step === 2 && <IndividualBonusSettings input={input} context={context} change={(id, field, value, product) => edit({ ...input, branches: input.branches.map(b => b.locationId === id ? product && product !== "rubber" ? { ...b, [product]: { ...(b[product] ?? individualBranch(id)[product]!), [field]: value } } : { ...b, [field]: value } : b) })} />}
+        {step === 3 && result && <IndividualBonusReview result={result} openSource={(id, loc, product) => {
           if (!saveIndividualDraft(profile.id, input)) { setError("ไม่สามารถเก็บแบบประเมินชั่วคราวได้ กรุณาลองใหม่ก่อนเปิดข้อมูลต้นทาง"); return; }
-          setError(null); onOpenSource?.(id, loc);
+          setError(null); onOpenSource?.(id, loc, product);
         }} />}
         <div className="flex flex-col-reverse gap-3 border-t border-black/10 pt-4 sm:flex-row sm:items-center sm:justify-between"><button type="button" className={cn(secondaryButton, "inline-flex items-center justify-center gap-2 sm:min-w-32")} disabled={step === 1} onClick={() => { setStep(n => n - 1); setError(null); }}><ArrowLeft aria-hidden="true" size={18} />ย้อนกลับ</button>
           {step === 1 ? <button type="button" className={cn(primaryButton, "inline-flex items-center justify-center gap-2 sm:min-w-52")} onClick={() => { if (!input.profileId || !input.days.length) setError("เลือกพนักงานและวันที่อย่างน้อยหนึ่งวัน"); else { setStep(2); setError(null); } }}>ถัดไป: ตั้งค่ารายสาขา<ArrowRight aria-hidden="true" size={18} /></button>

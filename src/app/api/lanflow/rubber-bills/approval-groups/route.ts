@@ -1,3 +1,4 @@
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
 
 import { requireSystemManager } from "@/lib/server/auth";
@@ -17,7 +18,7 @@ export async function GET(request: NextRequest) {
     if (!authCheck.ok) return managementAuthFailure(authCheck.response);
     const { data, error } = await authCheck.supabase.rpc("list_rubber_approval_groups");
     if (error) return managementErrorResponse(error, "โหลดกลุ่มอนุมัติบิลยางไม่สำเร็จ");
-    if (!isRubberApprovalGroupsResult(data)) {
+    if (!isRubberApprovalGroupsResult(data, undefined, requestPurchaseProduct(request) !== "rubber")) {
       return NextResponse.json({ errorMessage: "ระบบไม่ตอบกลับข้อมูลกลุ่มตามรูปแบบที่กำหนด" }, { status: 500 });
     }
     return NextResponse.json({

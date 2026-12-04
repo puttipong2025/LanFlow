@@ -1,6 +1,8 @@
 import { WifiOff } from "lucide-react";
 import { type Tab, tabs } from "@/components/lanflow/tabs";
 import type { Profile } from "@/types";
+import type { Location } from "@/types";
+import { showsPurchaseTab } from "@/lib/lanflow/purchase-ui";
 import type { ModuleBadgeCounts } from "@/hooks/useActionableBadges";
 import { canManageSystemFeatures, canUseMoneyTransfer, canUseReports } from "@/lib/permissions";
 import { getOfflineTabBlockMessage } from "@/lib/offline-module-policy";
@@ -9,7 +11,7 @@ export function canViewNavigationTab(tab: Tab, profile: Profile) {
   if (tab === "admin") return canManageSystemFeatures(profile) || ["super_admin", "admin"].includes(profile.role);
   if (tab === "money-transfer") return canUseMoneyTransfer(profile);
   if (tab === "branch-bonus") return canManageSystemFeatures(profile);
-  if (tab === "reports" || tab === "rubber-export" || tab === "cash-count") return canUseReports(profile);
+  if (tab === "reports" || tab === "rubber-export" || tab === "cassava-export" || tab === "dried-cassava-export" || tab === "cash-count") return canUseReports(profile);
   return true;
 }
 
@@ -18,17 +20,18 @@ export function NavigationTabs({
   onTabChange,
   profile,
   moduleBadgeCounts,
-  online
+  online, location
 }: {
   activeTab: Tab;
   onTabChange: (tab: Tab) => void;
   profile: Profile;
   moduleBadgeCounts: ModuleBadgeCounts;
   online: boolean;
+  location?: Location;
 }) {
   return (
     <nav className="landscape-compact-navigation mx-auto flex w-full max-w-7xl gap-2 overflow-x-auto px-3 pb-4 sm:flex-wrap sm:overflow-visible sm:px-4">
-      {tabs.filter((tab) => canViewNavigationTab(tab.id, profile)).map((tab) => {
+      {tabs.filter((tab) => canViewNavigationTab(tab.id, profile) && showsPurchaseTab(tab.id, location)).map((tab) => {
         const Icon = tab.icon;
         const active = activeTab === tab.id;
         const badgeCount = online ? (moduleBadgeCounts[tab.id] ?? 0) : 0;

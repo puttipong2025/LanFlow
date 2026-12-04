@@ -3,6 +3,7 @@ export type CashDenomination = typeof CASH_DENOMINATIONS[number];
 export type CashCounts = Record<string, number>;
 
 export type CashCountSession = {
+  systemBalanceKip?: number;
   id: string;
   locationId: string;
   cutoffAt: string;
@@ -14,6 +15,7 @@ export type CashCountSession = {
 };
 
 export type CashCountReceipt = {
+  systemBalanceKip?: number; actualTotalKip?: number; differenceTotalKip?: number;
   hasBankAccount?: boolean;
   bankAccounts?: Array<{ id: string; position: number; amount: number }>;
   id: string;
@@ -30,6 +32,7 @@ export type CashCountReceipt = {
 };
 
 export type CashCountSummary = {
+  systemBalanceKip?: number; actualTotalKip?: number; differenceTotalKip?: number;
   id: string;
   reportNo: string;
   locationId: string;

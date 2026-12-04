@@ -18,7 +18,7 @@ test("approval authorization holds actor and current settings locks until transa
     insert into public.rubber_bill_approval_requests(id,operation,location_id,client_temp_id,idempotency_key,base_revision_no,matched_reasons,proposed_payload,requested_by_user_id,requested_by_name,requested_by_phone)
       select '${request}','create','${location}','${request}','${request}',0,array['price'],
         jsonb_build_object('items',jsonb_build_array(jsonb_build_object('itemType','weigh','unitPrice',central_price))),
-        '${actor}','Lock fixture','fixture' from public.rubber_bill_approval_settings where id;
+        '${actor}','Lock fixture','fixture' from public.rubber_bill_approval_settings where id and product_type='rubber';
     commit;`);
   const holder = execute("docker", [...base, `set application_name='${tag}';begin;
     select set_config('request.jwt.claim.sub','${actor}',true);

@@ -1,4 +1,12 @@
 "use client";
+import { purchaseProductPath } from "@/lib/purchase-product";
+
+import { readPurchaseProduct } from "@/lib/purchase-product";
+
+import { PurchaseProductProvider } from "@/lib/purchase-product-context";
+import type { PurchaseProduct } from "@/lib/purchase-product";
+import { PurchaseUiContext } from "@/lib/lanflow/purchase-ui-context";
+import { showsPurchaseTab, canMountPurchaseTab, visiblePurchaseBadges, visibleThresholdAlert, type PurchaseUiSource } from "@/lib/lanflow/purchase-ui";
 import { useBrowserApprovals } from "@/hooks/useBrowserApprovals";
 import { withBonusLeaveGuard } from "@/lib/branch-bonus/navigation";
 import { ShieldCheck } from "lucide-react";
@@ -129,7 +137,7 @@ const BranchBonusModule = dynamic(() => import("@/components/branch-bonus/Indivi
 export function LanFlowApp() {
   const auth = useAuthContext();
   if (auth.profile?.role === "user") return <UserTimePayrollApp />;
-  return <BusinessLanFlowApp />;
+  return <BusinessLanFlowApp key={auth.profile?.id} />;
 }
 
 function UserTimePayrollApp() {
@@ -264,6 +272,7 @@ function BusinessLanFlowApp() {
   const queueOwnerUserId = authProfileId ?? "";
   
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
+  const [purchaseSource, setPurchaseSource] = useState<PurchaseUiSource>(null);
   const [locations, setLocations] = useState<Location[]>([]);
   const [profile, setProfile] = useState<Profile>(auth.profile as Profile);
   const [selectedLocationId, setSelectedLocationId] = useState(
@@ -412,11 +421,13 @@ function BusinessLanFlowApp() {
 
   useEffect(() => {
     if (activeTab === "money-transfer" && !canAccessMoneyTransfer) {
+      setPurchaseSource(null);
       setActiveTab("dashboard");
     }
   }, [activeTab, canAccessMoneyTransfer]);
   useEffect(() => {
-    if (((activeTab === "reports" || activeTab === "rubber-export" || activeTab === "cash-count") && !canAccessReports) || (activeTab === "branch-bonus" && !canManageSystemFeatures(profile))) {
+    if (((activeTab === "reports" || activeTab === "rubber-export" || activeTab === "cassava-export" || activeTab === "cash-count") && !canAccessReports) || (activeTab === "branch-bonus" && !canManageSystemFeatures(profile))) {
+      setPurchaseSource(null);
       setActiveTab("dashboard");
     }
   }, [activeTab, canAccessReports, profile]);
@@ -424,6 +435,7 @@ function BusinessLanFlowApp() {
     if (!isTabBlockedOffline(activeTab, online)) return;
     const message = getOfflineTabBlockMessage(activeTab);
     if (message) toast.error(message);
+    setPurchaseSource(null);
     setActiveTab(OFFLINE_FALLBACK_TAB);
   }, [activeTab, online]);
 
@@ -476,7 +488,7 @@ function BusinessLanFlowApp() {
     config: rubberWeightAlertConfig,
     onConfigChange: updateRubberWeightAlertConfig,
   });
-  const cashLocks = useCashCountLocks(isLoaded && profile.role !== "user", JSON.stringify([profile.id, profile.role, profile.locationIds, profile.canAccessSystemManager, selectedLocationId]), online, selectedLocationId, activeTab === "rubber" && profile.locationIds.includes(selectedLocationId));
+  const cashLocks = useCashCountLocks(isLoaded && profile.role !== "user", JSON.stringify([profile.id, profile.role, profile.locationIds, profile.canAccessSystemManager, selectedLocationId]), online, selectedLocationId, (activeTab === "rubber" || activeTab === "cassava" || activeTab === "dried-cassava") && profile.locationIds.includes(selectedLocationId));
   const [lockAlertOpen, setLockAlertOpen] = useState(false);
   const selectedLock = cashLocks.states.find((s) => s.locationId === selectedLocationId);
 
@@ -491,8 +503,9 @@ function BusinessLanFlowApp() {
     return () => window.removeEventListener("beforeunload", warnBeforeUnload);
   }, [ocrUploadItems.length]);
   const visibleActionableBadgeCounts = useMemo(
-    () => online ? actionableBadgeCounts : {},
-    [actionableBadgeCounts, online],
+    () => online ? Object.fromEntries(Object.entries(actionableBadgeCounts).map(([id, counts]) =>
+      [id, visiblePurchaseBadges(counts, locations.find(l => l.id === id), canManageSystemFeatures(profile))])) : {},
+    [actionableBadgeCounts, online, locations, profile],
   );
   const selectedModuleBadgeCounts = { ...(visibleActionableBadgeCounts[selectedLocationId] ?? {}), admin: browserApprovals.total };
   const locationBadgeTotals = useMemo(() => {
@@ -594,10 +607,9 @@ function BusinessLanFlowApp() {
     return canAccessSourceLocation(profile, locationId);
   }
 
-  function changeSelectedLocation(locationId: string) {
-    if (locationId !== selectedLocationId && !isDeviceOnline()) return false;
-    withBonusLeaveGuard(() => setSelectedLocationId(locationId));
-    return true;
+  function changeSelectedLocation(locationId: string, onSelected?: () => void) {
+    if (locationId !== selectedLocationId && !isDeviceOnline()) return;
+    withBonusLeaveGuard(() => { setPurchaseSource(null); setSelectedLocationId(locationId); if (!showsPurchaseTab(activeTab, locations.find(l => l.id === locationId))) setActiveTab("dashboard"); onSelected?.(); });
   }
 
   function openMoneyTransferSource(transferId: string, locationId: string) {
@@ -607,31 +619,35 @@ function BusinessLanFlowApp() {
     }
     if (!canAccessMoneyTransfer) return;
     if (!canOpenSourceLocation(locationId)) return;
-    if (!changeSelectedLocation(locationId)) return;
-    setPendingMoneyTransferSource({ transferId, locationId });
-    setActiveTab("money-transfer");
+    changeSelectedLocation(locationId, () => {
+      setPendingMoneyTransferSource({ transferId, locationId }); setActiveTab("money-transfer");
+    });
   }
 
-  function openRubberBillSource(locationId: string, billDate?: string) {
+  function openRubberBillSource(locationId: string, billDate?: string, product: PurchaseProduct = "rubber") {
     if (!canOpenSourceLocation(locationId)) return;
-    if (!changeSelectedLocation(locationId)) return;
-    setPendingRubberBillSource({ locationId, billDate });
-    setActiveTab("rubber");
+    changeSelectedLocation(locationId, () => {
+      setPendingRubberBillSource({ locationId, billDate });
+      setPurchaseSource({ locationId, tab: purchaseProductPath(product) as Tab });
+      setActiveTab(purchaseProductPath(product) as Tab);
+    });
   }
 
-  function openRubberExportSource(exportId: string, locationId: string) {
+  function openRubberExportSource(exportId: string, locationId: string, product: PurchaseProduct = "rubber") {
     if (!online) {
       toast.error("ส่งออกยางใช้ได้เมื่อออนไลน์เท่านั้น");
       return;
     }
     if (!canAccessReports || !canOpenSourceLocation(locationId)) return;
-    if (!changeSelectedLocation(locationId)) return;
-    setPendingRubberExportSource({ exportId, locationId });
-    setActiveTab("rubber-export");
+    changeSelectedLocation(locationId, () => {
+      setPendingRubberExportSource({ exportId, locationId });
+      setPurchaseSource({ locationId, tab: `${purchaseProductPath(product)}-export` as Tab });
+      setActiveTab(`${purchaseProductPath(product)}-export` as Tab);
+    });
   }
 
   return (
-    <main className="min-h-screen bg-sand">
+    <PurchaseUiContext.Provider value={locations}><main className="min-h-screen bg-sand">
       <section className="border-b border-mint bg-white shadow-sm">
         <AppHeader alertCheck={profile.role === "admin" || profile.role === "super_admin" ? rubberWeightAlert : undefined}
           profile={profile}
@@ -645,15 +661,16 @@ function BusinessLanFlowApp() {
         />
         <NavigationTabs
           activeTab={activeTab}
-          onTabChange={tab => withBonusLeaveGuard(() => setActiveTab(tab))}
+          onTabChange={tab => withBonusLeaveGuard(() => { setPurchaseSource(null); setActiveTab(tab); })}
           profile={profile}
           moduleBadgeCounts={selectedModuleBadgeCounts}
+          location={selectedLocation}
           online={online}
         />
       </section>
 
       {badgeError && <div role="status" className="mx-auto max-w-7xl px-4 pt-3 text-sm text-clay"><p className="text-pretty">โหลดจำนวนงานล่าสุดไม่ได้ <button type="button" onClick={() => void refreshBadges()} className="focus-ring underline">ลองโหลดใหม่</button></p></div>}
-      <section className={`landscape-compact-content mx-auto w-full px-3 py-5 sm:px-4 sm:py-6 ${activeTab === "rubber" || activeTab === "rubber-export" ? "max-w-[1800px]" : "max-w-7xl"}`}>
+      <section className={`landscape-compact-content mx-auto w-full px-3 py-5 sm:px-4 sm:py-6 ${["rubber", "rubber-export", "cassava", "cassava-export", "dried-cassava", "dried-cassava-export"].includes(activeTab) ? "max-w-[1800px]" : "max-w-7xl"}`}>
         {selectedLock && <CashCountLockNotice state={selectedLock} offset={cashLocks.offset} working={cashLocks.working === selectedLock.locationId} onUnlock={() => void cashLocks.unlock(selectedLock.locationId)} onOpen={() => { setLockAlertOpen(true); void rubberWeightAlert.checkNow(); }} />}
         {cashLocks.error && <div role="alert" className="my-2 space-y-2 text-sm text-clay"><p className="text-pretty">{cashLocks.error}</p><button type="button" onClick={() => void cashLocks.refresh()} className="focus-ring min-h-11 rounded-md bg-river px-3 font-semibold text-white">ลองโหลดสถานะล็อกใหม่</button></div>}
         {activeTab === "dashboard" && (
@@ -666,7 +683,8 @@ function BusinessLanFlowApp() {
             }
           />
         )}
-        {activeTab === "rubber" && (
+        {(activeTab === "rubber" || activeTab === "cassava" || activeTab === "dried-cassava") && canMountPurchaseTab(activeTab, selectedLocation, purchaseSource) && (
+          <PurchaseProductProvider key={activeTab} product={readPurchaseProduct(activeTab === "dried-cassava" ? "dried_cassava" : activeTab)}>
           <RubberBillsModule
             selectedLocation={selectedLocation}
             profile={profile}
@@ -679,8 +697,10 @@ function BusinessLanFlowApp() {
             ocrQueue={rubberBillOcrQueue}
             requestBranchCreate={requestBranchCreate}
           />
+          </PurchaseProductProvider>
         )}
-        {activeTab === "rubber-export" && canAccessReports && (
+        {(activeTab === "rubber-export" || activeTab === "cassava-export" || activeTab === "dried-cassava-export") && canAccessReports && canMountPurchaseTab(activeTab, selectedLocation, purchaseSource) && (
+          <PurchaseProductProvider key={activeTab} product={activeTab === "dried-cassava-export" ? "dried_cassava" : activeTab === "cassava-export" ? "cassava" : "rubber"}>
           <RubberExportsModule
             selectedLocation={selectedLocation}
             online={online}
@@ -690,9 +710,10 @@ function BusinessLanFlowApp() {
                 : null
             }
             onInitialExportHandled={() => setPendingRubberExportSource(null)}
-            onOpenReports={() => setActiveTab("reports")} onOpenBranchBonus={canManageSystemFeatures(profile) ? () => setActiveTab("branch-bonus") : undefined}
+            onOpenReports={() => { setPurchaseSource(null); setActiveTab("reports"); }} onOpenBranchBonus={canManageSystemFeatures(profile) ? () => { setPurchaseSource(null); setActiveTab("branch-bonus"); } : undefined}
             requestBranchCreate={requestBranchCreate}
           />
+          </PurchaseProductProvider>
         )}
         {activeTab === "customers" && (
           <CustomersModule locationId={selectedLocationId} online={online} />
@@ -723,7 +744,7 @@ function BusinessLanFlowApp() {
             onOpenMoneyTransferSource={canAccessMoneyTransfer ? openMoneyTransferSource : undefined}
             onOpenRubberBillSource={openRubberBillSource}
             onOpenRubberExportSource={openRubberExportSource}
-            onOpenTimeTrackingSource={() => setActiveTab("time-tracking")}
+            onOpenTimeTrackingSource={() => { setPurchaseSource(null); setActiveTab("time-tracking"); }}
           />
         )}
         {activeTab === "cash-count" && canAccessReports && (
@@ -733,7 +754,7 @@ function BusinessLanFlowApp() {
             online={online}
           />
         )}
-        {activeTab === "branch-bonus" && canManageSystemFeatures(profile) && <BranchBonusModule key={profile.id} profile={profile} online={online} onOpenSource={(id,locationId) => withBonusLeaveGuard(() => openRubberExportSource(id,locationId))} />}
+        {activeTab === "branch-bonus" && canManageSystemFeatures(profile) && <BranchBonusModule key={profile.id} profile={profile} online={online} onOpenSource={openRubberExportSource} />}
         {activeTab === "acid-stock" && (
           <AcidStockModule
             selectedLocation={selectedLocation}
@@ -766,10 +787,12 @@ function BusinessLanFlowApp() {
       </section>
       {cashLocks.blocked && <CashCountLockScreen state={selectedLock} locations={locations} locationId={selectedLocationId} online={online} error={cashLocks.error} working={!!cashLocks.working} remaining={cashLocks.remaining} onChange={changeSelectedLocation} onCheck={cashLocks.refresh} onUnlock={() => cashLocks.unlock(selectedLocationId)} onLogout={auth.logout} />}{branchCreateDialog}
       <RubberWeightAlertDialog
-        alert={cashLocks.blocked ? null : rubberWeightAlert.alert ?? (lockAlertOpen ? { config: rubberWeightAlertConfig, configuredCount: 0, checkedCount: 0, candidates: [], unavailable: [] } : null)}
+        alert={cashLocks.blocked ? null : visibleThresholdAlert(rubberWeightAlert.alert, locations.filter(l => canAccessSourceLocation(profile, l.id)), {
+          manual: rubberWeightAlert.manual, canInspect: canManageSystemFeatures(profile),
+        }) ?? (lockAlertOpen ? { config: rubberWeightAlertConfig, configuredCount: 0, checkedCount: 0, candidates: [], unavailable: [] } : null)}
         locks={cashLocks.states} offset={cashLocks.offset} working={cashLocks.working} lockError={cashLocks.error} onUnlock={(id) => void cashLocks.unlock(id)} forceCount={lockAlertOpen}
         onAcknowledge={() => { setLockAlertOpen(false); rubberWeightAlert.acknowledge(); }}
       />
-    </main>
+    </main></PurchaseUiContext.Provider>
   );
 }

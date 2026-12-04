@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 import type { RubberExportDetails, RubberExportEditValues } from "../src/types/rubber-exports";
@@ -86,7 +87,7 @@ test("a detail read completing after close cannot replace the newly opened view"
 for (const failure of ["list", "cache"] as const) {
   test(`post-commit ${failure} failure cannot reject the weight mutation`, async () => {
     const writes: unknown[] = [];
-    const { useRubberExports } = loadSourceModule<typeof import("../src/hooks/useRubberExports")>("src/hooks/useRubberExports.ts", {
+    const { useRubberExports } = loadSourceModule<typeof import("../src/hooks/useRubberExports")>("src/hooks/useRubberExports.ts", purchaseContextDependencies({
       react: { useRef: (current: unknown) => ({ current }), useState: (value: unknown) => [value, () => {}],
         useCallback: (fn: unknown) => fn, useEffect: () => {} },
       "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async () => { if (failure === "cache") throw new Error("offline"); } }) },
@@ -98,7 +99,7 @@ for (const failure of ["list", "cache"] as const) {
         },
         assertApiResponse: async (response: Response) => { if (!response.ok) throw new Error("read unavailable"); },
       },
-    });
+    }));
     const api = useRubberExports("branch", true, "active", "", "all");
     expect(await api.update(details.id, values)).toEqual({ refreshFailed: true });
     expect(writes).toEqual([{ currentWeight: 900, expectedCurrentWeight: 1000, note: "" }]);
@@ -110,7 +111,7 @@ test("a late committed mutation cannot restart the list query of an abandoned br
   const gate = new Promise<void>(resolve => { release = resolve; });
   let branchRef: { current: unknown } | undefined;
   const reads: string[] = [], invalidations: Record<string, unknown>[] = [];
-  const { useRubberExports } = loadSourceModule<typeof import("../src/hooks/useRubberExports")>("src/hooks/useRubberExports.ts", {
+  const { useRubberExports } = loadSourceModule<typeof import("../src/hooks/useRubberExports")>("src/hooks/useRubberExports.ts", purchaseContextDependencies({
     react: { useRef: (current: unknown) => { const ref = { current }; if (current === "branch") branchRef = ref; return ref; },
       useState: (value: unknown) => [value, () => {}], useCallback: (fn: unknown) => fn, useEffect: () => {} },
     "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async (filters: Record<string, unknown>) => { invalidations.push(filters); } }) },
@@ -122,7 +123,7 @@ test("a late committed mutation cannot restart the list query of an abandoned br
       },
       assertApiResponse: async () => {},
     },
-  });
+  }));
   const api = useRubberExports("branch", true, "active", "", "all");
   const pending = api.update(details.id, values);
   expect(branchRef).toBeDefined(); branchRef!.current = "other-branch"; release(); await pending;

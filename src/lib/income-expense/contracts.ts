@@ -1,5 +1,6 @@
 import { isRubberBillNumbering, isNumberedRubberFinal } from "@/lib/rubber-bills/numbering-contract";
 import { isPostgresText } from "@/lib/validation/primitives";
+import { isCurrencyPayment, isZeroReferenceCurrency } from "@/lib/currency/payment";
 import {
   isCanonicalDate,
   isFeedTimestamp,
@@ -11,7 +12,7 @@ import {
 const DATABASE_ERROR_DETAIL_PATTERN = /(?:\b(?:relation|column|constraint|schema|table|function|operator|sequence|trigger)\b.*\b(?:does not exist|violates|already exists|not found)\b)|(?:duplicate key value|invalid input syntax|permission denied|sqlstate|syntax error at or near|division by zero|numeric field overflow|value too long|deadlock detected|could not serialize|current transaction is aborted)|(?:\b(?:private|public|auth|storage)\.[a-z_][a-z0-9_]*)|(?:\b[a-z][a-z0-9_]*(?:_pkey|_key|_fkey|_check)\b)/i;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
-const APPROVAL_REASONS = new Set(["keyword", "amount_threshold", "non_current_date"]);
+const APPROVAL_REASONS = new Set(["keyword", "amount_threshold", "non_current_date", "currency_correction"]);
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const THAI_CHARACTERS = /[\u0E00-\u0E7F]/;
 const FEED_APPROVAL_FIELDS = [
@@ -223,6 +224,7 @@ export function isIncomeExpenseSubmission(value: unknown): value is Record<strin
   const expectedKey = `${String(operation)}:${String(value.clientTempId)}:${String(revision)}`;
 
   return (operation === "create" || operation === "update" || operation === "delete")
+    && (value.currencyPayment === undefined || isCurrencyPayment(value.currencyPayment))
     && (value.billNumbering === undefined || (billOption !== "บิลขาย" && isRubberBillNumbering(value.billNumbering)))
     && isNonNegativePostgresInteger(revision)
     && (operation === "create" ? revision === 0 : revision > 0)
@@ -237,7 +239,7 @@ export function isIncomeExpenseSubmission(value: unknown): value is Record<strin
     && isFiniteNonNegative(cost)
     && (billOption === "รายรับ" || billOption === "บิลขาย" || billOption === "ค่าใช้จ่าย")
     && (type === "income" ? billOption !== "ค่าใช้จ่าย" : billOption === "ค่าใช้จ่าย")
-    && (billOption === "บิลขาย" ? cost >= 0 : cost > 0)
+    && (billOption === "บิลขาย" ? cost >= 0 : cost > 0 || isZeroReferenceCurrency(value.currencyPayment, cost))
     && hasValidSubmissionSaleLines(value, operation, billOption)
     && isIsoTimestamp(value.clientRecordedAt)
     && isIsoTimestamp(value.clientCreatedAt);
@@ -272,6 +274,15 @@ export function isIncomeExpenseSyncResult(value: unknown, submission: Record<str
   return false;
 }
 
+function hasValidCashEffects(value: unknown) {
+  if (value === undefined) return true;
+  if (!isJsonObject(value)) return false;
+  return ["incomeBaht", "expenseBaht"].every(key => {
+    const amount = value[key];
+    return isFiniteNonNegative(amount) && Number(amount.toFixed(2)) === amount;
+  }) && ["incomeKip", "expenseKip"].every(key => isFiniteNonNegative(value[key]) && Number.isInteger(value[key]));
+}
+
 function isFeedRow(value: unknown, locationId: string, mode: IncomeExpenseServerFeedMode) {
   if (!isJsonObject(value)) return false;
   const billOption = value.billOption;
@@ -283,6 +294,8 @@ function isFeedRow(value: unknown, locationId: string, mode: IncomeExpenseServer
     ? value.syncStatus === "pending" && approvalIsValid
     : hasValidLatestFeedState(value, hasApprovalFields, approvalIsValid);
   return statusMatchesMode
+    && hasValidCashEffects(value.cashEffects)
+    && (value.currencyPayment === undefined || isCurrencyPayment(value.currencyPayment))
     && (value.billNumbering === undefined || isRubberBillNumbering(value.billNumbering))
     && hasValidFeedDisplayMetadata(value)
     && isNonBlankString(value.id, 300)
@@ -300,6 +313,7 @@ function isFeedRow(value: unknown, locationId: string, mode: IncomeExpenseServer
     && (type === "income" ? billOption !== "ค่าใช้จ่าย" : billOption === "ค่าใช้จ่าย")
     && (billOption === "บิลขาย"
       || cost > 0
+      || isZeroReferenceCurrency(value.currencyPayment, cost)
       || isZeroCashTransferIncome(value, type, billOption, cost))
     && isFeedTimestamp(value.clientRecordedAt)
     && isFeedTimestamp(value.clientCreatedAt)
@@ -403,6 +417,7 @@ export function parseSaleDetail(
       || !isNonBlankString(bill.title, 1_000)
       || cost === null
       || cost < 0
+      || (bill.currency_payment != null && (!isCurrencyPayment(bill.currency_payment) || bill.currency_payment.kind !== "bill"))
       || !isNonBlankString(bill.server_bill_no, 200)
       || !isCanonicalDate(bill.tx_date)
       || typeof bill.created_by_name !== "string"
@@ -449,6 +464,7 @@ export function parseSaleDetail(
 
   return {
     title: bill.title,
+    ...(isCurrencyPayment(bill.currency_payment) ? { currencyPayment: bill.currency_payment } : {}),
     cost,
     serverBillNo: bill.server_bill_no,
     txDate: bill.tx_date,

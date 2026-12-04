@@ -1,3 +1,5 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
+import { purchaseProductText } from "@/lib/purchase-product";
 import type { RubberExportDetails } from "@/types/rubber-exports";
 import {
   calculatePurchaseCostIncludingWork,
@@ -82,11 +84,11 @@ function sanitizeFilenamePart(value: string) {
 }
 
 export function rubberExportPdfFilename(details: RubberExportDetails) {
-  return `LanFlow-rubber-export-${sanitizeFilenamePart(details.exportNo)}-${formatBangkokFileTimestamp(details.createdAt)}-A4-landscape.pdf`;
+  return `LanFlow-${readPurchaseProduct(details.productType)}-export-${sanitizeFilenamePart(details.exportNo)}-${formatBangkokFileTimestamp(details.createdAt)}-A4-landscape.pdf`;
 }
 
 export function rubberExportShareTitle(details: RubberExportDetails) {
-  return `รายการส่งออกยาง ${details.exportNo} · ${details.locationName} · ${formatRubberExportDateTime(details.createdAt)}`;
+  return `${purchaseProductText("รายการส่งออกยาง", details.productType ?? "rubber")} ${details.exportNo} · ${details.locationName} · ${formatRubberExportDateTime(details.createdAt)}`;
 }
 
 export function rubberExportStatusLabel(details: RubberExportDetails) {
@@ -102,10 +104,10 @@ export function buildRubberExportPresentation(details: RubberExportDetails) {
   );
   return {
     status: rubberExportStatusLabel(details),
-    formulas: RUBBER_EXPORT_PRICE_FORMULAS,
+    formulas: RUBBER_EXPORT_PRICE_FORMULAS.map(text => purchaseProductText(text, details.productType ?? "rubber")),
     summary: [
       ["น้ำหนักสุทธิรวม", `${formatRubberExportNumber(details.originalWeightTotal)} กก.`],
-      ["มูลค่ายางรวม", `฿${formatRubberExportNumber(details.rubberValueTotal)}`],
+      [purchaseProductText("มูลค่ายางรวม", details.productType ?? "rubber"), `฿${formatRubberExportNumber(details.rubberValueTotal)}`],
       ["ราคาจากบิล/กก.", `฿${formatRubberExportNumber(details.averagePrice)}`],
       ["ต้นทุนรวมค่าดำเนินการ", purchaseCost.total === null
         ? MISSING_VALUE

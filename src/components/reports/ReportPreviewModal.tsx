@@ -1,4 +1,6 @@
 "use client";
+import { purchaseProductLabel } from "@/lib/purchase-product";
+
 
 import { useMemo, type ReactNode } from "react";
 import { FileUp } from "lucide-react";
@@ -84,10 +86,10 @@ function RubberBillTable({ rows }: { rows: RubberBillRow[] }) {
           <th className={headerClass}>วันที่</th>
           <th className={headerClass}>เลขที่</th>
           <th className={headerClass}>ลูกค้า</th>
-          <th className={headerClass}>ประเภท</th>
+          <th className={headerClass}>สินค้า</th>
           <th className={numberHeaderClass}>น้ำหนักสุทธิ</th>
           <th className={numberHeaderClass}>ราคาเฉลี่ย</th>
-          <th className={numberHeaderClass}>มูลค่ายาง</th>
+          <th className={numberHeaderClass}>มูลค่าสินค้า</th>
           <th className={numberHeaderClass}>ยอดหักเงิน</th>
           <th className={numberHeaderClass}>ยอดที่ต้องจ่าย</th>
         </tr>
@@ -99,7 +101,7 @@ function RubberBillTable({ rows }: { rows: RubberBillRow[] }) {
             <td className={cellClass}>{formatThaiDate(row.date)}</td>
             <td className={cellClass}>{row.number}</td>
             <td className={cellClass}>{row.customer}</td>
-            <td className={cellClass}>{row.billType}</td>
+            <td className={cellClass}>{purchaseProductLabel(row.productType)}</td>
             <td className={numberCellClass}>{formatQuantity(row.netWeight)}</td>
             <td className={numberCellClass}>{formatMoney(row.averagePrice)}</td>
             <td className={numberCellClass}>{formatMoney(row.rubberValue)}</td>
@@ -243,35 +245,33 @@ export function ReportPreviewModal({
               </dl>
             </header>
 
-            <Section title="1. บิลยาง">
-              <div className="mt-4">
-                <h4 className="text-balance font-bold text-ink">1.1 ผู้ค้าขาย</h4>
-                <RubberBillTable rows={presentation.traderRubberBills} />
-              </div>
-              <div className="mt-5">
-                <h4 className="text-balance font-bold text-ink">1.2 ชาวสวน</h4>
-                <RubberBillTable rows={presentation.farmerRubberBills} />
-              </div>
-              <div className="mt-5">
-                <h4 className="text-balance font-bold text-ink">1.3 ยางรับเข้าและยางคงเหลือภายในสาขา</h4>
-                <RubberBillTable rows={presentation.branchReceiptRubberBills} />
-              </div>
+            <Section title="1. บิลรับซื้อยางพารา / หัวมัน / มันแห้ง">
+              {presentation.purchaseProducts.map(product => <div key={product.productType} className="mt-5 space-y-4" aria-label={`รายงาน${product.label}`}>
+                <h4 className="text-balance text-lg font-bold">{product.number} {product.label}</h4>
+                {product.groups.map(group => <div key={group.key}>
+                  <h5 className="text-balance font-bold text-ink">{group.number} {group.label}</h5>
+                  <RubberBillTable rows={group.rows} />
+                </div>)}
+                <p className="rounded-md bg-mint/30 p-3 text-pretty text-sm font-semibold tabular-nums">
+                  รวม{product.label} {product.count} รายการ · {formatQuantity(product.totals.weight)} กก. · ยอดที่ต้องจ่าย {formatWholeMoney(product.totals.net)}
+                </p>
+              </div>)}
             </Section>
 
             <Section title="2. รับ–จ่ายรวม">
               <ReportTable>
-                <thead><tr><th className={headerClass}>วันที่</th><th className={headerClass}>เลขที่</th><th className={headerClass}>รายการ</th><th className={numberHeaderClass}>รายรับ</th><th className={numberHeaderClass}>รายจ่าย</th></tr></thead>
+                <thead><tr><th className={headerClass}>วันที่</th><th className={headerClass}>เลขที่</th><th className={headerClass}>รายการ</th><th className={numberHeaderClass}>รับ (บาท)</th><th className={numberHeaderClass}>จ่าย (บาท)</th><th className={numberHeaderClass}>รับ (กีบ)</th><th className={numberHeaderClass}>จ่าย (กีบ)</th></tr></thead>
                 <tbody>
-                  {presentation.incomeExpense.length === 0 && <EmptyRow columns={5} />}
-                  {presentation.incomeExpense.map((row, index) => <tr key={`${row.number}-${index}`}><td className={cellClass}>{formatThaiDate(row.date)}</td><td className={cellClass}>{row.number}</td><td className={cellClass}>{row.title}</td><td className={numberCellClass}>{row.income === null ? "" : formatMoney(row.income)}</td><td className={numberCellClass}>{row.expense === null ? "" : formatMoney(row.expense)}</td></tr>)}
+                  {presentation.incomeExpense.length === 0 && <EmptyRow columns={7} />}
+                  {presentation.incomeExpense.map((row, index) => <tr key={`${row.number}-${index}`}><td className={cellClass}>{formatThaiDate(row.date)}</td><td className={cellClass}>{row.number}</td><td className={cellClass}>{row.title}</td><td className={numberCellClass}>{row.income === null ? "" : formatMoney(row.income)}</td><td className={numberCellClass}>{row.expense === null ? "" : formatMoney(row.expense)}</td><td className={numberCellClass}>{row.incomeKip ? formatWholeMoney(row.incomeKip) : ""}</td><td className={numberCellClass}>{row.expenseKip ? formatWholeMoney(row.expenseKip) : ""}</td></tr>)}
                 </tbody>
-                <tfoot><tr><TotalCell colSpan={3}>{formatReportItemCount(presentation.counts.incomeExpense)} ({REPORT_OPENING_BALANCE_COUNT_NOTE})</TotalCell><TotalCell className="text-right">{formatMoney(presentation.totals.income)}</TotalCell><TotalCell className="text-right">{formatMoney(presentation.totals.expense)}</TotalCell></tr><tr><TotalCell colSpan={5} className="text-right text-base">ยอดคงเหลือสุทธิ {formatMoney(presentation.totals.balance)}</TotalCell></tr></tfoot>
+                <tfoot><tr><TotalCell colSpan={3}>{formatReportItemCount(presentation.counts.incomeExpense)} ({REPORT_OPENING_BALANCE_COUNT_NOTE})</TotalCell><TotalCell className="text-right">{formatMoney(presentation.totals.income)}</TotalCell><TotalCell className="text-right">{formatMoney(presentation.totals.expense)}</TotalCell><TotalCell className="text-right">{formatWholeMoney(presentation.totals.incomeKip)}</TotalCell><TotalCell className="text-right">{formatWholeMoney(presentation.totals.expenseKip)}</TotalCell></tr><tr><TotalCell colSpan={7} className="text-right text-base">ยอดคงเหลือสุทธิ {formatMoney(presentation.totals.balance)} บาท · {formatWholeMoney(presentation.totals.balanceKip)} กีบ</TotalCell></tr></tfoot>
               </ReportTable>
             </Section>
 
             <Section title="3. สต็อกสินค้า">
               <ReportTable>
-                <thead><tr><th className={headerClass}>วันที่</th><th className={headerClass}>เลขที่</th><th className={headerClass}>สินค้า</th><th className={headerClass}>ประเภท</th><th className={numberHeaderClass}>จำนวนเคลื่อนไหว</th><th className={numberHeaderClass}>ยอดเงินประกอบ</th></tr></thead>
+                <thead><tr><th className={headerClass}>วันที่</th><th className={headerClass}>เลขที่</th><th className={headerClass}>สินค้า</th><th className={headerClass}>สินค้า</th><th className={numberHeaderClass}>จำนวนเคลื่อนไหว</th><th className={numberHeaderClass}>ยอดเงินประกอบ</th></tr></thead>
                 <tbody>
                   {presentation.stock.length === 0 && <EmptyRow columns={6} />}
                   {presentation.stock.map((row, index) => <tr key={`${row.number}-${index}`}><td className={cellClass}>{formatThaiDate(row.date)}</td><td className={cellClass}>{row.number}</td><td className={cellClass}>{row.product}</td><td className={cellClass}>{row.type}</td><td className={numberCellClass}>{formatQuantity(row.quantity)}</td><td className={numberCellClass}>{formatMoney(row.amount)}</td></tr>)}
@@ -283,7 +283,7 @@ export function ReportPreviewModal({
 
             <Section title="4. เวลาและเงินเดือน">
               <ReportTable minWidth="min-w-[70rem]">
-                <thead><tr><th className={headerClass}>วันที่</th><th className={headerClass}>เลขที่</th><th className={headerClass}>ประเภท</th><th className={headerClass}>พนักงาน</th><th className={headerClass}>รายละเอียด</th><th className={numberHeaderClass}>ชั่วโมง/วัน</th><th className={numberHeaderClass}>จำนวนเงิน</th></tr></thead>
+                <thead><tr><th className={headerClass}>วันที่</th><th className={headerClass}>เลขที่</th><th className={headerClass}>สินค้า</th><th className={headerClass}>พนักงาน</th><th className={headerClass}>รายละเอียด</th><th className={numberHeaderClass}>ชั่วโมง/วัน</th><th className={numberHeaderClass}>จำนวนเงิน</th></tr></thead>
                 <tbody>
                   {presentation.timePayroll.length === 0 && <EmptyRow columns={7} />}
                   {presentation.timePayroll.map((row, index) => <tr key={`${row.number}-${index}`}><td className={cellClass}>{formatThaiDate(row.date)}</td><td className={cellClass}>{row.number}</td><td className={cellClass}>{row.category}</td><td className={cellClass}>{row.employee}</td><td className={cellClass}>{row.detail}</td><td className={numberCellClass}>{row.quantity === null ? "-" : formatQuantity(row.quantity)}</td><td className={numberCellClass}>{row.amount === null ? "-" : formatMoney(row.amount)}</td></tr>)}

@@ -1,40 +1,21 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries } from "@tanstack/react-query";
 
 import { assertApiResponse, authFetch } from "@/lib/auth-fetch";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
 import { isPendingRubberApprovalIdentity } from "@/lib/rubber-bills/approval";
 import { mapRubberBillFeedRow } from "@/lib/rubber-bills/map-feed-row";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { requireSupabaseExactCount } from "@/lib/supabase-pages";
 import { isIsoTimestamp, isJsonObject, isoTimestampMicros, isUuid } from "@/lib/validation/primitives";
 import type { Location, RubberBill } from "@/types";
+import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 
-export function useRubberPendingApprovalCount(ownerUserId: string, locations: Location[], enabled: boolean) {
-  const locationIds = locations.map((location) => location.id).sort();
-  return useQuery({
-    queryKey: [...moneyFlowQueryKeys.rubberBillWorkCounts(ownerUserId, "all"), locationIds],
-    enabled: enabled && locationIds.length > 0,
-    refetchInterval: 60_000,
-    queryFn: async () => {
-      const { count, error } = await createSupabaseBrowserClient()
-        .from("rubber_bill_approval_requests")
-        .select("id", { count: "exact", head: true })
-        .eq("request_status", "pending")
-        .in("location_id", locationIds);
-      if (error) throw new Error(error.message);
-      return requireSupabaseExactCount(count);
-    },
-  });
-}
-
-async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal) {
+async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal, fetcher = authFetch) {
   const bills = new Map<string, RubberBill>();
   const seenCursors = new Set<string>();
   const params = new URLSearchParams({ locationId, mode: "pending_approval", limit: "150" });
   let cursor: string | null = null;
   do {
     if (cursor) params.set("cursor", cursor);
-    const response = await authFetch(`/api/lanflow/rubber-bills/feed?${params}`, { signal });
+    const response = await fetcher(`/api/lanflow/rubber-bills/feed?${params}`, { signal });
     await assertApiResponse(response);
     const page: unknown = await response.json().catch(() => null);
     if (!isJsonObject(page) || !Array.isArray(page.rows) || typeof page.hasMore !== "boolean") {
@@ -70,12 +51,14 @@ async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal) 
 export function useRubberApprovalQueue(
   ownerUserId: string, locations: Location[], locationFilter: string, online: boolean,
 ) {
+  const product = usePurchaseProduct();
+  const fetcher = usePurchaseFetch();
   const branches = locationFilter === "all" ? locations : locations.filter(({ id }) => id === locationFilter);
   return useQueries({
     queries: branches.map(({ id }) => ({
-      queryKey: [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), "approvalQueue", ownerUserId, id],
+      queryKey: [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), "approvalQueue", ownerUserId, id, product],
       enabled: online,
-      queryFn: ({ signal }: { signal: AbortSignal }) => loadBranchApprovalQueue(id, signal),
+      queryFn: ({ signal }: { signal: AbortSignal }) => loadBranchApprovalQueue(id, signal, fetcher),
     })),
     combine: (results) => {
       const failed = results.filter((result) => result.isError);

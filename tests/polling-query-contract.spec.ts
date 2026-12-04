@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
@@ -13,7 +14,7 @@ function captureHook(file: string, online = true, payload: unknown = { transfers
   const queries: Options[] = [];
   const mutations: { onSuccess?: (data: unknown) => Promise<void> }[] = [];
   const invalidated: unknown[] = [];
-  const module = loadSourceModule<Record<string, (...args: unknown[]) => unknown>>(file, {
+  const module = loadSourceModule<Record<string, (...args: unknown[]) => unknown>>(file, purchaseContextDependencies({
     "@tanstack/react-query": {
       useQuery: (options: Options) => { queries.push(options); return { data: undefined, isError: false }; },
       useInfiniteQuery: (options: Options) => { queries.push(options); return { data: undefined }; },
@@ -32,7 +33,7 @@ function captureHook(file: string, online = true, payload: unknown = { transfers
     },
     "@/hooks/useActionableBadges": { ACTIONABLE_BADGES_QUERY_KEY: "actionableBadges" },
     "@/hooks/useRubberBillApprovals": { RUBBER_BILL_APPROVAL_SETTINGS_KEY: "settings" },
-  });
+  }));
   return { module, queries, mutations, invalidated };
 }
 

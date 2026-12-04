@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { requireAuth } from "@/lib/server/auth";
-import { canAccessRubberExports, rubberExportErrorResponse } from "@/lib/server/rubber-export-response";
+import { canAccessRubberExports, isUuid, rubberExportErrorResponse } from "@/lib/server/rubber-export-response";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +10,7 @@ export async function GET(request: NextRequest) {
     const result = await requireAuth(request);
     if (!result.ok) return result.response;
     const locationId = request.nextUrl.searchParams.get("locationId") ?? "";
+    if (!isUuid(locationId)) return NextResponse.json({ error: "พารามิเตอร์สาขาไม่ถูกต้อง" }, { status: 400 });
     if (!canAccessRubberExports(result.auth, locationId)) {
       return NextResponse.json({ error: "ไม่มีสิทธิ์ดูบิลที่เลือกได้ของสาขานี้" }, { status: 403 });
     }

@@ -1,3 +1,4 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import type { QueryClient } from "@tanstack/react-query";
 import { authFetch, canSyncCurrentSession } from "@/lib/auth-fetch";
 import { getSyncDb, SYNC_QUEUE_STORE } from "@/lib/idb-core";
@@ -12,6 +13,7 @@ import { notifyRubberBackgroundFailure, notifyRubberManagerOutcome } from "./bac
 import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
 import { preserveRubberApprovalInCache, removeConfirmedRubberBillLocally, removeRubberBillFromOperationalFeedCacheByBillId, removeRubberBillApprovalRequestFromPendingFeedCache } from "./feed-cache";
 import { isJsonObject, sameUuid } from "@/lib/validation/primitives";
+import { isPurchasePayloadProduct, purchaseProductHeaders, type PurchaseProduct } from "@/lib/purchase-product";
 
 export const RUBBER_QUEUE_ENDPOINT = "/api/lanflow/rubber-bills/queue";
 const flight = createScopedSingleFlight();
@@ -59,17 +61,19 @@ export async function rubberOwnerWork(ownerUserId: string): Promise<CentralEvent
 
 function matchesRubberQueueEvent(row: unknown, event: SyncEvent): row is RubberQueueRow {
   return isRubberQueueRow(row) && sameUuid(row.commandId, event.payload.commandId) && sameUuid(row.actorUserId, event.ownerUserId)
+    && isPurchasePayloadProduct(row.productType, readPurchaseProduct(event.payload.productType))
     && sameUuid(row.locationId, event.locationId) && (event.payload.queueAction
       ? row.clientTempId === event.id.toLowerCase() : row.clientTempId === event.id)
     && row.action === (event.payload.queueAction ?? event.operation);
 }
 
-export async function acceptRubberManagerCommand(ownerUserId: string, locationId: string, targetRequestId: string, queueAction: "approve" | "cancel") {
+export async function acceptRubberManagerCommand(ownerUserId: string, locationId: string, targetRequestId: string, queueAction: "approve" | "cancel", product: PurchaseProduct = "rubber") {
   if (!navigator.onLine) throw new Error("ต้องออนไลน์เพื่อตรวจคำขออนุมัติ");
   if (!await canSyncCurrentSession(ownerUserId, locationId, { background: true })) throw new Error("กรุณาตรวจบัญชีและสิทธิ์ก่อนส่งคำสั่ง");
   const commandId = crypto.randomUUID();
   const id = `request:${targetRequestId}`;
   const payload = { centralQueue: true, background: true, contractVersion: 2, commandId, idempotencyKey: commandId,
+    ...(product !== "rubber" ? { productType: product } : {}),
     actorUserId: ownerUserId, locationId, clientTempId: id, queueAction, targetRequestId, operation: "update" };
   const existing = (await rubberOwnerWork(ownerUserId)).filter(event => event.locationId === locationId && event.id === id);
   if (existing.length) throw new Error("คำขอนี้มีคำสั่งรอยืนยันอยู่แล้ว");
@@ -174,8 +178,8 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
       try {
         const params = new URLSearchParams({ commandId: event.payload.commandId, locationId: event.locationId });
         const response = await authFetch(event.centralAccepted ? `${RUBBER_QUEUE_ENDPOINT}?${params}` : RUBBER_QUEUE_ENDPOINT,
-          event.centralAccepted ? { cache: "no-store", signal: AbortSignal.timeout(15_000) }
-            : { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15_000), body: JSON.stringify(event.payload) },
+          event.centralAccepted ? { cache: "no-store", headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType)), signal: AbortSignal.timeout(15_000) }
+            : { method: "POST", headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType), { "Content-Type": "application/json" }), signal: AbortSignal.timeout(15_000), body: JSON.stringify(event.payload) },
           { background: true });
         const row: unknown = await response.json();
         // Account changes during a request never reconcile/print into another session.

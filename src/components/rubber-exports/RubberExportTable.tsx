@@ -1,3 +1,4 @@
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 import { Clock3, Eye, Loader2, PackageCheck, Pencil, Share2, ShoppingCart, Trash2, Undo2 } from "lucide-react";
 import type { RubberExportSummary, RubberExportStatus } from "@/types/rubber-exports";
 import { formatRubberAge } from "@/lib/rubber-exports/rubber-export-presentation";
@@ -64,6 +65,8 @@ export function RubberExportTable({
   onShare: (row: RubberExportSummary) => void;
   onDelete: (row: RubberExportSummary) => void;
 }) {
+  const copy = usePurchaseCopy();
+
   const visibleRows = rows.slice((page - 1) * pageSize, page * pageSize);
 
   return (
@@ -91,7 +94,7 @@ export function RubberExportTable({
             <tr><td colSpan={12} className="px-4 py-8 text-center text-ink/60">กำลังโหลด...</td></tr>
           )}
           {!loading && rows.length === 0 && (
-            <tr><td colSpan={12} className="px-4 py-8 text-center text-ink/60">ยังไม่มีรายการส่งออกยาง</td></tr>
+            <tr><td colSpan={12} className="px-4 py-8 text-center text-ink/60">{copy("ยังไม่มีรายการส่งออกยาง")}</td></tr>
           )}
           {!loading && visibleRows.map((row) => (
             <tr key={row.id}>
@@ -124,7 +127,7 @@ export function RubberExportTable({
                       type="button"
                       onClick={() => onEdit(row)}
                       disabled={!online}
-                      title={online ? "แก้รายการส่งออกยาง" : "ต้องออนไลน์ก่อนแก้รายการ"}
+                      title={online ? copy("แก้รายการส่งออกยาง") : "ต้องออนไลน์ก่อนแก้รายการ"}
                       className="focus-ring inline-flex h-10 items-center gap-1.5 rounded-md bg-river px-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <Pencil size={16} /> แก้
@@ -132,7 +135,7 @@ export function RubberExportTable({
                   )}
                   {row.status === "verified" && (
                     <button type="button" onClick={() => onShare(row)} disabled={!online || shareBusy}
-                      title={`แชร์ PDF รายการส่งออกยาง ${row.exportNo}`} aria-label={`แชร์ PDF รายการส่งออกยาง ${row.exportNo}`}
+                      title={copy(`แชร์ PDF รายการส่งออกยาง ${row.exportNo}`)} aria-label={copy(`แชร์ PDF รายการส่งออกยาง ${row.exportNo}`)}
                       className="focus-ring inline-flex h-10 items-center gap-1 rounded-md bg-ink px-3 font-semibold text-white disabled:opacity-50">
                       {sharingId === row.id ? <Loader2 size={16} className="animate-spin" /> : <Share2 size={16} />}
                       {sharingId === row.id ? "กำลังสร้าง PDF" : "แชร์ PDF"}
@@ -163,11 +166,11 @@ export function RubberExportTable({
                       disabled={!online || Boolean(row.soldOutAt && row.hasWexReservation)}
                       title={row.soldOutAt && row.hasWexReservation
                         ? "รายการนี้ถูกจองในบิลรถส่งออก จึงยกเลิกขายไม่ได้"
-                        : online ? (row.soldOutAt ? "ยกเลิกขาย" : "ขายยางออก") : "ต้องออนไลน์ก่อนเปลี่ยนสถานะขาย"}
+                        : online ? (row.soldOutAt ? "ยกเลิกขาย" : copy("ขายยางออก")) : "ต้องออนไลน์ก่อนเปลี่ยนสถานะขาย"}
                       className="focus-ring inline-flex h-10 items-center gap-1.5 rounded-md bg-river px-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {row.soldOutAt ? <Undo2 size={16} /> : <ShoppingCart size={16} />}
-                      {row.soldOutAt ? "ยกเลิกขาย" : "ขายยางออก"}
+                      {row.soldOutAt ? "ยกเลิกขาย" : copy("ขายยางออก")}
                     </button>
                   )}
                   {canDelete && (
@@ -176,12 +179,12 @@ export function RubberExportTable({
                         ? "กรุณายกเลิกขายก่อนลบรายการ"
                         : row.receiptBillNo
                         ? `รับเข้าแล้วที่ ${row.receiptLocationName} · ${row.receiptBillNo} ต้องลบบิลรับก่อน`
-                        : row.reportLockNo ? `ต้องลบรายงาน ${row.reportLockNo} ก่อน` : "ลบรายการส่งออกยาง"}
+                        : row.reportLockNo ? `ต้องลบรายงาน ${row.reportLockNo} ก่อน` : copy("ลบรายการส่งออกยาง")}
                       aria-label={row.soldOutAt
                         ? "กรุณายกเลิกขายก่อนลบรายการ"
                         : row.receiptBillNo
                         ? `รับเข้าแล้วที่ ${row.receiptLocationName} · ${row.receiptBillNo} ต้องลบบิลรับก่อน`
-                        : row.reportLockNo ? `ต้องลบรายงาน ${row.reportLockNo} ก่อน` : "ลบรายการส่งออกยาง"}
+                        : row.reportLockNo ? `ต้องลบรายงาน ${row.reportLockNo} ก่อน` : copy("ลบรายการส่งออกยาง")}
                       className="focus-ring inline-flex h-10 items-center gap-1 rounded-md bg-clay px-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45">
                       <Trash2 size={16} /> ลบ
                     </button>

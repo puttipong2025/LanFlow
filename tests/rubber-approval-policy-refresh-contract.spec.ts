@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { loadSourceModule } from "./helpers/load-source-module";
@@ -84,7 +85,7 @@ const validPolicy = {
 async function policyQuery(response: Response) {
   let queryFn: () => Promise<unknown> = async () => { throw new Error("query not registered"); };
   const hook = loadSourceModule<{ useRubberBillApprovals: (input: { locationId: string; ownerUserId: string }) => unknown }>(
-    "src/hooks/useRubberBillApprovals.ts", {
+    "src/hooks/useRubberBillApprovals.ts", purchaseContextDependencies({
       react: { useState: (initial: () => unknown) => [initial(), () => {}], useEffect: () => {} },
       "@tanstack/react-query": {
         useQueryClient: () => ({}), useMutation: () => ({}),
@@ -93,7 +94,7 @@ async function policyQuery(response: Response) {
       "@/lib/auth-fetch": { authFetch: async () => response },
       "@/hooks/useActionableBadges": {}, "@/lib/idb-queue": {},
       "@/lib/rubber-bills/feed-cache": {},
-    },
+    }),
   );
   hook.useRubberBillApprovals({ locationId: validPolicy.locationId, ownerUserId: "owner" });
   return queryFn();

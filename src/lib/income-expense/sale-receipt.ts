@@ -1,5 +1,6 @@
 import type { IncomeExpense, Location } from "@/types";
 import { calculateIncomeSaleTotals } from "@/lib/income-expense/calculations";
+import { renderReceiptPayment } from "@/lib/currency/receipt-payment";
 
 const SALE_TOTAL_MISMATCH_MESSAGE = "ยอดคำนวณบิลขายไม่ตรงกับจำนวนและราคา กรุณาโหลดข้อมูลใหม่";
 
@@ -12,6 +13,7 @@ function hasSaleTotalMismatch(transaction: IncomeExpense) {
 }
 
 export type SaleReceiptModel = {
+  currencyPayment?: IncomeExpense["currencyPayment"];
   branchName: string;
   referenceNo: string;
   txDateText: string;
@@ -106,6 +108,7 @@ export function buildSaleReceiptModel(
   }));
   return {
     branchName: location.name,
+    ...(transaction.currencyPayment ? { currencyPayment: transaction.currencyPayment } : {}),
     referenceNo: transaction.serverBillNo ?? transaction.localBillNo,
     txDateText: formatSaleDate(transaction.txDate),
     createdByName: transaction.createdByName,
@@ -154,7 +157,7 @@ th { text-align: left; font-size: 10px; }
     <tbody>${rows}</tbody>
   </table>
 </div>
-<div class="row total"><span>ยอดรวม</span><span>${formatNumber(model.total)} บาท</span></div>
+${model.currencyPayment ? renderReceiptPayment(model.currencyPayment, "income") : `<div class="row total"><span>รับจริง</span><span>${formatNumber(model.total)} บาท</span></div>`}
 <div class="section"><div class="row"><span>ผู้สร้าง</span><strong>${h(model.createdByName)}</strong></div></div>
 <div class="footer">เอกสารภายในจากระบบ LanFlow - ไม่ใช่ใบกำกับภาษี</div>
 </body></html>`;

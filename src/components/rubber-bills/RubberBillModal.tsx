@@ -1,3 +1,4 @@
+import { usePurchaseCopy, usePurchaseProduct } from "@/lib/purchase-product-context";
 import { toast } from "sonner";
 import { FileImage, WifiOff } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -68,6 +69,9 @@ export function RubberBillModal({
   onClose: () => void;
   onSave: (bill: RubberBill) => boolean | void | Promise<boolean | void>;
 }) {
+  const copy = usePurchaseCopy();
+  const product = usePurchaseProduct();
+
   const [draftClientTempId] = useState(() => bill?.clientTempId ?? makeClientTempId("rubber"));
   const payerName = bill
     ? bill.createdByName?.trim() || "ไม่ระบุ"
@@ -367,6 +371,7 @@ export function RubberBillModal({
     const clientRecordedAt = bill?.clientRecordedAt ?? makeClientRecordedAt();
     const localBillNo = bill?.localBillNo ?? "";
     const saved = await onSave({
+      ...(bill?.currencyPayment ? { currencyPayment: bill.currencyPayment } : {}),
       id: bill?.id ?? clientTempId,
       clientTempId,
       localBillNo,
@@ -381,6 +386,7 @@ export function RubberBillModal({
       customerId: selectedCustomerId,
       customerName: customerSearch,
       billType: String(form.get("billType") || "บิลเครื่องชั่งเล็ก"),
+      productType: bill?.productType ?? product,
       deductWeight: weightDeduct,
       weight: submitCalculation.totalWeight,
       netWeight: submitCalculation.netWeight,
@@ -455,7 +461,7 @@ export function RubberBillModal({
     );
     if (
       hasDraftContent
-      && !confirm("ยกเลิกการกรอกบิลยางนี้ใช่หรือไม่? ข้อมูลที่ยังไม่บันทึกจะหาย")
+      && !confirm(copy("ยกเลิกการกรอกบิลยางนี้ใช่หรือไม่? ข้อมูลที่ยังไม่บันทึกจะหาย"))
     ) return;
     await clearDraft();
     onClose();
@@ -471,7 +477,7 @@ export function RubberBillModal({
   }
   return (
     <ModalShell
-      title={bill ? "แก้ไขบิลเครื่องชั่งเล็ก" : "บิลเครื่องชั่งเล็ก"}
+      title={product !== "rubber" ? `${bill ? "แก้ไขบิล" : "บิล"}${product === "dried_cassava" ? "มันแห้ง" : "หัวมัน"}` : bill ? "แก้ไขบิลเครื่องชั่งเล็ก" : "บิลเครื่องชั่งเล็ก"}
       subtitle={selectedLocation.name}
       onClose={() => void handleClose()}
       closeDisabled={isSubmitting}

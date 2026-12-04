@@ -1,6 +1,6 @@
 import { parseRubberWeightAlertConfig, type RubberWeightAlertConfig } from "./rubber-weight-alert";
 
-export type AlertKind = "cash" | "weight" | "count";
+export type AlertKind = "cash" | "weight" | "cassava_weight" | "dried_cassava_weight" | "count";
 export type ThresholdCandidate = {
   kind: AlertKind; locationId: string; locationName: string;
   groupId: string; groupOrder: number; value: number; threshold: number; calculatedAt: string;
@@ -15,6 +15,7 @@ export type UnavailableAlert = {
 export type BranchThresholdCheck = {
   config: RubberWeightAlertConfig;
   configuredCount: number; checkedCount: number;
+  configuredWeightCount?: number;
   candidates: ThresholdCandidate[]; unavailable: UnavailableAlert[];
 };
 export const CASH_THRESHOLD_MIN = 10_000;
@@ -27,7 +28,7 @@ export function validCashThreshold(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value)
     && value >= CASH_THRESHOLD_MIN && value <= CASH_THRESHOLD_MAX && Number(value.toFixed(2)) === value;
 }
-const kindValid = (value: unknown): value is AlertKind => value === "cash" || value === "weight" || value === "count";
+const kindValid = (value: unknown): value is AlertKind => value === "cash" || value === "weight" || value === "cassava_weight" || value === "dried_cassava_weight" || value === "count";
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 export function parseBranchThresholdCheck(value: unknown): BranchThresholdCheck | null {
   if (!object(value)) return null;
@@ -64,5 +65,8 @@ export function parseBranchThresholdCheck(value: unknown): BranchThresholdCheck 
   }
   if (Number(value.checkedCount) + unavailable.length !== value.configuredCount
     || candidates.length > Number(value.checkedCount)) return null;
-  return { config, candidates, unavailable, configuredCount: Number(value.configuredCount), checkedCount: Number(value.checkedCount) };
+  if (value.configuredWeightCount !== undefined && (!Number.isSafeInteger(value.configuredWeightCount)
+    || Number(value.configuredWeightCount) < 0 || Number(value.configuredWeightCount) > Number(value.configuredCount))) return null;
+  return { config, candidates, unavailable, configuredCount: Number(value.configuredCount), checkedCount: Number(value.checkedCount),
+    ...(value.configuredWeightCount === undefined ? {} : { configuredWeightCount: Number(value.configuredWeightCount) }) };
 }

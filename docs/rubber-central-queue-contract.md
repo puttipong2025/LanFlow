@@ -4,6 +4,8 @@ Implementation scope: Rubber Bill create/update/delete and explicit manager appr
 
 ## Command and actor boundary
 
+Product boundary (2026-12-02): rubber and cassava share this queue and numbering. Persist `product_type` on each job; a missing product in legacy payloads/receipts means rubber. All command reads, history/count reads, correction drafts and retry/retirement RPCs scope the persisted product to the request product in addition to the original actor/branch checks. Receipt polling carries the original intent's product header, and both API responses and browser acknowledgement validate that product. History compaction may remove the payload without losing product identity. Keep terminal result and fingerprint bytes unchanged. Forward: `20261202140000_purchase_product_queue_receipts.sql`; evidence: [scrutiny ledger](cassava-scrutiny-20261202.md).
+
 New device-numbered small-scale bills follow [ADR 0091](adr/0091-stable-offline-rubber-bill-number.md).
 The local transaction freezes `localBillNo` plus explicit `billNumbering` metadata. Numbered admission uses
 `submit_numbered_rubber_queue`; a missing capability never falls back to the legacy allocator.

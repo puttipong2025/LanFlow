@@ -5,9 +5,11 @@ import { Settings } from "lucide-react";
 import { useState } from "react";
 
 import { useIncomeExpensePendingApprovalCount } from "@/hooks/useIncomeExpenseApprovals";
-import { useRubberPendingApprovalCount } from "@/hooks/useRubberApprovalQueue";
+import { usePurchasePendingApprovalCounts } from "@/hooks/usePurchasePendingApprovalCounts";
+import { PurchaseProductProvider } from "@/lib/purchase-product-context";
 import { canApproveRubberBills, canManageSystemFeatures } from "@/lib/permissions";
 import type { Location, Profile } from "@/types";
+import { showsPurchaseProduct, visibleApprovalCount } from "@/lib/lanflow/purchase-ui";
 
 const RubberBillApprovalModal = dynamic(() => import("@/components/rubber-bills/RubberBillApprovalModal")
   .then((module) => module.RubberBillApprovalModal));
@@ -20,19 +22,25 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
   locationId: string;
   online: boolean;
 }) {
-  const [open, setOpen] = useState<"rubber" | "incomeExpense" | null>(null);
+  const [open, setOpen] = useState<"rubber" | "cassava" | "dried_cassava" | "incomeExpense" | null>(null);
   const canManageSettings = canManageSystemFeatures(profile);
   const canApproveRubber = canApproveRubberBills(profile);
-  const rubberCount = useRubberPendingApprovalCount(profile.id, locations, online && canApproveRubber);
+  const productCounts = usePurchasePendingApprovalCounts(profile.id, locations, online && canApproveRubber);
   const incomeExpenseCount = useIncomeExpensePendingApprovalCount(online && canManageSettings);
+  const visibleCount = (product: "rubber" | "cassava" | "dried_cassava") => {
+    const data = visibleApprovalCount(productCounts.data, locations, product, canManageSettings);
+    return { data, isError: productCounts.isError || Boolean(productCounts.data && data === undefined) };
+  };
   const actions = [
-    { id: "rubber", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง", count: rubberCount },
+    { id: "rubber", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง", count: visibleCount("rubber") },
+    { id: "cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลหัวมัน" : "อนุมัติบิลหัวมัน", count: visibleCount("cassava") },
+    { id: "dried_cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลมันแห้ง" : "อนุมัติบิลมันแห้ง", count: visibleCount("dried_cassava") },
     { id: "incomeExpense", label: "ตั้งค่าและอนุมัติรับ-จ่าย", count: incomeExpenseCount },
   ] as const;
 
   return (
     <>
-      {actions.filter(({ id }) => id === "rubber" ? canApproveRubber : canManageSettings).map(({ id, label, count }) => {
+      {actions.filter(({ id }) => id !== "incomeExpense" ? canApproveRubber && (canManageSettings || locations.some(l => showsPurchaseProduct(l, id))) : canManageSettings).map(({ id, label, count }) => {
         const countUnavailable = online && count.isError;
         const pending = online && !countUnavailable ? count.data ?? 0 : 0;
         const accessibleLabel = pending > 0 ? `${label} รออนุมัติ ${pending} รายการ` : label;
@@ -57,12 +65,15 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
           </button>
         );
       })}
-      {open === "rubber" && (
+      {(open === "rubber" || open === "cassava" || open === "dried_cassava") && (
+        <PurchaseProductProvider key={open} product={open}>
         <RubberBillApprovalModal
           profile={profile}
           locationId={locationId}
+          visibleLocationIds={locations.filter(l => canManageSettings || showsPurchaseProduct(l, open)).map(l => l.id)}
           onClose={() => setOpen(null)}
         />
+        </PurchaseProductProvider>
       )}
       {open === "incomeExpense" && (
         <IncomeExpenseApprovalModal

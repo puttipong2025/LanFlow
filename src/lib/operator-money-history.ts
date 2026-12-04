@@ -4,8 +4,8 @@ export const MONEY_HISTORY_ROUTES = {
   "income-expense": "รับ–จ่าย",
   "money-transfer": "โอนเงิน",
   "time-tracking": "เวลาและเงินเดือน",
-  "rubber-bills": "บิลยาง",
-  "rubber-export": "ส่งออกยาง",
+  "rubber-bills": "บิลรับซื้อ",
+  "rubber-export": "ส่งออกสินค้า",
 } as const;
 
 export type MoneyHistoryRoute = keyof typeof MONEY_HISTORY_ROUTES;

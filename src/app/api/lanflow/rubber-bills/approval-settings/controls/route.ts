@@ -1,3 +1,4 @@
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
 import { requireRole, requireRubberApprover } from "@/lib/server/auth";
 import { isJsonObject, isNonNegativeNumeric12Scale2, isNonNegativePostgresInteger, isSafePositiveInteger, managementAuthFailure, managementErrorResponse } from "@/lib/server/management-route-error";
@@ -12,7 +13,7 @@ export async function GET(request: NextRequest) {
     if (!auth.ok) return managementAuthFailure(auth.response);
     const { data, error } = await auth.supabase.rpc("get_rubber_approval_controls");
     if (error) return managementErrorResponse(error, "โหลดกติกาอนุมัติไม่สำเร็จ");
-    return isRubberApprovalControls(data) ? NextResponse.json(data, { headers }) : fail("ข้อมูลกติกาอนุมัติไม่ถูกต้อง", 500);
+    return isRubberApprovalControls(data, requestPurchaseProduct(request) !== "rubber") ? NextResponse.json(data, { headers }) : fail("ข้อมูลกติกาอนุมัติไม่ถูกต้อง", 500);
   } catch { return fail("ระบบตั้งค่าบิลยางไม่พร้อมใช้งาน", 503); }
 }
 export async function PUT(request: NextRequest) {
@@ -27,7 +28,7 @@ export async function PUT(request: NextRequest) {
       p_kind: body.kind, p_value: body.value, p_expected_revision: body.expectedRevision,
     });
     if (error) return managementErrorResponse(error, "บันทึกกติกาไม่สำเร็จ");
-    if (!isRubberApprovalControls(data) || data[body.kind as "adminAllowance" | "editWindowMinutes"] !== body.value
+    if (!isRubberApprovalControls(data, requestPurchaseProduct(request) !== "rubber") || data[body.kind as "adminAllowance" | "editWindowMinutes"] !== body.value
         || (data.revision !== body.expectedRevision && data.revision !== body.expectedRevision + 1)) return fail("ผลบันทึกกติกาไม่ถูกต้อง กรุณาโหลดใหม่", 500);
     return NextResponse.json(data, { headers });
   } catch { return fail("ระบบตั้งค่าบิลยางไม่พร้อมใช้งาน", 503); }

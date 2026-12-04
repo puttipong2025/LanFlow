@@ -3,7 +3,9 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { buildRubberBillReceiptModel } from "@/components/rubber-bills/bill-display";
-import { authFetch, assertApiResponse } from "@/lib/auth-fetch";
+import { assertApiResponse } from "@/lib/auth-fetch";
+import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
+import { purchaseProduct } from "@/lib/purchase-product";
 import {
   getPendingEvents,
   getRubberBillReceiptSnapshots,
@@ -102,6 +104,8 @@ export function useRubberBillList({
   documentStatus: RubberBillDocumentStatus;
   search: string;
 }) {
+  const product = usePurchaseProduct();
+  const authFetch = usePurchaseFetch();
   const normalizedSearch = search.trim().toLocaleLowerCase("th-TH");
   const localQuery = useQuery({
     queryKey: ["rubberBillLocalState", ownerUserId, locationId],
@@ -111,7 +115,7 @@ export function useRubberBillList({
   const queryMode = mode === "sync_problem" ? "latest" : mode;
   const query = useInfiniteQuery({
     queryKey: moneyFlowQueryKeys.rubberBillOperationalFeed(
-      ownerUserId, locationId, mode, documentStatus, normalizedSearch,
+      ownerUserId, locationId, mode, documentStatus, normalizedSearch, product,
     ),
     initialPageParam: null as string | null,
     enabled: Boolean(ownerUserId && locationId),
@@ -127,15 +131,15 @@ export function useRubberBillList({
           .sort((a, b) => b.timestamp - a.timestamp || b.id.localeCompare(a.id))
           .map((event) => rubberBillFromSyncEvent(event, ownerUserId))
           .filter((bill): bill is RubberBill => bill !== null)
-          .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
+          .filter((bill) => purchaseProduct(bill) === product && matchesRubberBillSearch(bill, normalizedSearch));
         return { bills, nextCursor: null, hasMore: false };
       }
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         const { events, snapshots } = await localState(ownerUserId, locationId);
         const normalEvents = events.filter((event) => event.status === "pending" || event.payload.background === true);
-        const cached = snapshots.map((snapshot) => snapshot.bill);
+        const cached = snapshots.map((snapshot) => snapshot.bill).filter(bill => purchaseProduct(bill) === product);
         const merged = mergeRubberBillLocalEvents(cached, normalEvents, ownerUserId)
-          .filter((bill) => matchesMode(bill, mode))
+          .filter((bill) => purchaseProduct(bill) === product && matchesMode(bill, mode))
           .filter((bill) => matchesDocumentStatus(bill, documentStatus))
           .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
         return {
@@ -184,7 +188,7 @@ export function useRubberBillList({
             ? "server_authoritative"
             : "suppress",
       )
-        .filter((bill) => matchesMode(bill, mode))
+        .filter((bill) => purchaseProduct(bill) === product && matchesMode(bill, mode))
         .filter((bill) => matchesDocumentStatus(bill, documentStatus))
         .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
       return {
@@ -202,7 +206,7 @@ export function useRubberBillList({
   const localEvents = localQuery.data?.events.filter(event => event.status === "pending" || event.payload.background) ?? [];
   const bills = mode === "sync_problem" ? cachedBills : sortBills(mergeRubberBillLocalEvents(cachedBills,
     documentStatus === "editable" ? scopeRubberBillLocalEventsToServerRows(cachedBills, localEvents, true) : localEvents, ownerUserId)
-    .filter(bill => matchesMode(bill, mode) && matchesDocumentStatus(bill, documentStatus) && matchesRubberBillSearch(bill, normalizedSearch)), mode);
+    .filter(bill => purchaseProduct(bill) === product && matchesMode(bill, mode) && matchesDocumentStatus(bill, documentStatus) && matchesRubberBillSearch(bill, normalizedSearch)), mode);
   return {
     bills,
     isLoading: query.isLoading,
@@ -214,9 +218,10 @@ export function useRubberBillList({
 }
 
 export function useRubberBillWorkCounts(ownerUserId: string, locationId: string) {
+  const product = usePurchaseProduct();
   const supabase = createSupabaseBrowserClient();
   return useQuery({
-    queryKey: moneyFlowQueryKeys.rubberBillWorkCounts(ownerUserId, locationId),
+    queryKey: moneyFlowQueryKeys.rubberBillWorkCounts(ownerUserId, locationId, product),
     enabled: Boolean(ownerUserId && locationId),
     networkMode: "always",
     queryFn: async () => {
@@ -225,16 +230,17 @@ export function useRubberBillWorkCounts(ownerUserId: string, locationId: string)
         return {
           unpriced: 0,
           pendingApproval: 0,
-          syncProblem: new Set(events.filter((event) => event.status === "failed" || event.status === "conflict").map((event) => event.id)).size,
+          syncProblem: new Set(events.filter((event) => (event.payload.productType ?? "rubber") === product && (event.status === "failed" || event.status === "conflict")).map((event) => event.id)).size,
         };
       }
-      const { data, error } = await supabase.rpc("get_rubber_bill_work_counts", { p_location_id: locationId });
+      const request = supabase.rpc("get_rubber_bill_work_counts", { p_location_id: locationId });
+      const { data, error } = await (product !== "rubber" ? request.setHeader("X-Lanflow-Product", product) : request);
       if (error) throw new Error(error.message);
       const value = (data ?? {}) as Record<string, unknown>;
       return {
         unpriced: Number(value.unpriced ?? 0),
         pendingApproval: Number(value.pendingApproval ?? 0),
-        syncProblem: new Set(events.filter((event) => event.status === "failed" || event.status === "conflict").map((event) => event.id)).size,
+        syncProblem: new Set(events.filter((event) => (event.payload.productType ?? "rubber") === product && (event.status === "failed" || event.status === "conflict")).map((event) => event.id)).size,
       };
     },
     refetchInterval: 60_000,

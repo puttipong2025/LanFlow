@@ -1,4 +1,7 @@
 import type { Location, Profile } from "@/types";
+import { DEFAULT_PURCHASE_UI, parsePurchaseUi } from "@/lib/lanflow/purchase-ui";
+import { rememberPurchaseUi, latestPurchaseUi, clearPurchaseUiCache } from "@/lib/lanflow/purchase-ui-cache";
+import { rememberKipSettings, latestKipSettings, clearKipSettingsCache } from "@/lib/currency/settings-cache";
 import {
   BRANCH_CONFIRMATION_DEFAULT_MINUTES,
   validBranchConfirmationMinutes,
@@ -57,6 +60,10 @@ export function resolveSelectedLocationId(
 
 export function writeBootstrapCache(userId: string, data: BootstrapCacheData) {
   try {
+    for (const location of data.locations) {
+      if (location.purchaseUi) rememberPurchaseUi(userId, location.id, location.purchaseUi);
+      if (location.kipSettings) rememberKipSettings(userId, location.id, location.kipSettings);
+    }
     localStorage.setItem(`lanflow_bootstrap_cache:${userId}`, JSON.stringify(data));
   } catch { /* skip */ }
 }
@@ -81,7 +88,12 @@ export function readBootstrapCache(userId: string): BootstrapCacheData | null {
     const validSelected = allowedLocations.some((l: any) => l.id === parsed.selectedLocationId);
 
     return {
-      locations: allowedLocations,
+      locations: allowedLocations.map((location: Location) => {
+        const latest = latestPurchaseUi(userId, location.id, parsePurchaseUi(location.purchaseUi) ?? DEFAULT_PURCHASE_UI);
+        const kipSettings = latestKipSettings(userId, location.id, location.kipSettings);
+        const merged = location.purchaseUi === undefined && latest === DEFAULT_PURCHASE_UI ? location : { ...location, purchaseUi: latest };
+        return kipSettings ? { ...merged, kipSettings } : merged;
+      }),
       profile: parsed.profile,
       selectedLocationId: validSelected ? parsed.selectedLocationId : allowedLocations[0].id,
       confirmationMinutes: validBranchConfirmationMinutes(parsed.confirmationMinutes)
@@ -98,6 +110,8 @@ export function readBootstrapCache(userId: string): BootstrapCacheData | null {
 
 export function clearBusinessBootstrapCache(userId: string) {
   if (!userId) return;
+  clearPurchaseUiCache(userId);
+  clearKipSettingsCache(userId);
   try {
     localStorage.removeItem(`lanflow_bootstrap_cache:${userId}`);
     localStorage.removeItem(lastLocationPreferenceKey(userId));

@@ -1,4 +1,5 @@
 "use client";
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
@@ -69,6 +70,8 @@ export function RubberApprovalPolicyPanel({
   dateRule: ReactNode;
   profile: Pick<Profile, "id" | "role">;
 }) {
+  const copy = usePurchaseCopy();
+
   const policy = useRubberApprovalGroups();
   const isOnline = useOnlineStatus();
   const [centralPrice, setCentralPrice] = useState("");
@@ -150,7 +153,7 @@ export function RubberApprovalPolicyPanel({
       try {
         const priceAllowance = parseMoney(allowance, "ราคาที่ซื้อเพิ่มจากราคากลาง", true);
         if (maximum && priceAllowance > maximum.value) {
-          throw new Error(`ราคายางที่กำหนดต้องไม่เกิน ${maximum.value.toFixed(2)} บาท/กก.`);
+          throw new Error(copy(`ราคายางที่กำหนดต้องไม่เกิน ${maximum.value.toFixed(2)} บาท/กก.`));
         }
         const selectableLocationIds = locationIds.filter((locationId) => !policy.groups.some(
           (group) => group.id !== editingGroup?.id && group.locationIds.includes(locationId),
@@ -207,7 +210,7 @@ export function RubberApprovalPolicyPanel({
       try {
         const priceAllowance = parseMoney(ungroupedAllowance ?? String(ungrouped.priceAllowance), "ราคาที่ซื้อเพิ่มจากราคากลาง", true);
         if (maximum && priceAllowance > maximum.value) {
-          throw new Error(`ราคายางที่กำหนดต้องไม่เกิน ${maximum.value.toFixed(2)} บาท/กก.`);
+          throw new Error(copy(`ราคายางที่กำหนดต้องไม่เกิน ${maximum.value.toFixed(2)} บาท/กก.`));
         }
         await policy.saveUngroupedDefaults({
           priceAllowance,
@@ -245,18 +248,18 @@ export function RubberApprovalPolicyPanel({
           });
           setMaxPriceAllowance(null);
           setMaxPriceAllowanceError(null);
-          toast.success("บันทึกราคายางที่กำหนดสูงสุดแล้ว");
+          toast.success(copy("บันทึกราคายางที่กำหนดสูงสุดแล้ว"));
         } else if (confirmation.kind === "autoResetEnable") {
           await policy.savePriceAllowanceAutoReset({
             enabled: true,
             expectedEnabled: confirmation.expectedEnabled,
           });
           setAutoResetError(null);
-          toast.success("เปิดการรีเซ็ตราคายางอัตโนมัติแล้ว");
+          toast.success(copy("เปิดการรีเซ็ตราคายางอัตโนมัติแล้ว"));
         } else if (confirmation.kind === "autoResetUnlock") {
           await policy.savePriceAllowanceAutoResetLock(lockInput(confirmation.target, false));
           setAutoResetLockError(null);
-          toast.success("ปลดล็อกการรีเซ็ตราคายางแล้ว");
+          toast.success(copy("ปลดล็อกการรีเซ็ตราคายางแล้ว"));
         } else if (confirmation.kind === "delete") {
           await policy.deleteGroup(confirmation.group);
           toast.success("ลบกลุ่มแล้ว");
@@ -288,8 +291,8 @@ export function RubberApprovalPolicyPanel({
     });
   }
 
-  if (loading) return <section className="rounded-md border border-black/10 p-4" role="status">กำลังโหลดกติกาบิลยาง...</section>;
-  if (error || !central || !ungrouped || !maximum) return <section role="alert" className="rounded-md bg-rose-50 p-4 text-sm text-rose-700">{error instanceof Error ? error.message : "โหลดกติกาบิลยางไม่สำเร็จ"}</section>;
+  if (loading) return <section className="rounded-md border border-black/10 p-4" role="status">{copy("กำลังโหลดกติกาบิลยาง...")}</section>;
+  if (error || !central || !ungrouped || !maximum) return <section role="alert" className="rounded-md bg-rose-50 p-4 text-sm text-rose-700">{error instanceof Error ? error.message : copy("โหลดกติกาบิลยางไม่สำเร็จ")}</section>;
 
   const centralChanged = centralPrice.trim() !== "" && !isSameMoney(centralPrice, central.value);
   const shownUngroupedAllowance = ungroupedAllowance ?? (ungrouped.priceAllowance ? String(ungrouped.priceAllowance) : "");
@@ -312,12 +315,12 @@ export function RubberApprovalPolicyPanel({
           enabled: false,
           expectedEnabled: policy.priceAllowanceAutoResetEnabled,
         });
-        toast.success("ปิดการรีเซ็ตราคายางอัตโนมัติแล้ว");
+        toast.success(copy("ปิดการรีเซ็ตราคายางอัตโนมัติแล้ว"));
       } catch (caught) {
         if (getConnectivitySnapshot()) await policy.refetch().catch(() => undefined);
         const message = caught instanceof Error
           ? caught.message
-          : "บันทึกการรีเซ็ตราคายางอัตโนมัติไม่สำเร็จ";
+          : copy("บันทึกการรีเซ็ตราคายางอัตโนมัติไม่สำเร็จ");
         setAutoResetError(message);
         toast.error(message);
       }
@@ -333,10 +336,10 @@ export function RubberApprovalPolicyPanel({
       }
       try {
         await policy.savePriceAllowanceAutoResetLock(lockInput(target, true));
-        toast.success("ล็อกการรีเซ็ตราคายางแล้ว");
+        toast.success(copy("ล็อกการรีเซ็ตราคายางแล้ว"));
       } catch (caught) {
         if (getConnectivitySnapshot()) await policy.refetch().catch(() => undefined);
-        const message = caught instanceof Error ? caught.message : "บันทึกล็อกรีเซ็ตราคายางไม่สำเร็จ";
+        const message = caught instanceof Error ? caught.message : copy("บันทึกล็อกรีเซ็ตราคายางไม่สำเร็จ");
         setAutoResetLockError({ target, message });
         toast.error(message);
       }
@@ -345,7 +348,7 @@ export function RubberApprovalPolicyPanel({
 
   return (
     <div className="space-y-5">
-      {!isOnline && <p role="status" className="rounded-lg bg-amber-50 p-3 text-pretty text-sm text-amber-800">การตั้งค่าบิลยางใช้ได้เมื่อออนไลน์เท่านั้น ค่าที่กรอกไว้ยังคงอยู่</p>}
+      {!isOnline && <p role="status" className="rounded-lg bg-amber-50 p-3 text-pretty text-sm text-amber-800">{copy("การตั้งค่าบิลยางใช้ได้เมื่อออนไลน์เท่านั้น ค่าที่กรอกไว้ยังคงอยู่")}</p>}
       <RubberApprovalSystemSettings
         disabled={!isOnline || isBusy}
         central={central}
@@ -371,8 +374,8 @@ export function RubberApprovalPolicyPanel({
         onMaximumSubmit={(event) => {
           event.preventDefault();
           try {
-            const value = parseMoney(shownMaxPriceAllowance, "ราคายางที่กำหนดสูงสุด");
-            if (value > 9_999_999_999.99) throw new Error("ราคายางที่กำหนดสูงสุดเกินขอบเขตที่ระบบรองรับ");
+            const value = parseMoney(shownMaxPriceAllowance, copy("ราคายางที่กำหนดสูงสุด"));
+            if (value > 9_999_999_999.99) throw new Error(copy("ราคายางที่กำหนดสูงสุดเกินขอบเขตที่ระบบรองรับ"));
             if (value === maximum.value) return;
             setMaxPriceAllowanceError(null);
             setConfirmation({ kind: "maxPriceAllowance", value, previousValue: maximum.value });
@@ -416,8 +419,7 @@ export function RubberApprovalPolicyPanel({
           <h4 className="font-semibold">{editingGroup ? "แก้ไขกลุ่ม" : "สร้างกลุ่มใหม่"}</h4>
           {groupError && <p id="group-error" role="alert" className="text-pretty text-sm text-rose-700">{groupError}</p>}
           <RubberApprovalGroupBranchPicker availableLocationIds={policy.availableLocationIds} editingGroupId={editingGroup?.id} groups={policy.groups} locations={locations} selectedLocationIds={locationIds} onToggle={toggleLocation} />
-          <label className="grid min-w-0 gap-1.5 text-sm font-semibold">ราคายางที่กำหนด — ซื้อเกินราคากลางได้ (บาท/กก.)
-            <input autoFocus={editingGroup !== null} aria-describedby={groupError ? "group-allowance-help group-error" : "group-allowance-help"} aria-invalid={groupError ? true : undefined} inputMode="decimal" value={allowance} onChange={(event) => { setAllowance(event.target.value); setGroupError(null); }} placeholder="เว้นว่าง = 0 บาท" className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 bg-white px-3 tabular-nums" />
+          <label className="grid min-w-0 gap-1.5 text-sm font-semibold">{copy("ราคายางที่กำหนด — ซื้อเกินราคากลางได้ (บาท/กก.)")}<input autoFocus={editingGroup !== null} aria-describedby={groupError ? "group-allowance-help group-error" : "group-allowance-help"} aria-invalid={groupError ? true : undefined} inputMode="decimal" value={allowance} onChange={(event) => { setAllowance(event.target.value); setGroupError(null); }} placeholder="เว้นว่าง = 0 บาท" className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 bg-white px-3 tabular-nums" />
             <span id="group-allowance-help" className="text-pretty text-xs font-normal text-ink/55">กรอกได้สูงสุด {maximum.value.toFixed(2)} บาท/กก. · ราคาเต็มสูงสุดปัจจุบัน {absoluteConfiguredMaximum.toFixed(2)} บาท/กก.</span>
           </label>
           <div className="flex gap-2"><button type="submit" disabled={policy.isSaving} className="focus-ring h-11 min-w-0 w-full rounded-lg bg-commit px-3 text-sm font-bold text-white disabled:opacity-50">บันทึกกลุ่ม</button><button type="button" onClick={closeGroupEditor} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3 text-sm font-semibold">ยกเลิก</button></div>
@@ -438,13 +440,13 @@ export function RubberApprovalPolicyPanel({
               </section>
               <h5 className="text-sm font-semibold">แก้ไขการตั้งค่า</h5>
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="grid min-w-0 gap-1.5 text-sm font-semibold">ราคายางที่กำหนด — ซื้อเกินราคากลางได้ (บาท/กก.)<input autoFocus aria-describedby={ungroupedError ? "ungrouped-allowance-help ungrouped-error" : "ungrouped-allowance-help"} aria-invalid={ungroupedError ? true : undefined} inputMode="decimal" value={shownUngroupedAllowance} onChange={(event) => { setUngroupedAllowance(event.target.value); setUngroupedError(null); }} placeholder="เว้นว่าง = 0 บาท" className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 bg-white px-3 tabular-nums" /><span id="ungrouped-allowance-help" className="text-pretty text-xs font-normal text-ink/55">กรอกได้สูงสุด {maximum.value.toFixed(2)} บาท/กก. · ราคาเต็มสูงสุดปัจจุบัน {absoluteConfiguredMaximum.toFixed(2)} บาท/กก.</span></label>
+                <label className="grid min-w-0 gap-1.5 text-sm font-semibold">{copy("ราคายางที่กำหนด — ซื้อเกินราคากลางได้ (บาท/กก.)")}<input autoFocus aria-describedby={ungroupedError ? "ungrouped-allowance-help ungrouped-error" : "ungrouped-allowance-help"} aria-invalid={ungroupedError ? true : undefined} inputMode="decimal" value={shownUngroupedAllowance} onChange={(event) => { setUngroupedAllowance(event.target.value); setUngroupedError(null); }} placeholder="เว้นว่าง = 0 บาท" className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 bg-white px-3 tabular-nums" /><span id="ungrouped-allowance-help" className="text-pretty text-xs font-normal text-ink/55">กรอกได้สูงสุด {maximum.value.toFixed(2)} บาท/กก. · ราคาเต็มสูงสุดปัจจุบัน {absoluteConfiguredMaximum.toFixed(2)} บาท/กก.</span></label>
               </div>
               {ungroupedError && <p id="ungrouped-error" role="alert" className="text-pretty text-sm text-rose-700">{ungroupedError}</p>}
               <p className="text-pretty text-xs text-ink/60">{actorText(ungrouped.updatedByName, ungrouped.updatedAt)}</p>
               <div className="flex gap-2"><button type="submit" disabled={policy.isSaving} className="focus-ring h-11 min-w-0 w-full rounded-lg bg-commit px-3 text-sm font-bold text-white disabled:opacity-50">บันทึกการตั้งค่า</button><button type="button" disabled={policy.isSaving} onClick={closeUngroupedEditor} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">ยกเลิก</button></div>
             </form> : <>
-              <p className="mt-2 text-sm">ราคากลาง {central.value.toFixed(2)} + ราคายางที่กำหนด {ungrouped.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + ungrouped.priceAllowance).toFixed(2)} บาท/กก.</p>
+              <p className="mt-2 text-sm">ราคากลาง {central.value.toFixed(2)} {copy("+ ราคายางที่กำหนด")}{ungrouped.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + ungrouped.priceAllowance).toFixed(2)} บาท/กก.</p>
               <p className="mt-1 text-pretty text-xs text-ink/60">{actorText(ungrouped.updatedByName, ungrouped.updatedAt)}</p>
             </>}
 
@@ -458,9 +460,9 @@ export function RubberApprovalPolicyPanel({
         title={confirmation?.kind === "central"
           ? "ยืนยันเปลี่ยนราคากลาง?"
           : confirmation?.kind === "maxPriceAllowance"
-            ? "ยืนยันเปลี่ยนราคายางที่กำหนดสูงสุด?"
+            ? copy("ยืนยันเปลี่ยนราคายางที่กำหนดสูงสุด?")
             : confirmation?.kind === "autoResetEnable"
-              ? "เปิดการรีเซ็ตราคายางอัตโนมัติ?"
+              ? copy("เปิดการรีเซ็ตราคายางอัตโนมัติ?")
               : confirmation?.kind === "autoResetUnlock"
                 ? `ปลดล็อก ${confirmation.target.label}?`
                 : "ลบกลุ่มนี้?"}

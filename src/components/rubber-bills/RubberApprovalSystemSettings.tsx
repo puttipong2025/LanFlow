@@ -1,4 +1,5 @@
 "use client";
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 
 import { ChevronDown, ChevronUp, ShieldCheck } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
@@ -30,6 +31,8 @@ export function RubberApprovalSystemSettings({
   autoResetControl: ReactNode;
   disabled: boolean;
 }) {
+  const copy = usePurchaseCopy();
+
   const [open, setOpen] = useState(false);
   const contentId = useId();
   const helpId = useId();
@@ -47,9 +50,9 @@ export function RubberApprovalSystemSettings({
       <div>
         <fieldset disabled={disabled} className="grid min-w-0 gap-4 border-t border-black/10 p-4 sm:p-5">
           <section className="min-w-0 rounded-lg border border-black/10 bg-white p-4">
-            <h4 className="text-balance font-bold text-ink">ราคากลางยางทั้งระบบ</h4>
+            <h4 className="text-balance font-bold text-ink">{copy("ราคากลางยางทั้งระบบ")}</h4>
             <p className="mt-3 text-pretty text-sm text-ink/60">ราคากลางปัจจุบัน</p>
-            <p className="mt-1 text-xl font-bold text-ink"><span className="tabular-nums">{central.value.toFixed(2)}</span> <span className="text-sm font-normal text-ink/60">บาท/กก.</span></p>
+            <p className="mt-1 text-xl font-bold text-ink"><span className="tabular-nums">{central.value === 0 ? "ยังไม่ตั้งค่า" : central.value.toFixed(2)}</span> <span className="text-sm font-normal text-ink/60">{central.value > 0 && "บาท/กก."}</span></p>
             <p className="mt-2 text-pretty text-xs text-ink/60">แก้ไขล่าสุดโดย {central.updatedByName || "ไม่ทราบชื่อ"} · {formatBangkokDateTime(central.updatedAt)}</p>
             <form className="mt-4 grid gap-3" onSubmit={onCentralSubmit}>
               <label className="grid gap-1.5 text-sm font-semibold text-ink">
@@ -80,16 +83,15 @@ export function RubberApprovalSystemSettings({
             </div>
             <div id={contentId} hidden={!open}>
             <div className="mt-4">
-              <h5 className="text-balance text-sm font-semibold text-ink">ราคายางที่กำหนดสูงสุด</h5>
+              <h5 className="text-balance text-sm font-semibold text-ink">{copy("ราคายางที่กำหนดสูงสุด")}</h5>
               <p className="mt-2 text-pretty text-sm text-ink/60">ส่วนต่างสูงสุด <strong className="tabular-nums text-ink">{maximum.value.toFixed(2)} บาท/กก.</strong></p>
               <p className="mt-1 text-pretty text-sm text-ink/60">ราคาเต็มสูงสุดปัจจุบัน <strong className="tabular-nums text-ink">{(central.value + maximum.value).toFixed(2)} บาท/กก.</strong></p>
               <p className="mt-2 text-pretty text-xs text-ink/60">แก้ไขล่าสุดโดย {maximum.updatedByName || "ไม่ทราบชื่อ"} · {formatBangkokDateTime(maximum.updatedAt)}</p>
               {canEditMaximum ? (
                 <form className="mt-4 grid gap-3" onSubmit={onMaximumSubmit}>
                   <label className="grid gap-1.5 text-sm font-semibold text-ink">
-                    ราคายางที่กำหนดสูงสุด (บาท/กก.)
-                    <input
-                      aria-label="ราคายางที่กำหนดสูงสุด (บาท/กก.)"
+                    {copy("ราคายางที่กำหนดสูงสุด (บาท/กก.)")}<input
+                      aria-label={copy("ราคายางที่กำหนดสูงสุด (บาท/กก.)")}
                       aria-describedby={maximumError ? `${helpId} ${errorId}` : helpId}
                       aria-invalid={maximumError ? true : undefined}
                       inputMode="decimal"

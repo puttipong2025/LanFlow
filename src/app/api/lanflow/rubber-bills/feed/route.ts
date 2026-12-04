@@ -1,3 +1,4 @@
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
 import { isoTimestampMicros, isPostgresText } from "@/lib/validation/primitives";
 import { isPendingRubberApprovalIdentity } from "@/lib/rubber-bills/approval";
@@ -16,6 +17,7 @@ export const dynamic = "force-dynamic";
 
 type Cursor = {
   version: 2;
+  productType?: "rubber" | "cassava" | "dried_cassava";
   ownerUserId: string;
   locationId: string;
   mode: string;
@@ -36,7 +38,7 @@ function isApprovalReasonArray(value: unknown): value is string[] {
   return Array.isArray(value)
     && value.length > 0
     && value.every((reason) => (
-      reason === "price" || reason === "time" || reason === "non_current_date"
+      reason === "price" || reason === "time" || reason === "non_current_date" || reason === "currency_correction"
     ))
     && new Set(value).size === value.length;
 }
@@ -257,7 +259,7 @@ function isWorkIdentity(value: unknown): value is string {
 function decodeCursor(value: string): Cursor | null {
   try {
     const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Cursor;
-    return parsed?.version === 2
+    return (parsed?.productType === undefined || (parsed.productType === "cassava" || parsed.productType === "dried_cassava")) && parsed?.version === 2
       && typeof parsed.ownerUserId === "string"
       && typeof parsed.locationId === "string"
       && typeof parsed.mode === "string"
@@ -289,6 +291,7 @@ async function getFeed(request: NextRequest) {
   const result = await requireAuth(request);
   if (!result.ok) return result.response;
 
+  const productType = requestPurchaseProduct(request);
   const params = request.nextUrl.searchParams;
   const rawLocationId = params.get("locationId") ?? "";
   const mode = params.get("mode") ?? "latest";
@@ -321,7 +324,8 @@ async function getFeed(request: NextRequest) {
     return NextResponse.json({ error: "cursor ไม่ถูกต้อง", code: "INVALID_CURSOR" }, { status: 400 });
   }
   if (cursor && (
-    cursor.ownerUserId !== result.auth.sub
+    (cursor.productType ?? "rubber") !== productType
+    || cursor.ownerUserId !== result.auth.sub
     || cursor.locationId !== locationId
     || cursor.mode !== mode
     || cursor.documentStatus !== documentStatus
@@ -355,6 +359,7 @@ async function getFeed(request: NextRequest) {
   const nextCursor = payload.hasMore && payload.nextSortAt && payload.nextWorkIdentity
     ? encodeCursor({
       version: 2,
+      ...(productType !== "rubber" ? { productType } : {}),
       ownerUserId: result.auth.sub,
       locationId,
       mode,

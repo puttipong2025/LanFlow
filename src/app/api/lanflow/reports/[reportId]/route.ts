@@ -1,3 +1,4 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, requireSystemManager } from "@/lib/server/auth";
 import { reportErrorResponse } from "@/lib/server/report-response";
@@ -9,6 +10,7 @@ import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { parsePaymentBundleDetailPage } from "@/lib/payment-bundle-detail";
 
 export const dynamic = "force-dynamic";
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 
 type RouteContext = { params: Promise<{ reportId: string }> };
 type Item = { entity_type: string; entity_id: string };
@@ -91,20 +93,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
   const { reportId } = await context.params;
   if (!isUuid(reportId)) {
-    return NextResponse.json({ error: "รหัสรายงานไม่ถูกต้อง" }, { status: 400 });
+    return NextResponse.json({ error: "รหัสรายงานไม่ถูกต้อง" }, { status: 400, headers: NO_STORE_HEADERS });
   }
-  const { data: header, error: headerError } = await result.supabase
-    .from("report_batches")
-    .select("id, report_no, location_id, cutoff_at, previous_report_id, created_by_name, created_at, locations(name)")
-    .eq("id", reportId)
-    .eq("status", "active")
-    .maybeSingle();
-  if (headerError) return reportErrorResponse(headerError.message);
-  if (!header) return NextResponse.json({ error: "ไม่พบรายงาน" }, { status: 404 });
-
-  let itemRows: Item[];
   try {
-    itemRows = await readAllSupabaseRows<Item>((from, to) => result.supabase
+    const { data: header, error: headerError } = await result.supabase
+      .from("report_batches")
+      .select("id, report_no, location_id, cutoff_at, previous_report_id, created_by_name, created_at, locations(name)")
+      .eq("id", reportId)
+      .eq("status", "active")
+      .maybeSingle();
+    if (headerError) return reportErrorResponse(headerError.message);
+    if (!header) return NextResponse.json({ error: "ไม่พบรายงาน" }, { status: 404, headers: NO_STORE_HEADERS });
+
+    const items = await readAllSupabaseRows<Item>((from, to) => result.supabase
       .from("report_items")
       .select("entity_type, entity_id, id")
       .eq("report_id", reportId)
@@ -114,14 +115,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         data: data?.map(({ entity_type, entity_id }) => ({ entity_type, entity_id })) ?? null,
         error,
       })));
-  } catch (error) {
-    return reportErrorResponse(error instanceof Error ? error.message : "โหลดรายการรายงานไม่สำเร็จ");
-  }
-
-  const items = itemRows;
-  const client = result.supabase;
-
-  try {
+    const client = result.supabase;
     const [
       rubber,
       stock,
@@ -134,7 +128,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       bank,
       ledgerResult,
     ] = await Promise.all([
-      rowsByIds(client, "rubber_bills", "id, bill_date, server_bill_no, local_bill_no, customer_name, bill_type, net_weight, average_price, net_rubber_value, deduction_total, net_total, source_rubber_export_id, customers(class)", ids(items, "rubber_bill")),
+      rowsByIds(client, "rubber_bills", "id, product_type, bill_date, server_bill_no, local_bill_no, customer_name, bill_type, net_weight, average_price, net_rubber_value, deduction_total, net_total, source_rubber_export_id, customers(class)", ids(items, "rubber_bill")),
       rowsByIds(client, "stock_entries", "id, tx_date, server_bill_no, transfer_bill_no, product_name, tx_type, quantity_delta, amount", ids(items, "acid_stock_entry")),
       rowsByForeignIds(
         client,
@@ -142,15 +136,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
         "id, income_expense_id, quantity, line_total, stock_product_id, income_expense!inner(tx_date, server_bill_no, local_bill_no), stock_products(name)",
         "income_expense_id",
         ids(items, "income_expense"),
-      ).then((data) => ({ data, error: null })),
+      ),
       rowsByForeignIds(
         client,
         "rubber_bill_items",
-        "id, bill_id, quantity, total, stock_product_id, rubber_bills!inner(bill_date, server_bill_no, local_bill_no), stock_products(name)",
+        "id, bill_id, quantity, total, stock_product_id, rubber_bills!inner(bill_date, server_bill_no, local_bill_no, product_type), stock_products(name)",
         "bill_id",
         ids(items, "rubber_bill"),
         "stock_product_id",
-      ).then((data) => ({ data, error: null })),
+      ),
       result.supabase.rpc("get_report_stock_balances", {
         p_location_id: header.location_id,
         p_cutoff_at: header.cutoff_at,
@@ -182,10 +176,13 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const profileRows = await rowsByIds(client, "profiles", "id, name", profileIds);
     const profileName = new Map(profileRows.map((row) => [row.id, row.name]));
     const [exportRows, sourceLocationRows] = await Promise.all([
-      rowsByIds(client, "rubber_exports", "id, export_no", [...bank, ...bundleChildren].map((row) => row.rubber_export_id).filter(Boolean)),
+      rowsByIds(client, "rubber_exports", "id, export_no, product_type", [...bank, ...bundleChildren].map((row) => row.rubber_export_id).filter(Boolean)),
       rowsByIds(client, "locations", "id, name", bank.map((row) => row.location_id).filter(Boolean)),
     ]);
     const exportNoById = new Map(exportRows.map((row) => [row.id, row.export_no]));
+    const exportProductById = new Map(exportRows.map((row) => [row.id, row.product_type]));
+    const exportProductLabel = (id: string) => exportProductById.get(id) === "dried_cassava" ? "มันแห้ง" : exportProductById.get(id) === "cassava" ? "หัวมัน"
+      : exportProductById.get(id) === "rubber" ? "ยางพารา" : "สินค้า";
     const sourceLocationNameById = new Map(sourceLocationRows.map((row) => [row.id, row.name]));
 
     const location = Array.isArray(header.locations) ? header.locations[0] : header.locations;
@@ -217,6 +214,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
             ? "branch_receipt"
             : customer?.class === "สาขาใหญ่จ่าย" ? "trader" : "farmer",
           billType: row.bill_type ?? "",
+          ...(row.product_type !== undefined && row.product_type !== "rubber" ? { productType: readPurchaseProduct(row.product_type) } : {}),
           netWeight: number(row.net_weight),
           averagePrice: number(row.average_price),
           rubberValue: number(row.net_rubber_value),
@@ -230,6 +228,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         type: row.entry_type as "income" | "expense",
         title: row.title ?? "",
         amount: number(row.amount),
+        ...(row.income_baht === undefined ? {} : { incomeBaht: number(row.income_baht), expenseBaht: number(row.expense_baht), incomeKip: number(row.income_kip), expenseKip: number(row.expense_kip) }),
         isOpeningBalance: header.previous_report_id !== null && index === 0,
       })),
       stock: [
@@ -241,7 +240,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
           quantity: number(row.quantity_delta),
           amount: number(row.amount),
         })),
-        ...((stockIncome.data ?? []) as Array<Record<string, any>>)
+        ...stockIncome
           .filter((row) => row.stock_product_id && number(row.quantity) > 0)
           .map((row) => {
             const bill = Array.isArray(row.income_expense) ? row.income_expense[0] : row.income_expense;
@@ -255,14 +254,14 @@ export async function GET(request: NextRequest, context: RouteContext) {
               amount: number(row.line_total),
             };
           }),
-        ...((stockRubberResult.data ?? []) as Array<Record<string, any>>).map((row) => {
+        ...stockRubberResult.map((row) => {
           const bill = Array.isArray(row.rubber_bills) ? row.rubber_bills[0] : row.rubber_bills;
           const product = Array.isArray(row.stock_products) ? row.stock_products[0] : row.stock_products;
           return {
             date: datePart(bill?.bill_date),
             number: bill?.server_bill_no ?? bill?.local_bill_no ?? "",
             product: product?.name ?? "",
-            type: "หักจากบิลยาง",
+            type: bill?.product_type === "dried_cassava" ? "หักจากบิลมันแห้ง" : bill?.product_type === "cassava" ? "หักจากบิลหัวมัน" : "หักจากบิลยาง",
             quantity: -Math.abs(number(row.quantity)),
             amount: number(row.total),
           };
@@ -312,7 +311,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
             return {
               number: `${child.transfer_type === "rubber_export_work" ? "REX" : "TR"}-${child.id.slice(0, 8)}`,
               party: child.transfer_type === "rubber_export_work"
-                ? `ค่าทำงาน ${exportNoById.get(child.rubber_export_id) ?? "REX"}`
+                ? `ค่าทำงานส่งออก${exportProductLabel(child.rubber_export_id)} ${exportNoById.get(child.rubber_export_id) ?? "REX"}`
                 : child.customer_name ?? "",
               amount: number(child.net_amount_to_pay), previousPaid, outstanding, allocated,
               remaining: outstanding - allocated,
@@ -327,7 +326,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
           party: row.is_payment_bundle
             ? row.transfer_type === "rubber_export_work" ? `ชุดรวมค่าทำงาน ${children.length} รายการ` : `ชุดรวม ${row.customer_name ?? "ลูกค้า"} ${children.length} รายการ`
             : row.transfer_type === "rubber_export_work"
-            ? `ค่าทำงานส่งออกยาง ${exportNoById.get(row.rubber_export_id) ?? "REX"} · สาขาต้นทาง: ${sourceLocationNameById.get(row.location_id) ?? "ไม่ระบุสาขา"}`
+            ? `ค่าทำงานส่งออก${exportProductLabel(row.rubber_export_id)} ${exportNoById.get(row.rubber_export_id) ?? "REX"} · สาขาต้นทาง: ${sourceLocationNameById.get(row.location_id) ?? "ไม่ระบุสาขา"}`
             : row.transfer_type === "time_payroll"
               ? `${row.time_payroll_source_label ?? "เวลาและเงินเดือน"} · ${row.time_payroll_employee_name ?? "พนักงาน"}`
             : direction === "in"
@@ -345,7 +344,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     };
 
     return NextResponse.json(details, {
-      headers: { "Cache-Control": "private, no-store, max-age=0" },
+      headers: NO_STORE_HEADERS,
     });
   } catch (error) {
     return reportErrorResponse(error instanceof Error ? error.message : "โหลดรายงานไม่สำเร็จ");
@@ -359,11 +358,13 @@ export async function DELETE(request: Request, context: RouteContext) {
   if (!isUuid(reportId)) {
     return NextResponse.json({ error: "รหัสรายงานไม่ถูกต้อง" }, { status: 400 });
   }
-  const { data, error } = await result.supabase.rpc("delete_report_batch", {
-    p_report_id: reportId,
-  });
-  if (error) return reportErrorResponse(error.message);
-  return NextResponse.json(data, {
-    headers: { "Cache-Control": "private, no-store, max-age=0" },
-  });
+  try {
+    const { data, error } = await result.supabase.rpc("delete_report_batch", {
+      p_report_id: reportId,
+    });
+    if (error) return reportErrorResponse(error.message);
+    return NextResponse.json(data, { headers: NO_STORE_HEADERS });
+  } catch (error) {
+    return reportErrorResponse(error instanceof Error ? error.message : "ลบรายงานไม่สำเร็จ");
+  }
 }

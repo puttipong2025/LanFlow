@@ -14,6 +14,8 @@ export function useRubberWeightAlert({ userId, enabled, config, onConfigChange, 
   const [alert, setAlert] = useState<BranchThresholdCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [manual, setManual] = useState(false);
+  const manualRef = useRef(false);
   const requestRef = useRef<(() => Promise<void>) | null>(null);
   const callbackRef = useRef(onConfigChange);
   callbackRef.current = onConfigChange;
@@ -23,10 +25,11 @@ export function useRubberWeightAlert({ userId, enabled, config, onConfigChange, 
   const opened = useRef(false);
   const dismiss = useRef<(() => void) | null>(null);
 
-  useEffect(() => { opened.current = false; setAlert(null); setError(null); }, [enabled, userId, scopeKey]);
+  useEffect(() => { opened.current = false; manualRef.current = false; setManual(false); setAlert(null); setError(null); }, [enabled, userId, scopeKey]);
 
   useEffect(() => {
     setChecking(false);
+    if (!opened.current) { manualRef.current = false; setManual(false); }
     if (!enabled || !userId) { requestRef.current = null; return; }
     let active = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -60,11 +63,15 @@ export function useRubberWeightAlert({ userId, enabled, config, onConfigChange, 
           if (!active || !result || dirty) return;
           configRef.current = result.config; callbackRef.current(result.config);
           if (notify || opened.current) {
-            const next = result.candidates.length > 0 || showEmpty ? result : null;
+            const next = result.candidates.length > 0 || showEmpty || opened.current && manualRef.current ? result : null;
             opened.current = next !== null; setAlert(next);
           }
         } catch (cause) {
           if (!active || signal.aborted || isNetworkCancellation(cause)) return;
+          if (cause instanceof ApiResponseError && [401, 403].includes(cause.status)) {
+            opened.current = false; setAlert(null);
+          }
+          if (!opened.current) { manualRef.current = false; setManual(false); }
           const message = cause instanceof ApiResponseError && cause.status === 403
             ? "ไม่มีสิทธิ์ตรวจการแจ้งเตือน" : "ตรวจการแจ้งเตือนไม่สำเร็จ กรุณาลองใหม่";
           setError(message);
@@ -86,7 +93,7 @@ export function useRubberWeightAlert({ userId, enabled, config, onConfigChange, 
         void read(false).finally(() => { if (active) schedule(); });
       }, rubberWeightAlertDelayMs(stored === null ? memory : Math.max(stored, memory ?? 0), configRef.current.intervalMinutes));
     };
-    requestRef.current = () => read(true);
+    requestRef.current = () => { manualRef.current = true; setManual(true); return read(true); };
     const changed = () => { void read(false, true, true); };
     const storage = (event: StorageEvent) => { if (event.key === "lanflow:cash-count-lock-changed") changed(); };
     dismiss.current = () => { notify = false; showEmpty = false; };
@@ -103,5 +110,7 @@ export function useRubberWeightAlert({ userId, enabled, config, onConfigChange, 
     };
   }, [enabled, userId, scopeKey, config.intervalMinutes]);
   const checkNow = useCallback(() => requestRef.current?.(), []);
-  return { alert: enabled ? alert : null, checking, error, checkNow, acknowledge: () => { opened.current = false; dismiss.current?.(); setAlert(null); } };
+  return { alert: enabled ? alert : null, manual, checking, error, checkNow, acknowledge: () => {
+    opened.current = false; manualRef.current = false; setManual(false); dismiss.current?.(); setAlert(null);
+  } };
 }

@@ -1,3 +1,4 @@
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 import { useRef, useState } from "react";
 
 import { NumberField } from "@/components/shared/NumberField";
@@ -42,6 +43,8 @@ export function RubberBillSummary({
   onPriceAdjustmentOpenChange: (open: boolean) => void;
   onPriceAdjustmentApply: (items: RubberWeighItem[], target: number) => void;
 }) {
+  const copy = usePurchaseCopy();
+
   const [isWeightDeductManuallyOpen, setIsWeightDeductManuallyOpen] = useState(false);
   const [targetInput, setTargetInput] = useState(0);
   const [actualIncrease, setActualIncrease] = useState<number | null>(null);
@@ -107,12 +110,12 @@ export function RubberBillSummary({
         }}
         className="focus-ring h-11 w-fit rounded-md bg-clay px-3 text-sm font-semibold text-white hover:bg-clay/90"
       >
-        {isWeightDeductOpen ? "ยกเลิกหักน้ำหนัก" : "หักน้ำหนักยาง"}
+        {isWeightDeductOpen ? "ยกเลิกหักน้ำหนัก" : copy("หักน้ำหนักยาง")}
       </button>
       {isWeightDeductOpen && (
         <div id="rubber-weight-deduction-field">
           <NumberField
-            label="หักน้ำหนักยาง (กก.)"
+            label={copy("หักน้ำหนักยาง (กก.)")}
             value={deductWeight}
             onChange={onDeductWeightChange}
             autoFocus={deductWeight === 0}
@@ -158,7 +161,7 @@ export function RubberBillSummary({
           </div>
         </div>
       )}
-      <NumberField label="มูลค่ายาง (บาท)" value={calculation.rubberValue} readOnly />
+      <NumberField label={copy("มูลค่ายาง (บาท)")} value={calculation.rubberValue} readOnly />
       <NumberField label="ยอดหักเงิน (บาท)" value={calculation.deductionTotal} readOnly />
       <NumberField label="ยอดที่ต้องจ่ายลูกค้า (บาท)" value={calculation.netTotal} readOnly />
     </section>

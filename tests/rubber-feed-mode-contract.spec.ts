@@ -41,7 +41,7 @@ test("pending approval feed rejects a non-pending bill returned by the RPC", asy
   );
 
   const response = await route.GET({
-    nextUrl: new URL(
+    headers: new Headers(), nextUrl: new URL(
       `http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`,
     ),
   } as never);
@@ -104,7 +104,7 @@ test("pending approval feed rejects a deleted bill returned by the RPC", async (
   );
 
   const response = await route.GET({
-    nextUrl: new URL(
+    headers: new Headers(), nextUrl: new URL(
       `http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`,
     ),
   } as never);
@@ -151,7 +151,7 @@ test("unpriced feed rejects a bill whose weigh rows are already priced", async (
   );
 
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=unpriced`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=unpriced`),
   } as never);
 
   expect(response.status).toBe(500);
@@ -200,7 +200,7 @@ test("editable feed rejects a pending create returned by the RPC", async () => {
   );
 
   const response = await route.GET({
-    nextUrl: new URL(
+    headers: new Headers(), nextUrl: new URL(
       `http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&documentStatus=editable`,
     ),
   } as never);
@@ -262,7 +262,7 @@ test("report-locked feed rejects an empty report lock number", async () => {
   );
 
   const response = await route.GET({
-    nextUrl: new URL(
+    headers: new Headers(), nextUrl: new URL(
       `http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval&documentStatus=report_locked`,
     ),
   } as never);

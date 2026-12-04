@@ -177,9 +177,6 @@ test.describe.serial("Cash branch transfer contract @cash-transfer-contract", ()
   test("exact, shortage, overage, zero, and duplicate receipt all finish at received while preserving counts", async ({ browser }) => {
     const superAdmin = await authContext(browser, "super_admin");
     const admin = await authContext(browser, "admin");
-    const service = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
     try {
       const superProfile = await profile(superAdmin.request);
       const sourceLocationId = superProfile.locationIds[0];
@@ -194,11 +191,6 @@ test.describe.serial("Cash branch transfer contract @cash-transfer-contract", ()
 
       for (const scenario of cases) {
         const transferId = await createTransfer(superAdmin.request, sourceLocationId, targetLocationId);
-        const pendingBadges = await service.rpc("get_telegram_badge_counts");
-        expect(pendingBadges.error).toBeNull();
-        expect((pendingBadges.data as Array<{ badge_key: string }>).some(
-          (badge) => badge.badge_key === "cash_transfer_pending_receipt",
-        )).toBeTruthy();
         const receipt = { received: { ...zeroCounts, banknote20: scenario.received20 } };
         const responses = scenario.difference === 0
           ? await Promise.all([
@@ -215,12 +207,6 @@ test.describe.serial("Cash branch transfer contract @cash-transfer-contract", ()
         expect(cash.cash_status).toBe(scenario.status);
         expect(Number(cash.received_total)).toBe(scenario.received20 * 20);
         expect(Number(cash.difference_total)).toBe(scenario.difference);
-        const receivedBadges = await service.rpc("get_telegram_badge_counts");
-        expect(receivedBadges.error).toBeNull();
-        expect((receivedBadges.data as Array<{ badge_key: string }>).some(
-          (badge) => badge.badge_key === "cash_transfer_mismatched",
-        )).toBeFalsy();
-
         expect(cash.received_banknote_20_count).toBe(scenario.received20);
         await cleanupTransfer(transferId);
       }

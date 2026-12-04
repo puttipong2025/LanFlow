@@ -1,4 +1,5 @@
 "use client";
+import { usePurchaseCopy } from "@/lib/purchase-product-context";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Share2 } from "lucide-react";
@@ -80,6 +81,8 @@ export function RubberExportDetailModal({
   onShare: () => void;
   onClose: () => void;
 }) {
+  const copy = usePurchaseCopy();
+
   const [currentWeightInput, setCurrentWeightInput] = useState(String(details.currentWeight ?? 0));
   const [workRateInput, setWorkRateInput] = useState(
     details.workRate == null || details.workRate === 0 ? "0.0" : String(details.workRate)
@@ -173,7 +176,7 @@ export function RubberExportDetailModal({
 
         <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">น้ำหนักสุทธิรวม</div><div className="font-bold tabular-nums">{number(details.originalWeightTotal)} กก.</div></div>
-          <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">มูลค่ายางรวม</div><div className="font-bold tabular-nums">฿{number(details.rubberValueTotal)}</div></div>
+          <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">{copy("มูลค่ายางรวม")}</div><div className="font-bold tabular-nums">฿{number(details.rubberValueTotal)}</div></div>
           <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">ราคาจากบิล/กก.</div><div className="font-bold tabular-nums">฿{number(details.averagePrice)}</div></div>
           <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">ต้นทุนรวมค่าดำเนินการ</div><div className="font-bold tabular-nums">{purchaseCost.total === null ? "—" : `฿${number(purchaseCost.total)}`}</div></div>
           <div className="rounded-md bg-field p-3"><div className="text-xs text-ink/60">ราคาปัจจุบัน/กก.</div><div className="font-bold tabular-nums">{purchaseCost.average === null ? "—" : `฿${number(purchaseCost.average)}`}</div></div>
@@ -191,7 +194,7 @@ export function RubberExportDetailModal({
         </div>
 
         <p className="text-pretty text-xs text-ink/55">
-          คำนวณอายุยาง ณ <span className="tabular-nums">{dateTime(details.ageCalculatedAt)}</span>
+          {copy("คำนวณอายุยาง ณ")}<span className="tabular-nums">{dateTime(details.ageCalculatedAt)}</span>
           {Boolean(details.estimatedAgeItemCount) && ` · มีอายุประมาณการ ${details.estimatedAgeItemCount} บิล`}
         </p>
 
@@ -261,7 +264,7 @@ export function RubberExportDetailModal({
         <div className="overflow-x-auto rounded-md border border-black/10">
           <table className="min-w-full whitespace-nowrap text-sm">
             <thead className="bg-mint/50">
-              <tr><th className="px-3 py-2 text-left">วันที่บิล</th><th className="px-3 py-2 text-left">เลขบิล</th><th className="px-3 py-2 text-left">ลูกค้า</th><th className="px-3 py-2 text-right">น้ำหนักสุทธิ</th><th className="px-3 py-2 text-right">ราคาเฉลี่ย/กก.</th><th className="px-3 py-2 text-right">มูลค่ายาง</th><th className="px-3 py-2 text-right">อายุยาง</th></tr>
+              <tr><th className="px-3 py-2 text-left">วันที่บิล</th><th className="px-3 py-2 text-left">เลขบิล</th><th className="px-3 py-2 text-left">ลูกค้า</th><th className="px-3 py-2 text-right">น้ำหนักสุทธิ</th><th className="px-3 py-2 text-right">ราคาเฉลี่ย/กก.</th><th className="px-3 py-2 text-right">{copy("มูลค่ายาง")}</th><th className="px-3 py-2 text-right">{copy("อายุยาง")}</th></tr>
             </thead>
             <tbody className="divide-y divide-black/5">
               {details.items.map((item) => {
@@ -326,7 +329,7 @@ export function RubberExportDetailModal({
               type="button"
               onClick={onShare}
               disabled={shareBusy || saving || verifying}
-              aria-label={`แชร์ PDF รายการส่งออกยาง ${details.exportNo}`}
+              aria-label={copy(`แชร์ PDF รายการส่งออกยาง ${details.exportNo}`)}
               className="focus-ring inline-flex items-center gap-2 rounded-md bg-ink px-4 py-2 font-semibold text-white disabled:opacity-50"
             >
               {sharing
@@ -450,7 +453,7 @@ export function RubberExportDetailModal({
       {saving && (
         <RubberExportLoadingModal
           title="กำลังบันทึกฉบับร่าง"
-          message="ระบบกำลังบันทึกข้อมูลและอัปเดตตารางส่งออกยาง"
+          message={copy("ระบบกำลังบันทึกข้อมูลและอัปเดตตารางส่งออกยาง")}
         />
       )}
     </>

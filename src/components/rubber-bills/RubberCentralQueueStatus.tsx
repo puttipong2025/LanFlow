@@ -1,11 +1,12 @@
 "use client";
+import { usePurchaseCopy, usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 
 import { useDeferredValue, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
-import { authFetch } from "@/lib/auth-fetch";
+
 import { getPendingEvents } from "@/lib/idb-queue";
 import { cn } from "@/lib/cn";
 import { isRubberQueueDraft, isRubberQueueRow, rubberQueueMessage, type RubberQueueRow } from "@/lib/rubber-bills/central-queue-contract";
@@ -22,6 +23,10 @@ const button = "focus-ring rounded-md border border-black/10 bg-white px-3 py-2 
 export function RubberCentralQueueStatus({ ownerUserId, locationId, locationName, onCorrect }: {
   ownerUserId: string; locationId: string; locationName: string; onCorrect: (bill: RubberBill) => void;
 }) {
+  const copy = usePurchaseCopy();
+  const product = usePurchaseProduct();
+  const authFetch = usePurchaseFetch();
+
   const queryClient = useQueryClient();
   const online = useOnlineStatus();
   const [open, setOpen] = useState(false);
@@ -36,7 +41,7 @@ export function RubberCentralQueueStatus({ ownerUserId, locationId, locationName
   const [retiring, setRetiring] = useState<RubberQueueRow | null>(null);
   const cursor = cursors.at(-1);
   const query = useQuery({
-    queryKey: ["rubberCentralQueue", ownerUserId, locationId, history, cursor, deferredSearch],
+    queryKey: ["rubberCentralQueue", ownerUserId, locationId, product, history, cursor, deferredSearch],
     enabled: online,
     refetchInterval: online ? 10_000 : false,
     queryFn: async ({ signal }): Promise<Page> => {
@@ -59,13 +64,13 @@ export function RubberCentralQueueStatus({ ownerUserId, locationId, locationName
     void invalidateMoneyFlowLocation(queryClient, { ownerUserId, locationId });
   }, [online, query.data, queryClient, ownerUserId, locationId]);
   const local = useQuery({
-    queryKey: ["rubberCentralQueue", ownerUserId, locationId, "local"],
+    queryKey: ["rubberCentralQueue", ownerUserId, locationId, product, "local"],
     networkMode: "always",
     refetchInterval: 10_000,
     queryFn: () => getPendingEvents({ entity: "rubber_bills", ownerUserId, locationId }),
   });
   const rows = query.data?.rows ?? [];
-  const localOnly = (local.data ?? []).filter(event => isCentralRubberEvent(event)
+  const localOnly = (local.data ?? []).filter(event => (event.payload.productType ?? "rubber") === product && isCentralRubberEvent(event)
     && !event.centralAccepted
     && !rows.some(row => row.commandId === event.payload.commandId));
   const notices = (query.data?.notices ?? []).filter(row => !noticeAcks.includes(rubberQueueNoticeKey(row)));
@@ -105,7 +110,7 @@ export function RubberCentralQueueStatus({ ownerUserId, locationId, locationName
       คิวซิงก์ {query.data?.counts.pending ?? ""}{localOnly.length > 0 ? ` · ในเครื่อง ${localOnly.length}` : ""}
     </button>
     {online && notices.map(row => <div key={rubberQueueNoticeKey(row)} role="status" className="flex w-full items-center gap-2 rounded-md bg-amber-50 p-2 text-pretty text-sm text-amber-900">
-      <span>{row.reference || "บิลยาง"}: {rubberQueueMessage(row)}</span>
+      <span>{row.reference || copy("บิลยาง")}: {rubberQueueMessage(row)}</span>
       <button type="button" className={button} onClick={() => setNoticeAcks(keys => acknowledgeRubberQueueNotice(ownerUserId, locationId, keys, rubberQueueNoticeKey(row)))}>รับทราบ</button>
     </div>)}
     {open && <ModalShell nativeModal closeOnEscape title={`คิวซิงก์ — ${locationName}`} onClose={() => setOpen(false)} size="wide">

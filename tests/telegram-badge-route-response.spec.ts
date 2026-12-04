@@ -4,6 +4,29 @@ import { loadSourceModule } from "./helpers/load-source-module";
 
 const diagnostic = 'relation "private.telegram_secret" does not exist';
 
+for (const [file, method] of [
+  ["config", "GET"], ["config", "PUT"], ["test", "POST"],
+]) {
+  for (const status of [401, 403, 503]) {
+    test(`Telegram ${file} ${method} preserves auth failure ${status} before parsing or side effects`, async () => {
+      let credentialReads = 0;
+      const route = loadSourceModule<Record<string, (request: Request) => Promise<Response>>>(
+        `src/app/api/lanflow/telegram-badge/${file}/route.ts`, {
+          "@/lib/server/auth": { requireSystemManager: async () => ({
+            ok: false, response: Response.json({ error: "Auth fixture" }, { status }),
+          }) },
+          "@/lib/server/supabase-admin": { createSupabaseAdminClient: () => { credentialReads++; throw new Error("must not read credentials"); } },
+        },
+      );
+      const response = await route[method](new Request("http://local/api/telegram", {
+        method, ...(method === "PUT" ? { body: "{" } : {}),
+      }));
+      expect(response.status).toBe(status);
+      expect(credentialReads).toBe(0);
+    });
+  }
+}
+
 function validConfigBody() {
   return {
     enabled: false,
@@ -11,26 +34,18 @@ function validConfigBody() {
     startTime: "08:00",
     endTime: "20:00",
     intervalMinutes: 60,
-    enabledBadgeKeys: ["rubber_bill_approval_pending"],
     botToken: "",
   };
 }
 
-function validConfigResponse(enabledBadgeKeys = ["rubber_bill_approval_pending"]) {
+function validConfigResponse() {
   return {
     enabled: false,
     chatId: "-1001234567890",
     startTime: "08:00",
     endTime: "20:00",
     intervalMinutes: 60,
-    enabledBadgeKeys,
     tokenConfigured: true,
-    catalog: enabledBadgeKeys.map((key, index) => ({
-      key,
-      moduleLabel: "ทดสอบ",
-      statusLabel: "รอดำเนินการ",
-      sortOrder: index + 1,
-    })),
     lastAttemptAt: null,
     lastSuccessAt: null,
     lastError: null,
@@ -77,79 +92,24 @@ function telegramCredentialsDependencies(data: unknown) {
   };
 }
 
-test("Telegram config accepts the branch-transfer badge returned by the database catalog", async () => {
-  let saved = false;
+test("Telegram config saves without a badge catalog and ignores retired selection fields", async () => {
+  let sent: unknown;
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/config/route")>(
     "src/app/api/lanflow/telegram-badge/config/route.ts",
-    configDependencies(async () => {
-      saved = true;
-      return {
-        data: validConfigResponse(["branch_transfer_pending_receipt"]),
-        error: null,
-      };
+    configDependencies(async (_name, args) => {
+      sent = args;
+      return { data: validConfigResponse(), error: null };
     }),
   );
-
   const response = await route.PUT(new Request("http://local/api/lanflow/telegram-badge/config", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      ...validConfigBody(),
-      enabledBadgeKeys: ["branch_transfer_pending_receipt"],
-    }),
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...validConfigBody(), enabledBadgeKeys: ["retired"] }),
   }) as never);
-
   expect(response.status).toBe(200);
-  expect(saved).toBe(true);
-});
-
-test("Telegram config delegates catalog membership to the database source of truth", async () => {
-  let saved = false;
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/config/route")>(
-    "src/app/api/lanflow/telegram-badge/config/route.ts",
-    configDependencies(async () => {
-      saved = true;
-      return {
-        data: validConfigResponse(["future_catalog_badge"]),
-        error: null,
-      };
-    }),
-  );
-
-  const response = await route.PUT(new Request("http://local/api/lanflow/telegram-badge/config", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      ...validConfigBody(),
-      enabledBadgeKeys: ["future_catalog_badge"],
-    }),
-  }) as never);
-
-  expect(response.status).toBe(200);
-  expect(saved).toBe(true);
-});
-
-test("Telegram config rejects malformed badge keys before calling the database", async () => {
-  let called = false;
-  const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/config/route")>(
-    "src/app/api/lanflow/telegram-badge/config/route.ts",
-    configDependencies(async () => {
-      called = true;
-      return { data: null, error: null };
-    }),
-  );
-
-  const response = await route.PUT(new Request("http://local/api/lanflow/telegram-badge/config", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      ...validConfigBody(),
-      enabledBadgeKeys: ["invalid-badge-key"],
-    }),
-  }) as never);
-
-  expect(response.status).toBe(400);
-  expect(called).toBe(false);
+  expect(sent).toEqual({ payload: {
+    enabled: false, chatId: "-1001234567890", startTime: "08:00", endTime: "20:00", intervalMinutes: 60,
+  } });
+  expect(await response.json()).toEqual(validConfigResponse());
 });
 
 test("Telegram config rejects a non-string Chat ID instead of clearing it", async () => {
@@ -340,33 +300,15 @@ test("Telegram config read rejects a malformed successful RPC payload", async ()
 });
 
 
-test("Telegram config read removes enabled keys that no longer exist in the catalog", async () => {
-  const config = validConfigResponse([
-    "rubber_bill_approval_pending",
-    "retired_badge_key",
-  ]);
-  config.catalog = config.catalog.filter((item) => item.key !== "retired_badge_key");
+test("Telegram config read strips retired catalog fields from older RPC responses", async () => {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/config/route")>(
     "src/app/api/lanflow/telegram-badge/config/route.ts",
-    configDependencies(async (name) => ({
-      data: name === "get_telegram_badge_config"
-        ? config
-        : { allLocations: true, locationIds: [], locations: [] },
-      error: null,
-    })),
+    configDependencies(async () => ({ data: { ...validConfigResponse(), enabledBadgeKeys: ["retired"], catalog: [] }, error: null })),
   );
-
-  const response = await route.GET(
-    new Request("http://local/api/lanflow/telegram-badge/config") as never,
-  );
-
+  const response = await route.GET(new Request("http://local/api/lanflow/telegram-badge/config") as never);
   expect(response.status).toBe(200);
-  expect((await response.json()).enabledBadgeKeys).toEqual([
-    "rubber_bill_approval_pending",
-  ]);
+  expect(await response.json()).toEqual(validConfigResponse());
 });
-
-
 
 test("Telegram test contains credential RPC failures inside the route boundary", async () => {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/telegram-badge/test/route")>(

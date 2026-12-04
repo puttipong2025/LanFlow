@@ -220,7 +220,7 @@ export function useIncomeExpense(
 
   async function syncTransaction(
     submittedTransaction: IncomeExpense
-  ): Promise<{ status: "synced" | "pending_approval" }> {
+  ): Promise<{ status: "synced" | "pending_approval"; receipt?: IncomeExpenseSyncReceipt }> {
     if (!navigator.onLine) throw new Error("บิลขายต้องออนไลน์จนกว่าจะซิงก์สำเร็จ");
 
     let syncResult: IncomeExpenseSyncResult | undefined;
@@ -256,7 +256,7 @@ export function useIncomeExpense(
     if (!syncResult?.receipts.has(submittedTransaction.clientTempId)) {
       throw new Error("ไม่พบผลการซิงก์หรือเลขบิลส่วนกลางของบิลขาย");
     }
-    return { status: "synced" };
+    return { status: "synced", receipt: syncResult.receipts.get(submittedTransaction.clientTempId) };
   }
 
   const saveTransaction = useMutation({

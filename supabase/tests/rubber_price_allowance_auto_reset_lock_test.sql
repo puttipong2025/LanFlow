@@ -119,7 +119,7 @@ set central_price = 42,
     price_rule_revision = 100,
     price_allowance_auto_reset_enabled = true,
     ungrouped_price_allowance_auto_reset_locked = false
-where id = true;
+where id = true and product_type='rubber';
 
 -- These business tests impersonate the live local Super Admin. Provide a real
 -- session because credential changes now create a revocation record for it.
@@ -275,11 +275,11 @@ set ungrouped_price_allowance = 6,
     ungrouped_updated_by_name = 'Lock System Manager',
     ungrouped_updated_by_phone = '0897700001',
     ungrouped_updated_at = '2026-10-01 00:00:00+00'
-where id = true;
+where id = true and product_type='rubber';
 create temp table ungrouped_before_lock as
 select to_jsonb(s) - 'ungrouped_price_allowance_auto_reset_locked' snapshot
 from public.rubber_bill_approval_settings s
-where id = true;
+where id = true and s.product_type='rubber';
 set local role authenticated;
 select extensions.is(
   public.save_rubber_price_allowance_auto_reset_lock(
@@ -291,7 +291,7 @@ select extensions.is(
 reset role;
 select extensions.is(
   (select to_jsonb(s) - 'ungrouped_price_allowance_auto_reset_locked'
-   from public.rubber_bill_approval_settings s where id = true),
+   from public.rubber_bill_approval_settings s where id = true and s.product_type='rubber'),
   (select snapshot from ungrouped_before_lock),
   'locking ungrouped defaults changes no price revision actor or update time'
 );
@@ -383,7 +383,7 @@ select extensions.is(
   'super admin unlocks ungrouped defaults'
 );
 select extensions.is(
-  (select ungrouped_price_allowance from public.rubber_bill_approval_settings where id = true),
+  (select ungrouped_price_allowance from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   6::numeric,
   'unlocking ungrouped defaults does not change the price immediately'
 );
@@ -394,7 +394,7 @@ select extensions.is(
   'next worker run resets overdue newly unlocked ungrouped defaults'
 );
 select extensions.is(
-  (select ungrouped_price_allowance from public.rubber_bill_approval_settings where id = true),
+  (select ungrouped_price_allowance from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   0::numeric,
   'newly unlocked ungrouped allowance becomes zero through the worker'
 );

@@ -10,6 +10,8 @@ import {
 import { createSupabaseRequestClient, parseBearerToken } from "@/lib/supabase/server";
 import { deriveEffectiveCapabilities } from "@/lib/permissions";
 import { smsError } from "@/lib/server/sms-otp";
+import { isPurchaseProduct } from "@/lib/purchase-product";
+import { isJsonObject } from "@/lib/validation/primitives";
 
 export type AuthTokenPayload = {
   sub: string;
@@ -29,6 +31,7 @@ type AuthSuccess = {
   ok: true;
   auth: AuthTokenPayload;
   supabase: SupabaseClient;
+  purchaseCapability?: { version: 1; cassavaReady: boolean; driedCassavaReady?: boolean };
 };
 
 type AuthFailure = {
@@ -61,6 +64,10 @@ export async function requireAuth(
   request?: Request,
   options: RequireAuthOptions = {},
 ): Promise<AuthResult> {
+  const product = request?.headers.get("X-Lanflow-Product");
+  if (product !== undefined && product !== null && !isPurchaseProduct(product)) {
+    return { ok: false, response: NextResponse.json({ error: "ชนิดสินค้าไม่ถูกต้อง" }, { status: 400 }) };
+  }
   const bearerToken = parseBearerToken(request);
   if (bearerToken === null) {
     return {
@@ -143,6 +150,16 @@ export async function requireAuth(
       };
     }
 
+    let purchaseCapability: AuthSuccess["purchaseCapability"];
+    if (product === "cassava" || product === "dried_cassava") {
+      const check = await supabase.rpc("get_purchase_product_capabilities");
+      if (check.error || !isJsonObject(check.data) || check.data.version !== 1 || typeof check.data.cassavaReady !== "boolean"
+        || (product === "dried_cassava" && (typeof check.data.driedCassavaReady !== "boolean" || !Array.isArray(check.data.products) || !check.data.products.includes(product)))) {
+        return { ok: false, response: authFailureResponse({ status: 503, message: `ระบบ${product === "dried_cassava" ? "มันแห้ง" : "หัวมัน"}ยังไม่พร้อม กรุณาโหลดใหม่หลังอัปเดตระบบ` }) };
+      }
+      purchaseCapability = { version: 1, cassavaReady: check.data.cassavaReady,
+        ...(typeof check.data.driedCassavaReady === "boolean" ? { driedCassavaReady: check.data.driedCassavaReady } : {}) };
+    }
     const capabilities = deriveEffectiveCapabilities({
       role: activeProfile.role as AppRole,
       canAccessSystemManager: activeProfile.can_access_super_admin_features === true,
@@ -169,6 +186,7 @@ export async function requireAuth(
         canApproveRubberBills: capabilities.canApproveRubberBills,
       },
       supabase,
+      ...(purchaseCapability ? { purchaseCapability } : {}),
     };
   } catch (error) {
     console.error("Auth access unavailable", summarizeUpstreamError(error));

@@ -23,7 +23,7 @@ async function getDetail(request: Request, { params }: { params: Promise<{ id: s
 
   const { data: bill, error: billError } = await result.supabase
     .from("income_expense")
-    .select("id, location_id, bill_option, title, cost, server_bill_no, tx_date, created_by_name, revision_no, report_lock_no")
+    .select("id, location_id, bill_option, title, cost, server_bill_no, tx_date, created_by_name, revision_no, report_lock_no,currency_payment")
     .eq("id", id)
     .eq("record_status", "active")
     .maybeSingle();

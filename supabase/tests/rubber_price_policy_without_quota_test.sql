@@ -26,7 +26,7 @@ delete from public.rubber_approval_groups;
 update public.rubber_bill_approval_settings
 set max_price_allowance = 0,
     ungrouped_price_allowance = 0
-where id = true;
+where id = true and product_type='rubber';
 
 insert into public.locations(id, name, code, is_active)
 values
@@ -69,7 +69,7 @@ select extensions.is(
   'exact super admin saves the standalone maximum'
 );
 select extensions.is(
-  (select max_price_allowance from public.rubber_bill_approval_settings where id = true),
+  (select max_price_allowance from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   10::numeric,
   'maximum is persisted'
 );
@@ -82,7 +82,7 @@ select extensions.is(
 create temp table maximum_noop_snapshot as
 select max_price_allowance_updated_by_user_id, max_price_allowance_updated_by_name,
   max_price_allowance_updated_by_phone, max_price_allowance_updated_at
-from public.rubber_bill_approval_settings where id = true;
+from public.rubber_bill_approval_settings where id = true and product_type='rubber';
 
 select extensions.is(
   (select jsonb_build_object(
@@ -90,7 +90,7 @@ select extensions.is(
     'name', max_price_allowance_updated_by_name,
     'phone', max_price_allowance_updated_by_phone,
     'at', max_price_allowance_updated_at
-  ) from public.rubber_bill_approval_settings where id = true),
+  ) from public.rubber_bill_approval_settings where id = true and product_type='rubber'),
   (select jsonb_build_object(
     'id', max_price_allowance_updated_by_user_id,
     'name', max_price_allowance_updated_by_name,
@@ -107,7 +107,7 @@ set local role authenticated;
 
 select extensions.is(
   (public.save_rubber_ungrouped_defaults(
-    30, 6, (select ungrouped_revision from public.rubber_bill_approval_settings where id = true)
+    30, 6, (select ungrouped_revision from public.rubber_bill_approval_settings where id = true and product_type='rubber')
   )->'ungroupedDefaults'->>'priceAllowance')::numeric,
   6::numeric,
   'System Manager sets the ungrouped allowance inside the maximum'
@@ -155,7 +155,7 @@ select extensions.is(
   1,
   'structured conflict includes ungrouped defaults'
 );
-select extensions.is((select max_price_allowance from public.rubber_bill_approval_settings where id = true), 10::numeric, 'rejected reduction has no setting side effect');
+select extensions.is((select max_price_allowance from public.rubber_bill_approval_settings where id = true and product_type='rubber'), 10::numeric, 'rejected reduction has no setting side effect');
 select extensions.is(public.save_rubber_max_price_allowance(8, 10)->>'status', 'saved', 'maximum may be reduced to the highest active allowance');
 
 reset role;

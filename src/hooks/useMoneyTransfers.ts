@@ -1,4 +1,6 @@
 "use client";
+import { readPurchaseProduct } from "@/lib/purchase-product";
+
 
 import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 
@@ -181,6 +183,7 @@ function mapItem(row: any): MoneyTransferItem {
     id: row.id,
     sourceType: row.source_type,
     sourceId: row.source_id,
+    ...(row.productType !== undefined && row.productType !== "rubber" ? { productType: readPurchaseProduct(row.productType) } : {}),
     customerName: row.customer_name,
     amount: Number(row.amount ?? 0),
     sourceNumber: row.sourceNumber ?? row.source_number,

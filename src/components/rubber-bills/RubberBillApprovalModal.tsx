@@ -1,3 +1,5 @@
+import { usePurchaseCopy, usePurchaseProduct } from "@/lib/purchase-product-context";
+import { showsPurchaseProduct } from "@/lib/lanflow/purchase-ui";
 import { Check, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -30,23 +32,30 @@ const reasonLabels: Record<RubberBillApprovalReason, string> = {
   price: "ราคาเกินเพดาน",
   time: "พ้นเวลาที่กำหนด",
   non_current_date: "วันที่ไม่ใช่วันปัจจุบัน",
+  currency_correction: "แก้สกุลเงินที่ยืนยันแล้ว",
 };
 
 export function RubberBillApprovalModal({
   locationId,
   profile,
   onClose,
+  visibleLocationIds,
 }: {
   locationId: string;
   profile: Profile;
   onClose: () => void;
+  visibleLocationIds?: string[];
 }) {
+  const copy = usePurchaseCopy();
+  const product = usePurchaseProduct();
+
   const isOnline = useOnlineStatus();
   const canManageSettings = canManageSystemFeatures(profile);
   const [locationFilter, setLocationFilter] = useState("all");
   const allLocations = locationFilter === "all";
   const { locations, isLoading: locationsLoading, error: locationsError } = useLocations();
-  const activeLocations = locations.filter((location) => location.active && profile.locationIds.includes(location.id));
+  const activeLocations = locations.filter((location) => location.active && profile.locationIds.includes(location.id)
+    && (!visibleLocationIds || visibleLocationIds.includes(location.id)));
   const {
     settings,
     isLoading: settingsLoading,
@@ -123,8 +132,8 @@ export function RubberBillApprovalModal({
   }, [page, totalPages]);
 
   const locationNames = useMemo(
-    () => new Map(locations.map((location) => [location.id, location.name])),
-    [locations]
+    () => new Map(locations.map((location) => [location.id, `${location.name}${canManageSettings && !showsPurchaseProduct(location, product) ? " · ซ่อนในสาขา" : ""}`])),
+    [locations, canManageSettings, product]
   );
   const canEditDateRule = profile.role === "super_admin";
   const settingsReady = isOnline && settings != null
@@ -216,7 +225,7 @@ export function RubberBillApprovalModal({
 
   return (
     <ModalShell
-      title={canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง"}
+      title={canManageSettings ? copy("ตั้งค่าและอนุมัติบิลยาง") : copy("อนุมัติบิลยาง")}
       subtitle={queue.error ? `โหลดแล้ว ${queue.bills.length} รายการ` : `รออนุมัติ ${queue.bills.length} รายการ`}
       onClose={onClose}
       closeDisabled={isSaving}
@@ -226,7 +235,7 @@ export function RubberBillApprovalModal({
         {priceAccess.isError && <button type="button" className="focus-ring min-h-11 rounded-lg border px-3" onClick={() => void priceAccess.refetch()}>ตรวจเพดานใหม่</button>}
         <section className="rounded-xl border border-black/10 bg-white p-4 sm:p-5">
           <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-            <h3 className="text-balance font-bold text-ink">งานรออนุมัติบิลยาง</h3>
+            <h3 className="text-balance font-bold text-ink">{copy("งานรออนุมัติบิลยาง")}</h3>
             <div className="flex flex-wrap gap-2">
               <label className="grid gap-1 text-sm font-semibold">
                 สาขา
@@ -238,7 +247,7 @@ export function RubberBillApprovalModal({
                 >
                   <option value="all">ทุกสาขา</option>
                   {activeLocations.map((location) => (
-                    <option key={location.id} value={location.id}>{location.name}</option>
+                    <option key={location.id} value={location.id}>{locationNames.get(location.id)}</option>
                   ))}
                 </select>
               </label>
@@ -257,8 +266,7 @@ export function RubberBillApprovalModal({
             )}
             {!isOnline ? (
               <p role="alert" className="rounded-md bg-amber-50 px-3 py-4 text-center text-pretty text-sm text-amber-800">
-                งานอนุมัติบิลยางใช้ได้เมื่อออนไลน์เท่านั้น
-              </p>
+                {copy("งานอนุมัติบิลยางใช้ได้เมื่อออนไลน์เท่านั้น")}</p>
             ) : locationsError ? (
               <p role="alert" className="rounded-md bg-rose-50 px-3 py-4 text-center text-pretty text-sm text-rose-800">
                 {locationsError.message}
@@ -342,7 +350,7 @@ export function RubberBillApprovalModal({
                         {[
                           ["น้ำหนักสุทธิ", `${formatNumber(summary.netWeight)} กก.`],
                           ["ราคาเฉลี่ย", `${formatNumber(summary.averagePrice)} บาท`],
-                          ["มูลค่ายาง", `${formatNumber(summary.netRubberValue)} บาท`],
+                          [copy("มูลค่ายาง"), `${formatNumber(summary.netRubberValue)} บาท`],
                           ["ยอดหัก", `${formatNumber(summary.deductionTotal)} บาท`],
                           ["ยอดสุทธิ", `${formatNumber(summary.netTotal)} บาท`],
                         ].map(([label, value]) => <div key={label}><dt className="text-xs text-ink/60">{label}</dt><dd className="mt-1 break-words font-semibold tabular-nums text-ink">{value}</dd></div>)}

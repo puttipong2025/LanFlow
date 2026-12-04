@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSystemManager } from "@/lib/server/auth";
+import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
 import { isMatchingApprovalDecision } from "@/lib/income-expense/approval-decision-response";
 import {
@@ -17,7 +18,13 @@ export async function POST(
   if (!adminCheck.ok) return adminCheck.response;
 
     const { id } = await params;
-    const body: unknown = await request.json().catch(() => null);
+    const input = await readBoundedUtf8Body(request, 8 * 1024);
+    if (input.status !== "ok") return NextResponse.json(
+      { status: "failed", errorMessage: input.status === "too_large" ? "ข้อมูลคำขอมีขนาดใหญ่เกินไป" : "ข้อมูลคำขอไม่ใช่ UTF-8 ที่ถูกต้อง" },
+      { status: input.status === "too_large" ? 413 : 400, headers: { "Cache-Control": "private, no-store" } },
+    );
+    let body: unknown;
+    try { body = JSON.parse(input.text); } catch { body = null; }
     if (!isJsonObject(body)) {
       return NextResponse.json({ status: "failed", errorMessage: "Invalid request body" }, { status: 400 });
     }

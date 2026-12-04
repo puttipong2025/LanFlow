@@ -1,3 +1,4 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import type { RubberBill } from "@/types";
 import { calculateRubberBill } from "@/lib/rubber-bills/calculations";
 
@@ -40,6 +41,7 @@ export function mapRubberBillFeedRow(row: any): RubberBill {
   });
 
   return {
+    ...(row.currency_payment ? { currencyPayment: row.currency_payment } : {}),
     id: row.row_kind === "approval_create" ? row.work_identity : row.id,
     clientTempId: row.client_temp_id ?? row.id,
     localBillNo: row.local_bill_no,
@@ -53,6 +55,7 @@ export function mapRubberBillFeedRow(row: any): RubberBill {
     customerId: row.customer_id ?? null,
     customerName: row.customer_name ?? "",
     billType: row.bill_type === "weighing" ? "บิลเครื่องชั่งเล็ก" : row.bill_type,
+    productType: readPurchaseProduct(row.product_type),
     deductWeight: Number(row.deduct_weight ?? 0),
     weight: Number(row.weight ?? 0),
     netWeight: Number(row.net_weight ?? fallback.netWeight),

@@ -1,4 +1,6 @@
 "use client";
+import { purchaseProductLabel } from "@/lib/purchase-product";
+
 
 import { useEffect, useState } from "react";
 import { Eye, EyeOff, Loader2, Search } from "lucide-react";
@@ -10,6 +12,7 @@ import type { MoneyTransferItem } from "@/types";
 
 const BLOCK_LABELS: Record<string, string> = {
   SOURCE_ALREADY_USED: "อยู่ในรายการโอนแล้ว",
+  KIP_PAYMENT_CONFIRMED: "ยืนยันจ่ายกีบแล้ว ต้องแก้การจ่ายและอนุมัติก่อนโอนบาท",
   REPORT_LOCKED: "ล็อกโดยรายงาน",
   PENDING_APPROVAL: "รออนุมัติ",
   NOT_SYNCED: "ยังไม่ซิงก์",
@@ -49,7 +52,7 @@ export function ItemPicker({
   return (
     <div className="rounded-lg border border-leaf/20 bg-leaf/5 p-3">
       <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm font-semibold text-ink">เลือกบิลยาง</p>
+        <p className="text-sm font-semibold text-ink">เลือกบิลยางพารา / หัวมัน / มันแห้ง</p>
         <label className="relative block">
           <span className="sr-only">ค้นหาแหล่งจ่าย</span>
           <Search aria-hidden="true" size={16} className="absolute left-3 top-3 text-ink/40" />
@@ -94,7 +97,7 @@ export function ItemPicker({
                           deductedAmount: row.deductedAmount, netPayableAmount: row.amount,
                         })} className="size-5 accent-leaf" />
                     </td>
-                    <td className="px-3 py-2 font-mono font-semibold">{row.sourceNumber}</td>
+                    <td className="px-3 py-2 font-mono font-semibold">{row.sourceNumber}<span className="block text-xs font-normal text-ink/60">{purchaseProductLabel(row.productType)}</span></td>
                     <td className="px-3 py-2">{row.customerName ?? "—"}</td>
                     <td className="px-3 py-2 text-ink/60">{row.sourceDate ?? row.licensePlate ?? "—"}</td>
                     <td className="px-3 py-2 text-right font-semibold tabular-nums text-river">{formatCurrency(row.amount)}</td>

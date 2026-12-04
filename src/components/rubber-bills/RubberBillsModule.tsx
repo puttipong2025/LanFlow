@@ -1,5 +1,7 @@
+import { usePurchaseCopy, usePurchaseProduct } from "@/lib/purchase-product-context";
 import { Clock3, FileScan, Hash, PackagePlus, Plus, Ticket } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { RubberPaymentDialog } from "./RubberPaymentDialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -74,12 +76,18 @@ export function RubberBillsModule({
   ocrQueue: ReturnType<typeof useRubberBillOcrQueue>;
   requestBranchCreate: RequestBranchCreate;
 }) {
+  const copy = usePurchaseCopy();
+  const product = usePurchaseProduct();
+
   const queryClient = useQueryClient();
   const pdfShare = useSharePdf();
+  const [paymentBill, setPaymentBill] = useState<RubberBill | null>(null), [paymentDraft, setPaymentDraft] = useState(false);
+  const [paymentReceiptIntent, setPaymentReceiptIntent] = useState<{ clientId: string; command: string; revision: number; scope: string } | null>(null);
+  const lastPaymentReceipt = useRef<string | null>(null);
   const queuePrintRef = useRef(handlePrint);
-  queuePrintRef.current = handlePrint;
+  queuePrintRef.current = async (bill, current = () => true, acceptedLocal = false) => { if (selectedLocation.kipSettings?.visible && !bill.currencyPayment) { if (current()) { setPaymentDraft(false); setPaymentBill(bill); } return; } await handlePrint(bill, current, acceptedLocal); };
   useEffect(() => registerRubberQueuePrinter(profile.id, selectedLocation.id,
-    (bill, current) => queuePrintRef.current(bill, current, true), pdfShare.isBusy), [profile.id, selectedLocation.id, pdfShare.isBusy]);
+    (bill, current) => queuePrintRef.current(bill, current, true), pdfShare.isBusy, product), [profile.id, selectedLocation.id, pdfShare.isBusy, product]);
   const canManageApprovals = canApproveRubberBills(profile);
   const { settings: approvalSettings, refreshSettings: refreshApprovalSettings } = useRubberBillApprovals({
     locationId: selectedLocation.id,
@@ -92,7 +100,7 @@ export function RubberBillsModule({
   );
   const { customers, isLoading: customersLoading, error: customersError } = useCustomers();
   const isOnline = useOnlineStatus();
-  const { policyStatus, refreshPolicy, resetPolicy, refreshPolicyBeforeOpeningBill } = useRubberBillPolicyGate(`${profile.id}:${selectedLocation.id}`, isOnline, refreshApprovalSettings);
+  const { policyStatus, refreshPolicy, resetPolicy, refreshPolicyBeforeOpeningBill } = useRubberBillPolicyGate(`${profile.id}:${selectedLocation.id}:${product}`, isOnline, refreshApprovalSettings);
   const [billsView, setBillsView] = useState<"purchase" | "wex">("purchase");
   const [mode, setMode] = useState<RubberBillListMode>("latest");
   const [documentStatus, setDocumentStatus] = useState<RubberBillDocumentStatus>("any");
@@ -105,6 +113,20 @@ export function RubberBillsModule({
     search: debouncedSearch,
   });
   const workCounts = useRubberBillWorkCounts(profile.id, selectedLocation.id);
+  const currentPaymentBill = paymentBill?.locationId === selectedLocation.id
+    ? paymentDraft ? paymentBill : list.bills.find(row => row.clientTempId === paymentBill.clientTempId) ?? paymentBill : null;
+  useEffect(() => {
+    if (!paymentReceiptIntent || paymentReceiptIntent.scope !== `${profile.id}:${selectedLocation.id}:${product}`) return;
+    const bill = list.bills.find(row => row.clientTempId === paymentReceiptIntent.clientId);
+    if (!bill) return;
+    if (bill.approvalPending || bill.syncStatus === "failed" || bill.syncStatus === "conflict") { setPaymentReceiptIntent(null); return; }
+    if (bill.syncStatus !== "synced" || bill.revisionNo !== paymentReceiptIntent.revision || bill.idempotencyKey !== paymentReceiptIntent.command) return;
+    setPaymentReceiptIntent(null);
+    if (lastPaymentReceipt.current === paymentReceiptIntent.command) return;
+    lastPaymentReceipt.current = paymentReceiptIntent.command;
+    const navigation = navigationScopeRef.current;
+    void queuePrintRef.current(bill, () => navigationScopeRef.current === navigation);
+  }, [list.bills, paymentReceiptIntent, product, profile.id, selectedLocation.id]);
   const pendingApprovalCount = workCounts.data?.pendingApproval ?? 0;
 
   const { retrySyncEvent, isRetrying } = usePerRecordSyncRetry(selectedLocation.id, profile.id);
@@ -143,6 +165,7 @@ export function RubberBillsModule({
     navigationInFlightRef.current = false;
     setPendingTargetPage(null);
     setPage(1);
+    setPaymentBill(null); setPaymentDraft(false); setPaymentReceiptIntent(null);
   }, [profile.id, selectedLocation.id]);
 
   useEffect(() => {
@@ -246,12 +269,12 @@ export function RubberBillsModule({
         const receipt = resolveRubberBillReceiptForPrint(bill, snapshot, isOnline);
         return {
           html: renderRubberBillReceiptHtml(receipt),
-          filename: receiptPdfFilename("LanFlow-rubber-bill", receipt.referenceNo),
+          filename: receiptPdfFilename(`LanFlow-${product}-bill`, receipt.referenceNo),
         };
       }, canHandoff);
       if (!current()) return;
       if (delivery === "shared") {
-        toast.success("แชร์ PDF ใบรับซื้อยางแล้ว");
+        toast.success(copy("แชร์ PDF ใบรับซื้อยางแล้ว"));
       } else if (delivery === "downloaded") {
         toast.success("แชร์บนอุปกรณ์นี้ไม่ได้ จึงดาวน์โหลด PDF แทน");
       }
@@ -432,9 +455,9 @@ export function RubberBillsModule({
 
   return (
     <section className="space-y-4">
-      <div role="tablist" aria-label="ประเภทเอกสารในโมดูลบิลยาง" className="flex flex-wrap gap-2 rounded-md border border-black/10 bg-white p-2 shadow-panel">
+      <div role="tablist" aria-label={copy("ประเภทเอกสารในโมดูลบิลยาง")} className="flex flex-wrap gap-2 rounded-md border border-black/10 bg-white p-2 shadow-panel">
         {([
-          ["purchase", "บิลรับซื้อยาง"],
+          ["purchase", copy("บิลรับซื้อยาง")],
           ["wex", "บิลรถส่งออก (WEX)"],
         ] as const).map(([value, label]) => (
           <button
@@ -464,12 +487,13 @@ export function RubberBillsModule({
       <div className="flex flex-col items-start gap-3 rounded-md border border-black/10 bg-white p-4 shadow-panel">
         <div className="flex w-full flex-wrap items-start gap-2">
           <div className="min-w-0">
-            <h2 className="text-balance text-lg font-bold text-ink">รายการบิลยาง · {selectedLocation.name}</h2>
+            <h2 className="text-balance text-lg font-bold text-ink">{copy("รายการบิลยาง ·")}{selectedLocation.name}</h2>
             <p className="text-pretty text-sm text-ink/60">ค้นหาและจัดการบิลของสาขาที่เลือก</p>
           </div>
           <RubberCentralQueueStatus key={`${profile.id}:${selectedLocation.id}`} ownerUserId={profile.id} locationId={selectedLocation.id} locationName={selectedLocation.name}
             onCorrect={(bill) => { setEditingBill(bill); setModalOpen(true); void refreshPolicy(); }} />
         </div>
+        {product === "rubber" && <>
         <input
           ref={ocrFileInputRef}
           type="file"
@@ -488,7 +512,7 @@ export function RubberBillsModule({
         <button
           type="button"
           disabled={!isOnline}
-          title={isOnline ? "อ่านรูปใบชั่งเพื่อเพิ่มเป็นบิลยาง" : "อ่านใบชั่งใช้ได้เมื่อออนไลน์เท่านั้น"}
+          title={isOnline ? copy("อ่านรูปใบชั่งเพื่อเพิ่มเป็นบิลยาง") : "อ่านใบชั่งใช้ได้เมื่อออนไลน์เท่านั้น"}
           onClick={() => ocrFileInputRef.current?.click()}
           className="focus-ring relative flex h-10 items-center justify-center gap-2 rounded-md bg-river px-3 text-sm font-semibold text-white hover:bg-river/90 disabled:cursor-not-allowed disabled:bg-slate-300"
         >
@@ -500,7 +524,9 @@ export function RubberBillsModule({
             </span>
           )}
         </button>
+        </>}
         <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+          {product === "rubber" && <>
            <button
             type="button"
             onClick={() => deviceId ? setQueueModalOpen(true) : toast.error("อุปกรณ์นี้ไม่อนุญาตให้เก็บคิวชั่ง จึงยังไม่สามารถเปิดบัตรคิวได้")}
@@ -525,25 +551,24 @@ export function RubberBillsModule({
             <Clock3 size={17} />
             จับเวลา
           </button>
+          </>}
           <button
             type="button"
             onClick={() => void openBranchReceipt()}
             disabled={!isOnline}
-            title={isOnline ? "เลือกรายการส่งออกยางจากต่างสาขาหรือสาขาปัจจุบัน" : "รับยางจากสาขาใช้ได้เมื่อออนไลน์เท่านั้น"}
+            title={isOnline ? copy("เลือกรายการส่งออกยางจากต่างสาขาหรือสาขาปัจจุบัน") : copy("รับยางจากสาขาใช้ได้เมื่อออนไลน์เท่านั้น")}
             className="focus-ring flex h-10 items-center justify-center gap-2 rounded-md bg-river px-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             <PackagePlus size={18} />
-            รับยางจากสาขา
-          </button>
+            {copy("รับยางจากสาขา")}</button>
           <button
             type="button"
             onClick={() => void openAdd()}
             className="focus-ring flex h-10 w-full items-center justify-center gap-2 rounded-md bg-leaf px-4 text-sm font-semibold text-white sm:w-auto"
           >
             <Plus size={18} />
-            เพิ่มบิลยาง
-          </button>
-          {(ocrQueue.countByLocation[selectedLocation.id] ?? 0) > 0 && (
+            {copy("เพิ่มบิลยาง")}</button>
+          {product === "rubber" && (ocrQueue.countByLocation[selectedLocation.id] ?? 0) > 0 && (
             <button type="button" onClick={() => setOcrQueueModalOpen(true)} className="focus-ring h-10 rounded-md border border-river/30 bg-white px-3 text-sm font-semibold text-river hover:bg-river/5">
               ดูคิว OCR
             </button>
@@ -553,7 +578,7 @@ export function RubberBillsModule({
 
       <section className="rounded-md border border-black/10 bg-white p-4 shadow-panel">
         <div className="mb-4 space-y-3">
-          <div className="flex flex-wrap gap-2" aria-label="ตัวกรองงานบิลยาง">
+          <div className="flex flex-wrap gap-2" aria-label={copy("ตัวกรองงานบิลยาง")}>
             {([
               ["latest", "รายการล่าสุด", 0],
               ["unpriced", "ยังไม่กำหนดราคา", workCounts.data?.unpriced ?? 0],
@@ -586,12 +611,12 @@ export function RubberBillsModule({
               pageSize={pageSize}
               onPageSizeChange={(size) => handlePageSize(String(size))}
             />
-              <label className="flex items-center gap-2 text-sm font-semibold text-ink">
+              <label className="flex min-w-0 items-center gap-2 text-sm font-semibold text-ink">
                 สถานะเอกสาร
                 <select
                   value={documentStatus}
                   onChange={(event) => selectDocumentStatus(event.target.value as RubberBillDocumentStatus)}
-                  className="focus-ring h-10 rounded-md border border-black/20 bg-white px-3"
+                  className="focus-ring h-10 min-w-0 flex-1 rounded-md border border-black/20 bg-white px-3"
                 >
                   <option value="any">ไม่จำกัดสถานะ (ในข้อมูลที่โหลด)</option>
                   <option value="editable">แก้ไขได้</option>
@@ -612,7 +637,7 @@ export function RubberBillsModule({
         </div>
         {list.error && (
           <p role="alert" className="mb-3 rounded-md bg-red-50 px-3 py-2 text-sm font-semibold text-danger">
-            {list.error instanceof Error ? list.error.message : "โหลดรายการบิลยางไม่สำเร็จ"}
+            {list.error instanceof Error ? list.error.message : copy("โหลดรายการบิลยางไม่สำเร็จ")}
           </p>
         )}
         {!isOnline && (
@@ -621,7 +646,7 @@ export function RubberBillsModule({
           </p>
         )}
         {list.isLoading && (
-          <p role="status" className="mb-3 text-sm text-ink/60">กำลังโหลดรายการบิลยาง...</p>
+          <p role="status" className="mb-3 text-sm text-ink/60">{copy("กำลังโหลดรายการบิลยาง...")}</p>
         )}
         <RubberBillsTable
           bills={filteredBills}
@@ -633,6 +658,7 @@ export function RubberBillsModule({
           onDelete={confirmDelete}
           deletingBillId={deletingBillId}
           onPrint={handlePrint}
+          onPayment={selectedLocation.kipSettings?.visible ? bill => { setPaymentDraft(false); setPaymentBill(bill); } : undefined}
           getActionBlockReason={getActionBlockReason}
           getPrintBlockReason={getPrintBlockReason}
           onRetry={retryFailedSync}
@@ -680,6 +706,7 @@ export function RubberBillsModule({
           onClose={closeBillModal}
           onSave={async (bill) => {
             if (policyStatus !== "ready") return false;
+            if (editingBill?.currencyPayment && bill.netTotal !== editingBill.netTotal) { setPaymentDraft(true); setPaymentBill(bill); setModalOpen(false); return true; }
             try {
               const isCreating = !editingBill;
               const savedBill = await (editingBill ? updateBill(bill) : addBill(bill));
@@ -687,8 +714,9 @@ export function RubberBillsModule({
               setOcrReviewItem(null);
               setModalOpen(false);
               if (isCreating) setPage(1);
-              if (savedBill.immediatePdfBill) printAcceptedRubberReceipt(profile.id, selectedLocation.id, savedBill.immediatePdfBill);
-              else if (savedBill.netTotal > 0 && !savedBill.approvalPending && !savedBill.serverSubmissionAttempted && (isCreating || savedBill.syncStatus === "synced")) {
+              if (selectedLocation.kipSettings?.visible && savedBill.netTotal > 0) { setPaymentDraft(false); setPaymentBill(savedBill); }
+              else if (savedBill.immediatePdfBill) printAcceptedRubberReceipt(profile.id, selectedLocation.id, savedBill.immediatePdfBill);
+              else if (!selectedLocation.kipSettings?.visible && savedBill.netTotal > 0 && !savedBill.approvalPending && !savedBill.serverSubmissionAttempted && (isCreating || savedBill.syncStatus === "synced")) {
                 void handlePrint(savedBill);
               }
               return true;
@@ -698,7 +726,11 @@ export function RubberBillsModule({
           }}
         />
       )}
-      {ocrQueueModalOpen && (
+      {currentPaymentBill && <RubberPaymentDialog key={`${currentPaymentBill.clientTempId}:${currentPaymentBill.revisionNo}`} bill={currentPaymentBill} location={selectedLocation} blockReason={getActionBlockReason(paymentDraft ? list.bills.find(row => row.clientTempId === currentPaymentBill.clientTempId) ?? currentPaymentBill : currentPaymentBill)} onClose={() => { setPaymentBill(null); setPaymentDraft(false); }} onSave={async changed => {
+        const saved = await updateBill(changed), command = "committedLocalEvent" in saved ? saved.committedLocalEvent?.payload.idempotencyKey : undefined;
+        if (command) setPaymentReceiptIntent({ clientId: changed.clientTempId, command, revision: changed.revisionNo + 1, scope: `${profile.id}:${selectedLocation.id}:${product}` });
+      }} />}
+      {product === "rubber" && ocrQueueModalOpen && (
         <RubberBillOcrQueueModal
           locationId={selectedLocation.id}
           items={ocrQueue.items.filter((item) => item.locationId === selectedLocation.id)}
@@ -710,18 +742,18 @@ export function RubberBillsModule({
         />
       )}
 
-      {appointmentModalOpen && (
+      {product === "rubber" && appointmentModalOpen && (
         <WeighingAppointmentModal
           locationId={selectedLocation.id}
           onClose={() => setAppointmentModalOpen(false)}
         />
       )}
 
-      {customQueueModalOpen && (
+      {product === "rubber" && customQueueModalOpen && (
         <CustomWeighingQueueModal onClose={() => setCustomQueueModalOpen(false)} />
       )}
 
-      {queueModalOpen && deviceId && (
+      {product === "rubber" && queueModalOpen && deviceId && (
         <WeighingQueueModal
           deviceId={deviceId}
           locationId={selectedLocation.id}
@@ -744,7 +776,7 @@ export function RubberBillsModule({
               locationId: selectedLocation.id,
             }, { throwOnError: true });
             setBranchReceiptModalOpen(false);
-            toast.success(`รับยางเข้าสาขาแล้ว · บิล ${result.billNo}`);
+            toast.success(copy(`รับยางเข้าสาขาแล้ว · บิล ${result.billNo}`));
           }}
         />
       )}

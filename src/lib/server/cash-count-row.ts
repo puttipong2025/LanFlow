@@ -1,5 +1,6 @@
 export function mapCashCount(row: Record<string, any>) {
   return {
+    systemBalanceKip: Number(row.system_balance_kip ?? 0), actualTotalKip: Number(row.actual_total_kip ?? 0), differenceTotalKip: Number(row.difference_total_kip ?? 0),
     id: row.id, reportNo: row.count_no, locationId: row.location_id,
     cutoffAt: row.cutoff_at, actualTotal: Number(row.actual_total),
     accountBalance: Number(row.account_balance), countedTotal: Number(row.counted_total),

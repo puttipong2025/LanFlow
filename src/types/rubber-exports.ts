@@ -24,6 +24,7 @@ export type RubberExportItem = {
 };
 
 export type RubberExportSummary = {
+  productType?: "rubber" | "cassava" | "dried_cassava";
   id: string;
   exportNo: string;
   locationId: string;

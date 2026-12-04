@@ -52,6 +52,7 @@ export function isRubberQueueDraft(value: unknown): value is {
 }
 
 export interface RubberQueueRow {
+  productType?: "rubber" | "cassava" | "dried_cassava";
   commandId: string;
   actorUserId: string;
   locationId: string;
@@ -71,7 +72,7 @@ export interface RubberQueueRow {
 
 export function isRubberQueueRow(value: unknown): value is RubberQueueRow {
   if (!isJsonObject(value)) return false;
-  return isUuid(value.commandId) && isUuid(value.actorUserId) && isUuid(value.locationId)
+  return (value.productType === undefined || value.productType === "cassava" || value.productType === "dried_cassava") && isUuid(value.commandId) && isUuid(value.actorUserId) && isUuid(value.locationId)
     && isBoundedQueueText(value.clientTempId, 512) && value.clientTempId.length > 0
     && (value.reference === undefined || isBoundedQueueText(value.reference, 128))
     && typeof value.action === "string" && ["create", "update", "delete", "approve", "cancel"].includes(value.action)

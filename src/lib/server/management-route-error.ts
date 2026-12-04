@@ -1,3 +1,4 @@
+import { purchaseProductIssue } from "@/lib/purchase-product";
 import { NextResponse } from "next/server";
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
 
@@ -8,6 +9,8 @@ export { isUuid, isJsonObject, isIsoTimestamp, isNonNegativePostgresInteger, isS
 export function managementErrorResponse(error: ErrorLike, fallback: string) {
   const locked = cashCountLockResponse(error?.message); if (locked) return locked;
   const message = error?.message ?? "";
+  const issue = purchaseProductIssue(message);
+  if (issue) return NextResponse.json({ errorMessage: issue.message }, { status: 409 });
   const known = error?.code === "P0001" ? [
     { prefix: "FORBIDDEN:", status: 403 },
     { prefix: "RUBBER_CONTROL_INVALID:", status: 400 },

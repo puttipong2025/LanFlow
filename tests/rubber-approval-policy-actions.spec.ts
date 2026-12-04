@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 
@@ -37,7 +38,7 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
     if (type === lock && action === "lock") invoke = () => props.onChange!(true);
     return {};
   };
-  const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberApprovalPolicyPanel")>("src/components/rubber-bills/RubberApprovalPolicyPanel.tsx", {
+  const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberApprovalPolicyPanel")>("src/components/rubber-bills/RubberApprovalPolicyPanel.tsx", purchaseContextDependencies({
     "react/jsx-runtime": { jsx, jsxs: jsx },
     react: {
       useRef: (initial: unknown) => refs[refIndex++] ?? (refs[refIndex - 1] = { current: initial }),
@@ -62,7 +63,7 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
         refetch: async () => { refreshes++; await held; return {}; },
       }),
     },
-  }, { requestAnimationFrame: noop });
+  }), { requestAnimationFrame: noop });
   const render = () => {
     stateIndex = 0; refIndex = 0; inputs = []; submit = undefined;
     module.RubberApprovalPolicyPanel({ locations: [{ id: locationId, name: "Branch", active: true, code: "T" }], locationsLoading: false, locationsError: null, dateRule: null, profile: { id: "owner", role: "super_admin" } });

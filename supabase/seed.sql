@@ -2554,7 +2554,18 @@ WHERE p."name" IN ('น้ำกรดตราเสือไฟท์', 'น�
 
 INSERT INTO "public"."rubber_bill_approval_settings" ("id", "edit_window_minutes", "max_price_allowance")
 VALUES (true, 30, 0)
-ON CONFLICT ("id") DO NOTHING;
+ON CONFLICT ("id", "product_type") DO NOTHING;
+
+-- Restore the unconfigured product row after the profile cascade, without copying rubber prices.
+INSERT INTO public.rubber_bill_approval_settings
+  (id,product_type,product_ready,central_price,configured_price,max_price_allowance,ungrouped_price_allowance,
+   admin_approval_allowance,edit_window_minutes,non_current_date_requires_approval,price_allowance_auto_reset_enabled,
+   central_price_updated_by_name,ungrouped_updated_by_name)
+SELECT true,products.product_type,false,0,0,0,0,0,edit_window_minutes,non_current_date_requires_approval,
+  price_allowance_auto_reset_enabled,'ยังไม่ตั้งค่า','ยังไม่ตั้งค่า'
+FROM public.rubber_bill_approval_settings root cross join (values('cassava'),('dried_cassava')) products(product_type)
+WHERE root.id=true AND root.product_type='rubber'
+ON CONFLICT (id,product_type) DO NOTHING;
 
 -- TRUNCATE profiles CASCADE also removes the cache singleton through updated_by.
 INSERT INTO "public"."business_cache_settings" ("id")

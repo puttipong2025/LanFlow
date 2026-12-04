@@ -139,14 +139,6 @@ test("time/payroll actionable badges follow the employee primary branch and appr
     );
     return Number(row?.item_count ?? 0);
   };
-  const readTelegramTimeCount = async () => {
-    const { data, error } = await service.rpc("get_telegram_badge_counts");
-    expect(error).toBeNull();
-    const row = data?.find(
-      (item: { badge_key: string }) => item.badge_key === "time_tracking_approval_pending",
-    );
-    return Number(row?.item_count ?? 0);
-  };
   const transactionId = crypto.randomUUID();
   const slipId = crypto.randomUUID();
 
@@ -169,7 +161,6 @@ test("time/payroll actionable badges follow the employee primary branch and appr
       .eq("id", adminId)).error).toBeNull();
     const targetBaseline = await readTimeCount(targetLocationId);
     const otherBaseline = otherLocation ? await readTimeCount(otherLocation.id) : null;
-    const telegramBaseline = await readTelegramTimeCount();
 
     const transaction = await service.from("financial_transactions").insert({
       id: transactionId,
@@ -193,7 +184,6 @@ test("time/payroll actionable badges follow the employee primary branch and appr
     if (otherLocation && otherBaseline !== null) {
       expect(await readTimeCount(otherLocation.id)).toBe(otherBaseline);
     }
-    expect(await readTelegramTimeCount()).toBe(telegramBaseline + 2);
 
     expect((await service
       .from("profiles")

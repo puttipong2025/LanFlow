@@ -16,6 +16,7 @@ export type ReportSummary = ReportHeader & {
 };
 
 export type ReportLedgerRow = {
+  incomeBaht?: number; expenseBaht?: number; incomeKip?: number; expenseKip?: number;
   date: string;
   number: string;
   type: "income" | "expense";
@@ -32,6 +33,7 @@ export type ReportDetails = {
     customer: string;
     customerGroup: "trader" | "farmer" | "branch_receipt";
     billType: string;
+    productType?: "rubber" | "cassava" | "dried_cassava";
     netWeight: number;
     averagePrice: number;
     rubberValue: number;

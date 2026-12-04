@@ -1,0 +1,126 @@
+<style>
+#kip-purchase-payment-preview { --k-bg:light-dark(#fff,#202b28);--k-text:light-dark(#203028,#edf3f0);--k-sub:light-dark(#586c62,#aec2b7);--k-field:light-dark(#edf3f0,#293933);--k-line:light-dark(#d7e5df,#465b50);--k-green:light-dark(#2f7d5c,#7bd4ac);--k-blue:light-dark(#3d73a3,#99c7f0);--k-on-blue:light-dark(#fff,#112b40);--k-bad:light-dark(#a94f45,#ffa699);font:14px/1.5 Tahoma,'Noto Sans Thai',sans-serif;color:var(--k-text); }
+#kip-purchase-payment-preview * { box-sizing:border-box; }
+#kip-purchase-payment-preview [hidden] { display:none!important; }
+#kip-purchase-payment-preview button,#kip-purchase-payment-preview input,#kip-purchase-payment-preview select { font:inherit; }
+#kip-purchase-payment-preview button { border:1px solid var(--k-line);border-radius:8px;background:var(--k-bg);color:var(--k-text);padding:9px 13px;min-height:44px; }
+#kip-purchase-payment-preview button:disabled { opacity:.45;cursor:not-allowed; }
+#kip-purchase-payment-preview .k-primary { background:var(--k-blue);color:var(--k-on-blue);border-color:var(--k-blue);font-weight:700; }
+#kip-purchase-payment-preview .k-green { color:var(--k-green);border-color:var(--k-green); }
+#kip-purchase-payment-preview .k-small { font-size:12px;color:var(--k-sub); }
+#kip-purchase-payment-preview .k-preview-controls { display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding-bottom:12px; }
+#kip-purchase-payment-preview .k-preview-controls label { display:flex;align-items:center;gap:7px; }
+#kip-purchase-payment-preview .k-preview-controls input { accent-color:var(--k-green);width:18px;height:18px; }
+#kip-purchase-payment-preview select { min-width:0;max-width:100%;background:var(--k-bg);color:var(--k-text);border:1px solid var(--k-line);border-radius:6px;padding:7px;min-height:40px; }
+#kip-purchase-payment-preview .k-bill { border:1px solid var(--k-line);background:var(--k-bg);border-radius:12px;padding:17px 18px; }
+#kip-purchase-payment-preview .k-bill-top { display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap; }
+#kip-purchase-payment-preview .k-bill-top strong { display:block;font-size:16px; }
+#kip-purchase-payment-preview .k-bill-actions { display:flex;gap:8px;flex-wrap:wrap;margin-top:14px; }
+#kip-purchase-payment-preview .k-dialog { background:var(--k-bg);border:1px solid var(--k-line);border-radius:13px;margin-top:16px;overflow:hidden;box-shadow:0 8px 25px light-dark(#20302812,#0003); }
+#kip-purchase-payment-preview .k-dialog-head { padding:17px 19px 13px;border-bottom:1px solid var(--k-line);display:flex;align-items:flex-start;gap:12px;justify-content:space-between; }
+#kip-purchase-payment-preview h2 { margin:0;font-size:19px; }
+#kip-purchase-payment-preview .k-close { padding:4px 13px;min-height:38px; }
+#kip-purchase-payment-preview .k-body { padding:17px 19px; }
+#kip-purchase-payment-preview .k-options { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px; }
+#kip-purchase-payment-preview .k-options button { text-align:left;padding:15px 13px; }
+#kip-purchase-payment-preview .k-options strong { display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:15px; }
+#kip-purchase-payment-preview .k-options .k-small { display:block; }
+#kip-purchase-payment-preview .k-flags { display:inline-flex;align-items:center;gap:4px;flex-shrink:0; }
+#kip-purchase-payment-preview .k-flag { display:inline-block;position:relative;width:24px;height:16px;flex:0 0 auto;overflow:hidden;border-radius:2px; }
+#kip-purchase-payment-preview .k-flag-th { background:linear-gradient(to bottom,#a51931 0 16.6667%,#f4f5f8 16.6667% 33.3333%,#2d2a4a 33.3333% 66.6667%,#f4f5f8 66.6667% 83.3333%,#a51931 83.3333% 100%); }
+#kip-purchase-payment-preview .k-flag-la { background:linear-gradient(to bottom,#ce1126 0 25%,#002868 25% 75%,#ce1126 75% 100%); }
+#kip-purchase-payment-preview .k-flag-la::after { content:'';position:absolute;width:8px;height:8px;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:#fff; }
+#kip-purchase-payment-preview .k-context { background:var(--k-field);padding:11px 13px;border-radius:8px;margin-bottom:16px; }
+#kip-purchase-payment-preview .k-line { display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:4px 0; }
+#kip-purchase-payment-preview .k-line>:last-child { text-align:right;font-variant-numeric:tabular-nums; }
+#kip-purchase-payment-preview .k-input-grid { display:grid;grid-template-columns:1fr 1fr;gap:17px;align-items:end; }
+#kip-purchase-payment-preview .k-input-grid label { display:block;margin-bottom:6px; }
+#kip-purchase-payment-preview input[type=number] { display:block;min-height:44px;padding:10px 12px;border:1px solid var(--k-line);border-radius:8px;background:var(--k-bg);color:var(--k-text);width:100%;min-width:0; }
+#kip-purchase-payment-preview .k-rate { padding:10px 0;font-variant-numeric:tabular-nums; }
+#kip-purchase-payment-preview .k-payment { border:1px solid var(--k-line);padding:13px 14px;border-radius:8px;margin-top:16px; }
+#kip-purchase-payment-preview .k-payment h3 { font-size:14px;margin:0 0 6px; }
+#kip-purchase-payment-preview .k-payment .k-line { font-size:19px; }
+#kip-purchase-payment-preview .k-routes { margin-top:16px;padding:12px 14px;background:var(--k-field);border-radius:8px; }
+#kip-purchase-payment-preview .k-routes>strong { display:block;margin-bottom:4px; }
+#kip-purchase-payment-preview .k-foot { padding:12px 19px;border-top:1px solid var(--k-line);display:flex;justify-content:space-between;align-items:center;gap:12px; }
+#kip-purchase-payment-preview .k-message { margin:11px 0 0;font-size:12px;color:var(--k-green); }
+#kip-purchase-payment-preview .k-error { margin:10px 0 0;color:var(--k-bad);font-size:12px; }
+#kip-purchase-payment-preview details { margin-top:10px;font-size:12px;color:var(--k-sub); }
+@media(max-width:510px){#kip-purchase-payment-preview .k-options,#kip-purchase-payment-preview .k-input-grid{grid-template-columns:1fr;}#kip-purchase-payment-preview .k-bill,#kip-purchase-payment-preview .k-body,#kip-purchase-payment-preview .k-dialog-head{padding:14px;}#kip-purchase-payment-preview .k-foot{padding:12px 14px;}#kip-purchase-payment-preview .k-payment .k-line{font-size:17px;}#kip-purchase-payment-preview .k-preview-controls label{flex-wrap:wrap;} }
+</style>
+<div id="kip-purchase-payment-preview" class="viz-dotted-background">
+  <div class="k-small">ตัวอย่าง UI การจ่าย · ข้อมูลและอัตราสมมติ · ไม่มีการบันทึกเงินจริง</div>
+  <div class="k-preview-controls k-small" aria-label="สภาพตัวอย่าง">
+    <label><input id="k-enabled" type="checkbox" checked>สวิตช์กีบเมื่อโหลดหน้า</label>
+    <label>สถานะบิล <select id="k-status"><option value="ready">แก้บิลได้</option><option value="pending">รอซิงก์</option><option value="report">ล็อกโดยรายงาน</option><option value="offline">ออฟไลน์ · บิลซิงก์แล้ว</option></select></label>
+  </div>
+  <section class="k-bill" aria-label="บิลรับซื้อที่เปิดอยู่">
+    <div class="k-bill-top"><div><strong>R-DEMO-0001 · บิลยาง</strong><span class="k-small">ลูกค้าตัวอย่าง · ยอดสุทธิ 10,000.00 บาท</span></div><button id="k-save" type="button" class="k-primary">บันทึกบิล</button></div>
+    <div class="k-bill-actions"><button id="k-open" class="k-green" type="button">การจ่าย</button></div>
+    <div id="k-bill-reason" class="k-error" role="status" hidden></div>
+    <p id="k-legacy-message" class="k-message" role="status" hidden></p>
+  </section>
+  <section id="k-dialog" class="k-dialog" aria-label="ตัวเลือกใบรับซื้อ">
+    <header class="k-dialog-head"><div><h2 id="k-title">เลือกวิธีจ่าย</h2><div class="k-small">R-DEMO-0001 · ลูกค้าตัวอย่าง</div></div><button id="k-close" class="k-close" type="button" aria-label="ปิดหน้าต่าง">×</button></header>
+    <div class="k-body">
+      <div class="k-context"><div class="k-line"><span>ยอดสุทธิบิล</span><strong>10,000.00 บาท</strong></div><div class="k-line k-small"><span>วิธีจ่ายปัจจุบัน</span><strong id="k-current">บาททั้งหมด</strong></div></div>
+      <div id="k-menu" class="k-options">
+        <button id="k-baht-only" class="k-green" type="button"><strong><span class="k-flags" aria-hidden="true"><span class="k-flag k-flag-th"></span></span>จ่ายบาท</strong><span class="k-small">ชำระทั้งหมดเป็นบาท</span></button>
+        <button id="k-mixed" class="k-green" type="button"><strong><span class="k-flags" aria-hidden="true"><span class="k-flag k-flag-th"></span><span class="k-flag k-flag-la"></span></span>จ่ายผสม</strong><span class="k-small">กำหนดส่วนบาทและกีบ</span></button>
+        <button id="k-kip" class="k-green" type="button"><strong><span class="k-flags" aria-hidden="true"><span class="k-flag k-flag-la"></span></span>จ่ายกีบ</strong><span class="k-small">ชำระทั้งหมดเป็นกีบ</span></button>
+      </div>
+      <div id="k-form" hidden>
+        <div id="k-input-grid" class="k-input-grid"><div id="k-baht-field"><label for="k-baht">เงินบาทที่จ่าย</label><input id="k-baht" type="number" value="4000" min="0" max="9999.99" step="0.01" inputmode="decimal"></div><div><div>อัตราประจำรายการ</div><div class="k-rate"><strong>1 บาท = 600 กีบ</strong></div></div></div>
+        <div class="k-payment" aria-live="polite"><h3>จ่ายจริงให้ลูกค้า</h3><div id="k-baht-line" class="k-line"><span>เงินบาท</span><strong id="k-baht-total">4,000.00 บาท</strong></div><div id="k-kip-line" class="k-line"><span>เงินกีบ</span><strong id="k-kip-total">3,600,000 กีบ</strong></div></div>
+        <details id="k-conversion"><summary>รายละเอียดการแปลงและปัดเศษ</summary><div class="k-line"><span>กีบก่อนปัด</span><span id="k-before"></span></div><div class="k-line"><span>ส่วนต่างปัดเศษ</span><span id="k-rounding"></span></div></details>
+        <div id="k-input-error" class="k-error" role="alert" hidden>กรอกเงินบาทตั้งแต่ 0 และต่ำกว่า 10,000 บาท</div>
+      </div>
+      <p id="k-lock-reason" class="k-error" role="status" hidden></p>
+      <p id="k-action-message" class="k-message" role="status" hidden></p>
+    </div>
+    <footer id="k-foot" class="k-foot" hidden><button id="k-back" type="button">ย้อนกลับ</button><button id="k-confirm" class="k-primary" type="button">ยืนยันจ่ายผสม</button></footer>
+  </section>
+  <section class="k-routes" aria-label="ผลเงินของบิลนี้"><strong>ยอดของบิลนี้ในแต่ละหน้า</strong><div class="k-line"><span>รับ–จ่ายเดิม</span><strong id="k-route-baht">10,000.00 บาท</strong></div><div class="k-line"><span>รับ–จ่ายกีบ</span><strong id="k-route-kip">ยังไม่มีรายการกีบ</strong></div></section>
+</div>
+<script>
+(() => {
+  const root=document.getElementById('kip-purchase-payment-preview'),$=s=>root.querySelector(s);
+  const state={enabled:true,status:'ready',view:'menu',open:true,baht:4000,mode:'baht',paidBaht:10000,paidKip:0,autoPdfCount:0};
+  const reasons={ready:'',pending:'บิลรอซิงก์ จึงยังเปลี่ยนวิธีจ่ายไม่ได้ เช่นเดียวกับแก้บิล',report:'บิลถูกล็อกโดยรายงาน ต้องปลดล็อกตามขั้นตอนเดิมก่อน',offline:'บิลซิงก์แล้ว ต้องออนไลน์เพื่อแก้ไขหรือเปลี่ยนวิธีจ่าย'};
+  const format=(n,d=2)=>n.toLocaleString('th-TH',{minimumFractionDigits:d,maximumFractionDigits:d});
+  function persist(){try{window.openai?.setWidgetState?.({modelContent:{design:'purchase-bill-three-actions',kipEnabled:state.enabled,paymentMode:state.mode,paidBaht:state.paidBaht,paidKip:state.paidKip},privateContent:{view:state.view,open:state.open,baht:Number.isFinite(state.baht)?state.baht:4000,status:state.status,autoPdfCount:state.autoPdfCount}})?.catch(()=>{});}catch{}}
+  function totals(){const paidBaht=state.view==='baht'?10000:state.view==='kip'?0:state.baht;const valid=Number.isFinite(paidBaht)&&paidBaht>=0&&(state.view==='baht'?paidBaht===10000:paidBaht<10000);const before=valid?(10000-paidBaht)*600:0,kip=Math.round(before/500)*500;return {paidBaht,valid,before,kip,rounding:kip-before};}
+  function hideMessages(){$('#k-legacy-message').hidden=true;$('#k-action-message').hidden=true;}
+  function render(){
+    const locked=state.status!=='ready',reason=reasons[state.status],form=state.view!=='menu',bahtOnly=state.view==='baht',t=totals(),dialogVisible=state.enabled&&state.open;
+    root.dataset.autoPdfCount=String(state.autoPdfCount);
+    $('#k-enabled').checked=state.enabled;$('#k-status').value=state.status;
+    $('#k-open').hidden=!state.enabled;$('#k-open').disabled=locked;
+    $('#k-bill-reason').hidden=!state.enabled||!locked;$('#k-bill-reason').textContent=reason;$('#k-dialog').hidden=!dialogVisible;
+    $('#k-title').textContent=bahtOnly?'จ่ายบาททั้งหมด':state.view==='mixed'?'กำหนดการจ่ายผสม':state.view==='kip'?'จ่ายกีบทั้งหมด':'เลือกวิธีจ่าย';
+    $('#k-current').textContent=state.mode==='mixed'?'บาทและกีบ':state.mode==='kip'?'กีบทั้งหมด':'บาททั้งหมด';
+    $('#k-menu').hidden=form;$('#k-form').hidden=!form;$('#k-foot').hidden=!form;
+    $('#k-baht-only').disabled=locked;$('#k-mixed').disabled=locked;$('#k-kip').disabled=locked;
+    $('#k-lock-reason').hidden=!locked;$('#k-lock-reason').textContent=reason;
+    $('#k-confirm').textContent=bahtOnly?'ยืนยันจ่ายบาท':state.view==='kip'?'ยืนยันจ่ายกีบ':'ยืนยันจ่ายผสม';$('#k-confirm').disabled=locked||!t.valid;
+    $('#k-input-grid').hidden=bahtOnly;$('#k-baht-field').hidden=state.view==='kip';$('#k-baht-line').hidden=state.view==='kip';$('#k-kip-line').hidden=bahtOnly;$('#k-conversion').hidden=bahtOnly;
+    if(document.activeElement!==$('#k-baht'))$('#k-baht').value=String(state.baht);
+    $('#k-input-error').hidden=!form||t.valid;$('#k-baht-total').textContent=t.valid?format(t.paidBaht)+' บาท':'—';$('#k-kip-total').textContent=t.valid?format(t.kip,0)+' กีบ':'—';
+    $('#k-before').textContent=format(t.before,0)+' กีบ';$('#k-rounding').textContent=(t.rounding>0?'+':'')+format(t.rounding,0)+' กีบ';
+    $('#k-route-baht').textContent=state.paidBaht===0?'ไม่มีผลจ่ายบาทจากบิลนี้':format(state.paidBaht)+' บาท';$('#k-route-kip').textContent=state.paidKip===0?'ไม่มีผลจ่ายกีบจากบิลนี้':format(state.paidKip,0)+' กีบ';
+  }
+  $('#k-enabled').addEventListener('change',e=>{state.enabled=e.target.checked;state.open=false;state.view='menu';hideMessages();render();persist();});
+  $('#k-status').addEventListener('change',e=>{state.status=e.target.value;render();persist();});
+  $('#k-open').addEventListener('click',()=>{if(state.status!=='ready')return;state.open=true;state.view='menu';hideMessages();render();persist();});
+  $('#k-save').addEventListener('click',()=>{hideMessages();state.view='menu';if(state.enabled){state.open=true;}else{$('#k-legacy-message').hidden=false;$('#k-legacy-message').textContent='ตัวอย่าง: บันทึกตามขั้นตอนเดิมของสาขา';}render();persist();});
+  $('#k-close').addEventListener('click',()=>{state.open=false;render();persist();});
+  $('#k-baht-only').addEventListener('click',()=>{if(state.status!=='ready')return;state.view='baht';hideMessages();render();persist();});
+  $('#k-mixed').addEventListener('click',()=>{if(state.status!=='ready')return;state.view='mixed';hideMessages();render();persist();});
+  $('#k-kip').addEventListener('click',()=>{if(state.status!=='ready')return;state.view='kip';hideMessages();render();persist();});
+  $('#k-back').addEventListener('click',()=>{state.view='menu';hideMessages();render();persist();});
+  $('#k-baht').addEventListener('input',e=>{state.baht=e.target.value===''?NaN:Number(e.target.value);hideMessages();render();persist();});
+  $('#k-confirm').addEventListener('click',()=>{const t=totals();if(state.status!=='ready'||!t.valid||!['baht','mixed','kip'].includes(state.view))return;state.mode=state.view;state.paidBaht=t.paidBaht;state.paidKip=t.kip;state.autoPdfCount+=1;state.view='menu';render();$('#k-action-message').hidden=false;$('#k-action-message').textContent='ตัวอย่าง: ผลจ่ายยืนยันแล้ว เปิดแชร์ PDF อัตโนมัติหนึ่งครั้ง ไม่มีการบันทึกหรือแชร์ไฟล์จริง';persist();});
+  function restore(saved){const m=saved?.modelContent,p=saved?.privateContent;if(m?.design!=='purchase-bill-three-actions')return;if(typeof m.kipEnabled==='boolean')state.enabled=m.kipEnabled;if(['baht','mixed','kip'].includes(m.paymentMode)&&Number.isFinite(m.paidBaht)&&Number.isFinite(m.paidKip)&&m.paidBaht>=0&&m.paidBaht<=10000&&m.paidKip>=0){state.mode=m.paymentMode;state.paidBaht=m.paidBaht;state.paidKip=m.paidKip;}if(p){if(['menu','baht','mixed','kip'].includes(p.view))state.view=p.view;if(typeof p.open==='boolean')state.open=p.open;if(Number.isFinite(p.baht))state.baht=p.baht;if(Object.hasOwn(reasons,p.status))state.status=p.status;if(Number.isSafeInteger(p.autoPdfCount)&&p.autoPdfCount>=0)state.autoPdfCount=p.autoPdfCount;}}
+  restore(window.openai?.widgetState);render();window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.widgetState){restore(e.detail.globals.widgetState);render();}});
+})();
+</script>

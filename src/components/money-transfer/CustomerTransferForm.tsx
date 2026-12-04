@@ -505,7 +505,7 @@ export function CustomerTransferForm({
                     <td className="px-3 py-2 font-mono text-ink/40">{idx + 1}</td>
                     <td className="px-3 py-2">
                       <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${item.sourceType === "rubber_bill" ? "bg-leaf/10 text-leaf" : "bg-river/10 text-river"}`}>
-                        {item.sourceType === "rubber_bill" ? "บิลยาง" : "ใบชั่ง"}
+                        {item.sourceType === "rubber_bill" ? "บิลรับซื้อ" : "ใบชั่ง"}
                       </span>
                     </td>
                     <td className="px-3 py-2 font-semibold">{item.customerName ?? "—"}</td>

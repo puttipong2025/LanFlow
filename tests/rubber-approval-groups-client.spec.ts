@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { MutationObserver, QueryClient, onlineManager } from "@tanstack/react-query";
 import { loadSourceModule } from "./helpers/load-source-module";
@@ -29,7 +30,7 @@ function load(response: () => Response, online = true) {
   const mutations: Mutation[] = [];
   let query: () => Promise<unknown> = async () => undefined;
   let requests = 0;
-  const module = loadSourceModule<typeof import("../src/hooks/useRubberApprovalGroups")>("src/hooks/useRubberApprovalGroups.ts", {
+  const module = loadSourceModule<typeof import("../src/hooks/useRubberApprovalGroups")>("src/hooks/useRubberApprovalGroups.ts", purchaseContextDependencies({
     "@tanstack/react-query": {
       useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData: () => {} }),
       useQuery: (options: { queryFn: typeof query }) => { query = options.queryFn; return {}; },
@@ -38,7 +39,7 @@ function load(response: () => Response, online = true) {
     "@/lib/auth-fetch": { authFetch: async () => { requests++; return response(); } },
     "@/lib/connectivity": { getConnectivitySnapshot: () => online },
     "@/hooks/useRubberBillApprovals": { RUBBER_BILL_APPROVAL_SETTINGS_KEY: "settings" },
-  });
+  }));
   module.useRubberApprovalGroups();
   return { mutations, query: async () => query(), requests: () => requests };
 }

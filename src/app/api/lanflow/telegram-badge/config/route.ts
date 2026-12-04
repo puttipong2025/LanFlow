@@ -12,7 +12,6 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
 };
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
-const BADGE_KEY_PATTERN = /^[a-z0-9_]+$/;
 
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
@@ -35,20 +34,7 @@ function isTelegramConfigPayload(value: unknown): value is Record<string, unknow
     && Number.isInteger(value.intervalMinutes)
     && Number(value.intervalMinutes) >= 10
     && Number(value.intervalMinutes) <= 240
-    && Array.isArray(value.enabledBadgeKeys)
-    && value.enabledBadgeKeys.every(
-      (key) => typeof key === "string" && BADGE_KEY_PATTERN.test(key),
-    )
     && typeof value.tokenConfigured === "boolean"
-    && Array.isArray(value.catalog)
-    && value.catalog.every(
-      (item) => isJsonObject(item)
-        && typeof item.key === "string"
-        && BADGE_KEY_PATTERN.test(item.key)
-        && typeof item.moduleLabel === "string"
-        && typeof item.statusLabel === "string"
-        && Number.isInteger(item.sortOrder),
-    )
     && isNullableIsoTimestamp(value.lastAttemptAt)
     && isNullableIsoTimestamp(value.lastSuccessAt)
     && isNullableString(value.lastError)
@@ -59,24 +45,13 @@ function isTelegramConfigPayload(value: unknown): value is Record<string, unknow
 
 function toPublicTelegramConfig(value: unknown) {
   if (!isTelegramConfigPayload(value)) return null;
-  const catalog = value.catalog as Array<Record<string, unknown>>;
-  const catalogKeys = new Set(catalog.map((item) => item.key as string));
-  const enabledBadgeKeys = [...new Set(value.enabledBadgeKeys as string[])]
-    .filter((key) => catalogKeys.has(key));
   return {
     enabled: value.enabled,
     chatId: value.chatId,
     startTime: value.startTime,
     endTime: value.endTime,
     intervalMinutes: value.intervalMinutes,
-    enabledBadgeKeys,
     tokenConfigured: value.tokenConfigured,
-    catalog: catalog.map((item) => ({
-      key: item.key,
-      moduleLabel: item.moduleLabel,
-      statusLabel: item.statusLabel,
-      sortOrder: item.sortOrder,
-    })),
     lastAttemptAt: value.lastAttemptAt,
     lastSuccessAt: value.lastSuccessAt,
     lastError: value.lastError,
@@ -155,7 +130,6 @@ export async function PUT(request: NextRequest) {
   const endTime = body.endTime;
   const intervalMinutes = body.intervalMinutes;
   const botToken = body.botToken?.trim() ?? "";
-  const rawKeys = body.enabledBadgeKeys;
 
   if (typeof enabled !== "boolean") {
     return errorResponse("สถานะเปิดใช้งานไม่ถูกต้อง", 400);
@@ -177,15 +151,6 @@ export async function PUT(request: NextRequest) {
   ) {
     return errorResponse("ระยะห่างต้องอยู่ระหว่าง 10 ถึง 240 นาที", 400);
   }
-  if (
-    !Array.isArray(rawKeys)
-    || !rawKeys.every(
-      (key): key is string =>
-        typeof key === "string" && BADGE_KEY_PATTERN.test(key),
-    )
-  ) {
-    return errorResponse("ประเภท Badge ไม่ถูกต้อง", 400);
-  }
   if (enabled && chatId.length === 0) {
     return errorResponse("กรุณาระบุ Chat ID", 400);
   }
@@ -204,7 +169,6 @@ export async function PUT(request: NextRequest) {
           startTime,
           endTime,
           intervalMinutes,
-          enabledBadgeKeys: [...new Set(rawKeys)],
           ...(botToken ? { botToken } : {}),
         },
       },

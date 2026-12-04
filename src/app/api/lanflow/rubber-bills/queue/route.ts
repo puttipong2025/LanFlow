@@ -1,3 +1,4 @@
+import { isPurchasePayloadProduct, purchaseProductIssue, requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
 import { isIsoTimestamp, isJsonObject, isSafePositiveInteger, isUuid } from "@/lib/server/management-route-error";
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
   try {
     const auth = await requireAuth(request);
     if (!auth.ok) return auth.response;
+    const product = requestPurchaseProduct(request);
     const params = new URL(request.url).searchParams;
     const locationId = params.get("locationId")?.toLowerCase() ?? null;
     const commandId = params.get("commandId")?.toLowerCase() ?? null;
@@ -39,7 +41,8 @@ export async function GET(request: Request) {
     if (draftCommandId) {
       const { data, error } = await auth.supabase.rpc("get_rubber_queue_draft", { p_command_id: draftCommandId });
       if (error) return failure(error.message === "FORBIDDEN" ? 403 : 503);
-      if (!isRubberQueueDraft(data) || data.commandId !== draftCommandId || data.locationId !== locationId) return failure();
+      if (!isRubberQueueDraft(data) || data.commandId !== draftCommandId || data.locationId !== locationId
+        || !isPurchasePayloadProduct(data.payload.productType, product)) return failure();
       return NextResponse.json(data, { headers });
     }
     const { data, error } = commandId
@@ -49,13 +52,15 @@ export async function GET(request: Request) {
     if (error) return failure(error.message === "FORBIDDEN" ? 403 : 503);
     if (commandId) {
       if (data === null) return failure(404);
-      if (!isRubberQueueRow(data) || data.commandId !== commandId || data.locationId !== locationId) return failure();
+      if (!isRubberQueueRow(data) || data.commandId !== commandId || data.locationId !== locationId
+        || !isPurchasePayloadProduct(data.productType, product)) return failure();
     } else if (!isJsonObject(data) || !Array.isArray(data.rows) || data.rows.length > 50
-      || !data.rows.every(row => isRubberQueueRow(row) && row.locationId === locationId)
+      || !data.rows.every(row => isRubberQueueRow(row) && row.locationId === locationId && isPurchasePayloadProduct(row.productType, product))
       || !isJsonObject(data.counts) || !Number.isSafeInteger(data.counts.pending) || Number(data.counts.pending) < 0
       || !Number.isSafeInteger(data.counts.attention) || Number(data.counts.attention) < 0
       || (data.notices !== undefined && (!Array.isArray(data.notices) || data.notices.length > 5
-        || !data.notices.every(row => isRubberQueueRow(row) && row.locationId === locationId && row.state === "done")))) return failure();
+        || !data.notices.every(row => isRubberQueueRow(row) && row.locationId === locationId && row.state === "done"
+          && isPurchasePayloadProduct(row.productType, product))))) return failure();
     return NextResponse.json(data, { headers });
   } catch { return failure(); }
 }
@@ -65,6 +70,7 @@ export async function POST(request: Request) {
     const auth = await requireAuth(request);
     if (!auth.ok) return auth.response;
     const payload = await boundedJson(request);
+    if (isJsonObject(payload) && !isPurchasePayloadProduct(payload.productType, requestPurchaseProduct(request))) return NextResponse.json({ errorMessage: "ชนิดสินค้าไม่ตรงกับหน้าที่เลือก" }, { status: 400, headers });
     if (!isRubberQueueSubmission(payload)) {
       if (isJsonObject(payload) && payload.billNumbering !== undefined
         && isRubberQueueSubmission({ ...payload, billNumbering: undefined })) {
@@ -83,6 +89,8 @@ export async function POST(request: Request) {
       payload: { ...payload, commandId, idempotencyKey: commandId, clientTempId,
         ...(managerTarget ? { targetRequestId: managerTarget } : {}) },
     });
+    const productIssue = error && purchaseProductIssue(error.message ?? "");
+    if (productIssue) return NextResponse.json({ errorCode: productIssue.code, errorMessage: productIssue.message }, { status: 409, headers });
     if (payload.billNumbering && error && ["INVALID_BILL_NUMBER", "BILL_NUMBER_CHANGED"].includes(error.message)) {
       return rejectNumbering(payload, error.message === "BILL_NUMBER_CHANGED" ? 409 : 400);
     }
@@ -101,6 +109,7 @@ export async function POST(request: Request) {
     if (error) return failure(error.message.startsWith("FORBIDDEN") ? 403
       : ["COMMAND_MISMATCH", "REQUEST_CHANGED", "INVALID_COMMAND"].includes(error.message) ? 409 : 503);
     if (!isRubberQueueRow(data) || !sameUuid(data.commandId, payload.commandId) || !sameUuid(data.actorUserId, auth.auth.sub)
+      || !isPurchasePayloadProduct(data.productType, requestPurchaseProduct(request))
       || !sameUuid(data.locationId, payload.locationId) || data.clientTempId !== clientTempId
       || data.action !== (payload.queueAction ?? payload.operation)) return failure();
     let receipt = data;
@@ -108,6 +117,7 @@ export async function POST(request: Request) {
       if (data.state === "queued" && await processRubberQueueImmediately(data.locationId)) {
         const refreshed = await auth.supabase.rpc("get_rubber_queue", { p_location_id: data.locationId, p_command_id: data.commandId });
         if (!refreshed.error && isRubberQueueRow(refreshed.data) && refreshed.data.commandId === data.commandId
+          && refreshed.data.productType === data.productType
           && refreshed.data.actorUserId === data.actorUserId && refreshed.data.locationId === data.locationId
           && refreshed.data.clientTempId === data.clientTempId && refreshed.data.action === data.action) receipt = refreshed.data;
       }
@@ -128,6 +138,7 @@ export async function PATCH(request: Request) {
     });
     if (error) return failure(error.message.startsWith("FORBIDDEN") ? 403 : error.message === "QUEUE_CHANGED" ? 409 : 503);
     if (!isRubberQueueRow(data) || !sameUuid(data.commandId, payload.commandId)
+      || !isPurchasePayloadProduct(data.productType, requestPurchaseProduct(request))
       || data.version !== payload.version + 1) return failure();
     if (payload.action === "retry" ? data.state !== "queued"
       : data.state !== "done" || data.result?.status !== "discarded") return failure();

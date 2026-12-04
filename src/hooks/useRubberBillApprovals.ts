@@ -9,7 +9,7 @@ import {
 } from "@/lib/rubber-bills/approval";
 import { ACTIONABLE_BADGES_QUERY_KEY } from "@/hooks/useActionableBadges";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
-import { authFetch } from "@/lib/auth-fetch";
+import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 import { getConnectivitySnapshot } from "@/lib/connectivity";
 import { acceptRubberManagerCommand, runRubberCentralQueue } from "@/lib/rubber-bills/central-sync";
 import type { EffectiveRubberApprovalSettings } from "@/types";
@@ -23,18 +23,21 @@ export function useRubberBillApprovals({
   locationId: string;
   ownerUserId: string;
 }) {
+  const product = usePurchaseProduct();
+  const authFetch = usePurchaseFetch();
   const queryClient = useQueryClient();
   const [cachedSettings, setCachedSettings] = useState(() => ({
     locationId,
-    value: loadRubberBillApprovalSettingsCache(locationId),
+    product,
+    value: loadRubberBillApprovalSettingsCache(locationId, undefined, product),
   }));
 
   useEffect(() => {
-    setCachedSettings({ locationId, value: loadRubberBillApprovalSettingsCache(locationId) });
-  }, [locationId]);
+    setCachedSettings({ locationId, product, value: loadRubberBillApprovalSettingsCache(locationId, undefined, product) });
+  }, [locationId, product]);
 
   const settingsQuery = useQuery({
-    queryKey: [RUBBER_BILL_APPROVAL_SETTINGS_KEY, locationId],
+    queryKey: product === "rubber" ? [RUBBER_BILL_APPROVAL_SETTINGS_KEY, locationId] : [RUBBER_BILL_APPROVAL_SETTINGS_KEY, locationId, product],
     enabled: Boolean(locationId),
     queryFn: async (): Promise<EffectiveRubberApprovalSettings> => {
       const response = await authFetch(`/api/lanflow/rubber-bills/approval-settings?locationId=${encodeURIComponent(locationId)}`);
@@ -50,12 +53,13 @@ export function useRubberBillApprovals({
 
   useEffect(() => {
     if (!settingsQuery.data) return;
-    saveRubberBillApprovalSettingsCache(settingsQuery.data);
+    saveRubberBillApprovalSettingsCache(settingsQuery.data, undefined, undefined, product);
     setCachedSettings({
       locationId: settingsQuery.data.locationId,
+      product,
       value: { ...settingsQuery.data, cachedAt: new Date().toISOString() },
     });
-  }, [settingsQuery.data]);
+  }, [settingsQuery.data, product]);
 
   function invalidateApprovalQueue() {
     return Promise.all([
@@ -103,7 +107,7 @@ export function useRubberBillApprovals({
     },
     onSuccess: async (settings: EffectiveRubberApprovalSettings) => {
       clearAllRubberBillApprovalSettingsCache();
-      queryClient.setQueryData([RUBBER_BILL_APPROVAL_SETTINGS_KEY, settings.locationId], settings);
+      queryClient.setQueryData(product === "rubber" ? [RUBBER_BILL_APPROVAL_SETTINGS_KEY, settings.locationId] : [RUBBER_BILL_APPROVAL_SETTINGS_KEY, settings.locationId, product], settings);
       await queryClient.invalidateQueries({ queryKey: [RUBBER_BILL_APPROVAL_SETTINGS_KEY] });
     },
   });
@@ -111,7 +115,7 @@ export function useRubberBillApprovals({
   const approveMutation = useMutation({
     networkMode: "always",
     mutationFn: (variables: { id: string; locationId: string; ownerUserId: string }) =>
-      acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "approve"),
+      acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "approve", product),
     onSuccess: (_data, variables) => {
       void runRubberCentralQueue(queryClient, variables.ownerUserId);
       void invalidateApprovalQueue();
@@ -122,7 +126,7 @@ export function useRubberBillApprovals({
   const deleteMutation = useMutation({
     networkMode: "always",
     mutationFn: (variables: { id: string; locationId: string; ownerUserId: string }) =>
-      acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "cancel"),
+      acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "cancel", product),
     onSuccess: (_data, variables) => {
       void runRubberCentralQueue(queryClient, variables.ownerUserId);
       void invalidateApprovalQueue();
@@ -131,7 +135,7 @@ export function useRubberBillApprovals({
   });
 
   return {
-    settings: settingsQuery.data ?? (cachedSettings.locationId === locationId ? cachedSettings.value : undefined),
+    settings: settingsQuery.data ?? (cachedSettings.locationId === locationId && cachedSettings.product === product ? cachedSettings.value : undefined),
     isLoading: settingsQuery.isLoading,
     isFetching: settingsQuery.isFetching,
     error: settingsQuery.error,

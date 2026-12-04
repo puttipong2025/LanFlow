@@ -72,10 +72,10 @@ select extensions.ok(not has_function_privilege('anon','public.get_branch_thresh
 select extensions.ok(not has_table_privilege('authenticated','public.cash_alert_groups','insert'), 'direct insert denied');
 select set_config('request.jwt.claim.sub','42000000-0000-4000-8000-000000000001',true);
 set local role authenticated;
-select extensions.is((public.get_branch_threshold_alert_check()->>'configuredCount')::integer,8,'admin scope only four assigned branches in two independent groups');
+select extensions.is((public.get_branch_threshold_alert_check()->>'configuredCount')::integer,16,'admin scope has four assigned branches with cash and three product weight checks');
 select extensions.is((public.get_branch_threshold_alert_check()->>'checkedCount')::integer,4,'dirty and malformed metrics excluded');
 select extensions.is(jsonb_array_length(public.get_branch_threshold_alert_check()->'candidates'),2,'one money and one weight candidate; equality excluded');
-select extensions.is(jsonb_array_length(public.get_branch_threshold_alert_check()->'unavailable'),4,'unavailable preserved by type');
+select extensions.is(jsonb_array_length(public.get_branch_threshold_alert_check()->'unavailable'),12,'unavailable includes legacy snapshots missing cassava metrics');
 select extensions.throws_ok($$select public.list_cash_alert_groups()$$,'P0001','FORBIDDEN: ไม่มีสิทธิ์จัดการกลุ่มแจ้งเตือนเงิน','admin cannot manage');
 select set_config('request.jwt.claim.sub','42000000-0000-4000-8000-000000000002',true);
 select extensions.throws_ok($$select public.get_branch_threshold_alert_check()$$,'P0001','FORBIDDEN: ไม่มีสิทธิ์ตรวจการแจ้งเตือน','user cannot read');

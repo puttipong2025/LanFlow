@@ -2,8 +2,9 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { getSupabasePublishableKey, getSupabaseUrl } from "@/lib/supabase/config";
+import { isPurchaseProduct } from "@/lib/purchase-product";
 
-export async function createSupabaseServerClient() {
+export async function createSupabaseServerClient(product?: "cassava" | "dried_cassava") {
   const cookieStore = await cookies();
 
   return createServerClient(
@@ -23,7 +24,8 @@ export async function createSupabaseServerClient() {
             // Server Components cannot always write cookies. Middleware refreshes them.
           }
         }
-      }
+      },
+      ...(product ? { global: { headers: { "X-Lanflow-Product": product } } } : {}),
     }
   );
 }
@@ -36,11 +38,16 @@ export function parseBearerToken(request?: Request): string | null | undefined {
 }
 
 export async function createSupabaseRequestClient(request?: Request) {
+  const requestedProduct = request?.headers.get("X-Lanflow-Product");
+  if (requestedProduct !== null && requestedProduct !== undefined && !isPurchaseProduct(requestedProduct)) {
+    throw new Error("Invalid purchase product");
+  }
+  const productHeaders: Record<string, string> = requestedProduct && requestedProduct !== "rubber" ? { "X-Lanflow-Product": requestedProduct } : {};
   const bearerToken = parseBearerToken(request);
   if (bearerToken === null) throw new Error("Invalid authorization header");
   if (bearerToken !== undefined) {
     return createClient(getSupabaseUrl(), getSupabasePublishableKey(), {
-      global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+      global: { headers: { Authorization: `Bearer ${bearerToken}`, ...productHeaders } },
       auth: {
         autoRefreshToken: false,
         detectSessionInUrl: false,
@@ -48,5 +55,5 @@ export async function createSupabaseRequestClient(request?: Request) {
       },
     });
   }
-  return createSupabaseServerClient();
+  return createSupabaseServerClient(requestedProduct === "cassava" || requestedProduct === "dried_cassava" ? requestedProduct : undefined);
 }

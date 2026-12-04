@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Building2, Check, ChevronDown, Clock3, Search, Wifi, WifiOff } from "lucide-react";
+import { Building2, Check, ChevronDown, Search, Wifi, WifiOff } from "lucide-react";
 import type { Location, Profile } from "@/types";
 import { canApproveRubberBills, canManageSystemFeatures } from "@/lib/permissions";
 import { TelegramBadgeConfigModal } from "@/components/lanflow/TelegramBadgeConfigModal";
@@ -13,7 +13,9 @@ import { OfflineReadinessStatus } from "@/components/lanflow/OfflineReadinessSta
 import { OperatorMoneyHistoryButton } from "@/components/dashboard/OperatorMoneyHistoryButton";
 import { useDashboardBranchSummaries } from "@/hooks/useDashboardOverview";
 import { cn } from "@/lib/cn";
-import { formatCurrency, formatNumber } from "@/lib/format";
+import { BranchPurchaseSummary } from "./BranchPurchaseSummary";
+import { canInspectPurchaseProduct } from "@/lib/lanflow/purchase-ui";
+import { formatCurrency } from "@/lib/format";
 import type { DashboardBranchCashStatus } from "@/types/dashboard";
 import type { BusinessCacheStatus } from "@/hooks/useBusinessCacheStatus";
 
@@ -43,10 +45,6 @@ function formatCalculatedAt(value: string | null) {
     timeStyle: "short",
     timeZone: "Asia/Bangkok",
   }).format(new Date(value));
-}
-
-function formatAveragePrice(value: number | null | undefined) {
-  return value == null ? "—" : `฿${formatNumber(value)}/กก.`;
 }
 
 export function orderAccessibleLocations(
@@ -96,6 +94,7 @@ export function AppHeader({
 }) {
   const [telegramConfigOpen, setTelegramConfigOpen] = useState(false);
   const [locationMenuOpen, setLocationMenuOpen] = useState(false);
+  const [purchaseDetailsExpanded, setPurchaseDetailsExpanded] = useState(false);
   const [locationSearch, setLocationSearch] = useState("");
   const locationMenuRef = useRef<HTMLDivElement>(null);
   const locationButtonRef = useRef<HTMLButtonElement>(null);
@@ -124,6 +123,8 @@ export function AppHeader({
       location.name.toLocaleLowerCase("th").includes(normalizedLocationSearch)
     ))
     : orderedLocations;
+  const hasPurchaseSummaries = filteredLocations.some(location => branchSummaryByLocation.get(location.id)?.summary
+    && (["rubber", "cassava", "dried_cassava"] as const).some(product => canInspectPurchaseProduct(location, product, canManageSystemFeatures(profile))));
   const selectedLocation = orderedLocations.find((location) => location.id === selectedLocationId);
   const branchContextLabel = !profile.primaryLocationId
     ? "ไม่มีสาขาหลัก"
@@ -182,12 +183,12 @@ export function AppHeader({
   return (
     <>
       <div className="landscape-compact-header relative mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 sm:px-4 lg:flex-row lg:items-center lg:justify-between lg:pr-16">
-        <div className="landscape-compact-identity min-w-0 pr-14 lg:pr-0">
+        <div className="landscape-compact-identity min-w-0 pr-14 lg:w-72 lg:shrink-0 lg:pr-0">
           <div className="flex flex-wrap items-center gap-3">
             <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-leaf text-lg font-bold text-white shadow-sm">
               LF
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-28 flex-1">
               <h1 className="text-balance text-2xl font-bold text-ink">LanFlow</h1>
               <p className="truncate text-sm text-ink/60">{profile.name} · {profile.phone}</p>
             </div>
@@ -230,11 +231,13 @@ export function AppHeader({
               disabled={!online}
               onClick={() => {
                 if (locationMenuOpen) setLocationSearch("");
+                else setPurchaseDetailsExpanded(false);
                 setLocationMenuOpen(!locationMenuOpen);
               }}
               onKeyDown={(event) => {
                 if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                 event.preventDefault();
+                if (!locationMenuOpen) setPurchaseDetailsExpanded(false);
                 setLocationMenuOpen(true);
                 focusLocationOption(event.key === "ArrowDown" ? 0 : orderedLocations.length - 1);
               }}
@@ -296,7 +299,13 @@ export function AppHeader({
                     className="focus-ring h-10 w-full rounded-lg border border-mint bg-white pl-9 pr-3 text-base text-ink placeholder:text-ink/45 sm:text-sm"
                   />
                 </div>
-                <div
+                {hasPurchaseSummaries && <button type="button" aria-expanded={purchaseDetailsExpanded} aria-controls="location-selector-product-details"
+                  onClick={() => setPurchaseDetailsExpanded(value => !value)}
+                  className="focus-ring mb-1 flex min-h-11 w-full items-center justify-end gap-1 rounded-md px-2 text-xs font-semibold text-river">
+                  {purchaseDetailsExpanded ? "ย่อรายละเอียดสินค้า" : "ขยายรายละเอียดสินค้า"}
+                  <ChevronDown aria-hidden="true" size={14} className={purchaseDetailsExpanded ? "rotate-180" : ""} />
+                </button>}
+                <div id="location-selector-product-details"><div
                   id="location-selector-listbox"
                   role="listbox"
                   aria-label="สาขาที่เข้าถึงได้"
@@ -392,24 +401,8 @@ export function AppHeader({
                                 {statusLabel}
                               </span>
                             </span>
-                            <span className="mt-1 flex items-center gap-1 text-pretty text-sm text-ink/60">
-                              <span>
-                                วันนี้ {formatNumber(branchSummary.summary.purchaseToday.billCount)} บิล · {formatNumber(branchSummary.summary.purchaseToday.netWeight)} กก. · เฉลี่ย {formatAveragePrice(branchSummary.summary.purchaseToday.averagePrice)}
-                              </span>
-                              {dataIsStale && (
-                                <span
-                                  role="img"
-                                  aria-label={`${branchSummary.isOverdue ? "อัปเดตล่าช้า" : "ข้อมูลไม่สด"} ข้อมูลล่าสุด ${formatCalculatedAt(branchSummary.calculatedAt)}`}
-                                  title={`ข้อมูลล่าสุด ${formatCalculatedAt(branchSummary.calculatedAt)}`}
-                                  className="inline-flex items-center"
-                                >
-                                  <Clock3 size={12} />
-                                </span>
-                              )}
-                            </span>
-                            <span className="block font-semibold text-ink/70">
-                              นน.ยางคงเหลือ {formatNumber(branchSummary.summary.rubberInventoryWeight)} กก.
-                            </span>
+                            <BranchPurchaseSummary location={location} snapshot={branchSummary}
+                              inspect={canManageSystemFeatures(profile)} stale={dataIsStale} expanded={purchaseDetailsExpanded} />
                           </span>
                         ) : branchSummaries.isFetching ? (
                           <span className="mt-1.5 block text-xs text-ink/45">{statusLabel}</span>
@@ -436,7 +429,7 @@ export function AppHeader({
                     </button>
                   );
                 })}
-                </div>
+                </div></div>
                 {filteredLocations.length === 0 && (
                   <p
                     id="location-selector-empty"
@@ -475,8 +468,6 @@ export function AppHeader({
 
       {telegramConfigOpen && (
         <TelegramBadgeConfigModal
-          selectedLocationId={selectedLocationId}
-          onDashboardConfigSaved={() => void refetchBranchSummaries()}
           onClose={() => setTelegramConfigOpen(false)}
         />
       )}

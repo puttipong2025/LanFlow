@@ -65,7 +65,7 @@ test("feed transport exceptions return private JSON instead of rejecting the rou
         },
       },
     );
-    const response = await handlers.GET({ nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`) } as never);
+    const response = await handlers.GET({ headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`) } as never);
     expect(response.status).toBe(503);
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(await response.json()).toEqual({ error: "โหลดรายการบิลยางไม่สำเร็จ กรุณาลองใหม่" });
@@ -120,7 +120,7 @@ test("rubber bill feed rejects an invalid price-adjustment target from the RPC",
       ]),
     );
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
     } as never);
 
     expect(response.status).toBe(500);
@@ -139,7 +139,7 @@ test("rubber bill feed rejects a malformed next cursor from the RPC", async () =
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
   } as never);
 
   expect(response.status).toBe(500);
@@ -162,7 +162,7 @@ test("rubber bill feed rejects an empty work identity in a client cursor", async
     feedRouteDependencies({ rows: [], hasMore: false, nextSortAt: null, nextWorkIdentity: null }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&cursor=${cursor}`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&cursor=${cursor}`),
   } as never);
 
   expect(response.status).toBe(400);
@@ -195,7 +195,7 @@ test("pending approval feed rejects repeated and backwards pages", async () => {
       }),
     );
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval&cursor=${cursor}`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval&cursor=${cursor}`),
     } as never);
     expect(response.status).toBe(status);
   }
@@ -214,7 +214,7 @@ test("pending approval feed enforces the requested page size on the RPC response
   );
   for (const [limit, expected] of [[2, 200], [1, 500]] as const) {
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval&limit=${limit}`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval&limit=${limit}`),
     } as never);
     expect(response.status).toBe(expected);
   }
@@ -244,7 +244,7 @@ test("rubber bill feed rejects oversized search and NUL before calling the RPC",
   );
   for (const search of ["x".repeat(201), "\u0000"]) {
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?${new URLSearchParams({ locationId, search })}`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?${new URLSearchParams({ locationId, search })}`),
     } as never);
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "พารามิเตอร์รายการบิลยางไม่ถูกต้อง" });
@@ -263,7 +263,7 @@ test("rubber bill feed rejects rows without client identity and sort invariants"
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
   } as never);
 
   expect(response.status).toBe(500);
@@ -288,7 +288,7 @@ test("rubber bill feed rejects pending-create rows without approval invariants",
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
   } as never);
 
   expect(response.status).toBe(500);
@@ -322,7 +322,7 @@ test("rubber bill feed rejects retired raw approval payload fields", async () =>
       }),
     );
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
     } as never);
 
     expect(response.status).toBe(500);
@@ -355,7 +355,7 @@ test("rubber bill feed rejects duplicate work identities from the RPC", async ()
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
   } as never);
 
   expect(response.status).toBe(500);
@@ -407,7 +407,7 @@ test("rubber bill feed rejects malformed approval reasons before the UI maps the
       }),
     );
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
     } as never);
 
     expect(response.status).toBe(500);
@@ -470,7 +470,7 @@ test("rubber bill feed preserves valid pending approval reasons", async () => {
       }),
     );
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
     } as never);
 
     expect(response.status).toBe(200);
@@ -480,7 +480,7 @@ test("rubber bill feed preserves valid pending approval reasons", async () => {
     "src/app/api/lanflow/rubber-bills/feed/route.ts",
     feedRouteDependencies({ rows, hasMore: false, nextSortAt: null, nextWorkIdentity: null }),
   );
-  const response = await route.GET({ nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`) } as never);
+  const response = await route.GET({ headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`) } as never);
   expect(response.status).toBe(500);
 });
 
@@ -510,7 +510,7 @@ test("rubber bill feed accepts PostgreSQL-canonical location UUID casing", async
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(
+    headers: new Headers(), nextUrl: new URL(
       `http://local/api/lanflow/rubber-bills/feed?locationId=${caseVariantLocationId.toUpperCase()}&mode=pending_approval`,
     ),
   } as never);
@@ -545,7 +545,7 @@ test("rubber bill feed rejects malformed item rows before the mapper reads them"
       }),
     );
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
     } as never);
 
     expect(response.status).toBe(500);
@@ -578,7 +578,7 @@ test("rubber bill approval feed rejects bill-backed requests without a proposed 
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
   } as never);
 
   expect(response.status).toBe(500);
@@ -620,7 +620,7 @@ test("rubber bill feed rejects a malformed proposed summary before React renders
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
   } as never);
 
   expect(response.status).toBe(500);
@@ -654,7 +654,7 @@ test("rubber bill feed rejects malformed display values before React renders the
       }),
     );
     const response = await route.GET({
-      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+      headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
     } as never);
 
     expect(response.status).toBe(500);
@@ -673,7 +673,7 @@ test("rubber bill feed rejects an empty page that still claims to have more rows
     }),
   );
   const response = await route.GET({
-    nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
+    headers: new Headers(), nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
   } as never);
 
   expect(response.status).toBe(500);

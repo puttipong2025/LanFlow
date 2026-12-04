@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
-import { authFetch } from "@/lib/auth-fetch";
+import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 import type { RubberWeightAlertGroup } from "@/types";
 
 const RUBBER_WEIGHT_ALERT_GROUPS_KEY = "rubberWeightAlertGroups";
@@ -18,8 +18,10 @@ async function readJson(response: Response) {
 }
 
 export function useRubberWeightAlertGroups(kind: "cash" | "weight" = "weight") {
+  const authFetch = usePurchaseFetch();
+  const product = usePurchaseProduct();
   const endpoint = kind === "cash" ? "/api/lanflow/cash-alert/groups" : "/api/lanflow/rubber-weight-alert/groups";
-  const key = [RUBBER_WEIGHT_ALERT_GROUPS_KEY, kind];
+  const key = [RUBBER_WEIGHT_ALERT_GROUPS_KEY, kind, product];
   const inputBody = (input: GroupInput) => kind === "cash"
     ? { locationIds: input.locationIds, thresholdAmount: input.thresholdKg } : input;
   const queryClient = useQueryClient();

@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { getSyncDb, SYNC_QUEUE_STORE } from "../src/lib/idb-core";
@@ -25,10 +26,10 @@ test("manager outcome feedback is scoped to the active owner and branch and dist
 test("delete confirmation blocks same-render reentry and unlocks after rejection", async () => {
   let calls = 0;
   let reject!: (cause: Error) => void;
-  const { RubberBillDeleteDialog } = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillDeleteDialog")>("src/components/rubber-bills/RubberBillDeleteDialog.tsx", {
+  const { RubberBillDeleteDialog } = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillDeleteDialog")>("src/components/rubber-bills/RubberBillDeleteDialog.tsx", purchaseContextDependencies({
     react: { useState: (value: unknown) => [value, () => {}], useRef: (value: unknown) => ({ current: value }) },
     "@/components/shared/AlertDialog": { AlertDialog: () => null },
-  });
+  }));
   const dialog = RubberBillDeleteDialog({ bill: { syncStatus: "synced" } as never, onClose: () => {}, onConfirm: () => {
     calls++; return new Promise((_, fail) => { reject = fail; });
   } });
@@ -57,7 +58,7 @@ for (const operation of ["update", "delete"] as const) {
     await queue.removeSyncEvent(event.queueId!);
     const bill = { ...rubberBillFromSyncEvent(event, "owner")!, revisionNo: 1 };
     let posts = 0;
-    const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>(process.env.RUBBER_ACCEPTANCE_SOURCE || "src/hooks/useRubberBills.ts", {
+    const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>(process.env.RUBBER_ACCEPTANCE_SOURCE || "src/hooks/useRubberBills.ts", purchaseContextDependencies({
       "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (o: { mutationFn: (v: unknown) => Promise<unknown> }) => ({ mutateAsync: o.mutationFn }) },
       "@/lib/idb-queue": queue,
       "@/lib/auth-fetch": { authFetch: async (url: string) => {
@@ -66,7 +67,7 @@ for (const operation of ["update", "delete"] as const) {
       }, assertApiResponse: async () => {} },
       "sonner": { toast: {} },
       "@/lib/money-flow/invalidation": {}, "@/lib/rubber-bills/feed-cache": {},
-    }, { navigator: { onLine: true } });
+    }), { navigator: { onLine: true } });
     const mutations = hook.useRubberBillMutations("location", "owner");
     const saving = operation === "update" ? mutations.updateBill(bill) : mutations.deleteBill({ bill, deletedByName: "Operator", deletedByPhone: "0000000000" });
     const accepted = await Promise.race([saving.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 300))]);
@@ -82,27 +83,27 @@ for (const operation of ["update", "delete"] as const) {
 test("deleted proof needs the exact Server bill and an authorized successful response", async () => {
   const event = await fixture();
   for (const [status, identity, expected] of [[200, serverId, true], [200, "other", false], [403, serverId, false], [503, serverId, false]] as const) {
-    const sender = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", {
+    const sender = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", purchaseContextDependencies({
       "@/lib/auth-fetch": { authFetch: async () => Response.json({ recordStatus: "deleted", serverId: identity }, { status }) },
-    });
+    }));
     expect(Boolean(await sender.probeDeletedRubberCommand(event))).toBe(expected);
   }
   const mismatch = { ...event, payload: { ...event.payload, clientTempId: "another-bill" } };
-  const sender = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", {
+  const sender = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", purchaseContextDependencies({
     "@/lib/auth-fetch": { authFetch: async () => Response.json({ recordStatus: "deleted", serverId }) },
-  });
+  }));
   expect(await sender.probeDeletedRubberCommand(mismatch)).toBeNull();
 });
 
 for (const fault of ["context", "storage"] as const) {
   test(`a ${fault} failure cannot acknowledge background acceptance`, async () => {
     const event = await fixture("update"); await queue.removeSyncEvent(event.queueId!);
-    const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+    const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", purchaseContextDependencies({
       "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (o: { mutationFn: (v: unknown) => Promise<unknown> }) => ({ mutateAsync: o.mutationFn }) },
       "@/lib/idb-queue": { ...queue, enqueueSyncEvent: async () => { throw new Error("storage unavailable"); } },
       "@/lib/auth-fetch": { authFetch: async () => Response.json({ generation: 0, revisionNo: fault === "context" ? 9 : 1 }), assertApiResponse: async () => {} },
       "sonner": { toast: {} }, "@/lib/money-flow/invalidation": {}, "@/lib/rubber-bills/feed-cache": {},
-    }, { navigator: { onLine: true } });
+    }), { navigator: { onLine: true } });
     let rejected = false;
     await hook.useRubberBillMutations("location", "owner").updateBill({ ...rubberBillFromSyncEvent(event, "owner")!, revisionNo: 1 }).catch(() => { rejected = true; });
     expect(rejected).toBe(true);
@@ -113,12 +114,12 @@ for (const fault of ["context", "storage"] as const) {
 test("correcting a rejected v2 draft uses its original server revision and a new command", async () => {
   const event = await fixture("update"); event.status = "failed"; event.failureHttpStatus = 400;
   await queue.updateSyncEvent(event);
-  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>(process.env.RUBBER_CORRECTION_SOURCE || "src/hooks/useRubberBills.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>(process.env.RUBBER_CORRECTION_SOURCE || "src/hooks/useRubberBills.ts", purchaseContextDependencies({
     "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (o: { mutationFn: (v: unknown) => Promise<unknown> }) => ({ mutateAsync: o.mutationFn }) },
     "@/lib/idb-queue": queue,
     "@/lib/auth-fetch": { authFetch: async () => Response.json({ generation: 0, revisionNo: 1 }), assertApiResponse: async () => {} },
     "sonner": { toast: {} }, "@/lib/money-flow/invalidation": {}, "@/lib/rubber-bills/feed-cache": {},
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
   await hook.useRubberBillMutations("location", "owner").updateBill({ ...rubberBillFromSyncEvent(event, "owner")!, customerName: "Corrected" });
   const current = (await queue.getPendingEvents(event))[0];
   expect(current.payload.expectedRevisionNo).toBe(1);
@@ -150,7 +151,7 @@ for (const outcome of ["replay", "new-command", "pending-approval"] as const) te
   const snapshot = { billId: serverId, locationId: "location", serverBillNo: "RB", serverReceivedAt: "2026-10-28T00:00:00Z", revisionNo: 1, bill, receipt: {} as never };
   await queue.putRubberBillReceiptSnapshots([snapshot]);
   let sends = 0;
-  const restart = loadSourceModule<typeof import("../src/lib/rubber-bills/restart-delete")>("src/lib/rubber-bills/restart-delete.ts", {
+  const restart = loadSourceModule<typeof import("../src/lib/rubber-bills/restart-delete")>("src/lib/rubber-bills/restart-delete.ts", purchaseContextDependencies({
     "@/lib/idb-queue": queue,
     "@/lib/idb-core": { getSyncDb, SYNC_QUEUE_STORE, RUBBER_BILL_RECEIPT_STORE: "rubber_bill_receipts", RUBBER_BILL_RECEIPT_TOMBSTONE_STORE: "rubber_bill_receipt_tombstones" },
     "./command": { prepareRubberBillCommand: async (payload: Record<string, unknown>) => ({ ...payload, contractVersion: 2, commandId: "fresh", idempotencyKey: "fresh" }) },
@@ -162,7 +163,7 @@ for (const outcome of ["replay", "new-command", "pending-approval"] as const) te
           ? { status: "discarded", operation: "delete", clientTempId: event.id }
           : { status: "synced", commandId: current.payload.commandId, id: serverId, revisionNo: 2, serverBillNo: "RB", serverReceivedAt: "2026-10-31T00:00:00Z" });
     } },
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
   expect(await restart.restartRubberDelete("owner", "location", event.id)).toBe(outcome === "pending-approval" ? "pending_approval" : "synced");
   expect(sends).toBe(outcome === "new-command" ? 2 : 1);
   expect(await queue.getPendingEvents(event)).toHaveLength(0);
@@ -191,9 +192,9 @@ test("a crash before terminal transaction commit leaves the queue and receipt in
     store.delete = (key) => { const request = remove(key); tx.abort(); return request; };
     return tx;
   }) as typeof db.transaction;
-  const module = loadSourceModule<typeof import("../src/lib/rubber-bills/complete-command")>("src/lib/rubber-bills/complete-command.ts", {
+  const module = loadSourceModule<typeof import("../src/lib/rubber-bills/complete-command")>("src/lib/rubber-bills/complete-command.ts", purchaseContextDependencies({
     "@/lib/idb-core": { getSyncDb: async () => db, SYNC_QUEUE_STORE, RUBBER_BILL_RECEIPT_STORE: "rubber_bill_receipts", RUBBER_BILL_RECEIPT_TOMBSTONE_STORE: "rubber_bill_receipt_tombstones" },
-  });
+  }));
   let failed = false;
   await module.completeRubberCommand(event, true).catch(() => { failed = true; });
   expect(failed).toBe(true);
@@ -233,7 +234,7 @@ test("a request already started in another branch finishes without starting its 
   const gate = new Promise<void>((r) => { release = r; });
   let sent = 0;
   const stop = registerRubberBackgroundNotifications("owner", "location", () => {});
-  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", purchaseContextDependencies({
     "@tanstack/react-query": {}, "@/lib/idb-queue": queue,
     "@/lib/rubber-bills/background-notifications": notifications,
     "@/lib/auth-fetch": { canSyncCurrentSession: async () => true },
@@ -244,7 +245,7 @@ test("a request already started in another branch finishes without starting its 
       acknowledgeRubberCommand: async (current: queue.SyncEvent) => completeRubberCommand(current, false),
     },
     "sonner": { toast: {} }, "@/lib/money-flow/invalidation": { invalidateMoneyFlowLocation: async () => {} },
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
   const syncing = hook.syncPendingRubberBills({} as never, "owner", "location");
   await waiting;
   const stopNew = registerRubberBackgroundNotifications("owner", "new-branch", () => {});
@@ -262,10 +263,10 @@ test("reopening after a lost response replays the same persisted command", async
     const payload = JSON.parse(String(init.body)); keys.push(payload.commandId);
     return Response.json({ status: "synced", commandId: payload.commandId, id: serverId, serverBillNo: "RB", revisionNo: 2, serverReceivedAt: "2026-10-28T00:00:00Z" });
   } } };
-  const first = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", dependencies);
+  const first = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", purchaseContextDependencies(dependencies));
   await first.sendRubberBillCommand(event, event.payload); // response lost before local acknowledgement
   const restored = (await queue.getPendingEvents(event))[0];
-  const reopened = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", dependencies);
+  const reopened = loadSourceModule<typeof import("../src/lib/rubber-bills/sync-request")>("src/lib/rubber-bills/sync-request.ts", purchaseContextDependencies(dependencies));
   const response = await reopened.sendRubberBillCommand(restored, restored.payload);
   expect((await response.json()).status).toBe("synced");
   expect(keys).toEqual([event.payload.commandId, event.payload.commandId]);
@@ -280,7 +281,7 @@ test("controlled latency samples distinguish queue acceptance from delayed submi
       const event = await fixture(operation);
       await queue.removeSyncEvent(event.queueId!);
       const bill = { ...rubberBillFromSyncEvent(event, "owner")!, revisionNo: 1 };
-      const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>(process.env.RUBBER_BENCHMARK_SOURCE || "src/hooks/useRubberBills.ts", {
+      const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>(process.env.RUBBER_BENCHMARK_SOURCE || "src/hooks/useRubberBills.ts", purchaseContextDependencies({
         "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (o: { mutationFn: (v: unknown) => Promise<unknown> }) => ({ mutateAsync: o.mutationFn }) },
         "@/lib/idb-queue": queue,
         "@/lib/auth-fetch": { authFetch: async (url: string, init: RequestInit) => {
@@ -291,7 +292,7 @@ test("controlled latency samples distinguish queue acceptance from delayed submi
         }, assertApiResponse: async () => {} },
         "sonner": { toast: {} }, "@/lib/money-flow/invalidation": {},
         "@/lib/rubber-bills/feed-cache": { removeConfirmedRubberBillLocally: async () => {} },
-      }, { navigator: { onLine: true } });
+      }), { navigator: { onLine: true } });
       const mutations = hook.useRubberBillMutations("location", "owner");
       const start = performance.now();
       if (operation === "update") await mutations.updateBill(bill);

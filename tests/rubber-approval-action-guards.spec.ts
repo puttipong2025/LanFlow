@@ -1,24 +1,8 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { loadSourceModule } from "./helpers/load-source-module";
-
-test("the rubber approval count distinguishes a missing count from zero", async () => {
-  let count: number | null = 0;
-  const module = loadSourceModule<typeof import("../src/hooks/useRubberApprovalQueue")>(
-    "src/hooks/useRubberApprovalQueue.ts", {
-      "@tanstack/react-query": { useQuery: ({ queryFn }: { queryFn: () => unknown }) => ({ refetch: queryFn }) },
-      "@/lib/auth-fetch": {},
-      "@/lib/supabase/client": { createSupabaseBrowserClient: () => ({
-        from: () => ({ select: () => ({ eq: () => ({ in: async () => ({ count, error: null }) }) }) }),
-      }) },
-    },
-  );
-  const query = module.useRubberPendingApprovalCount("owner", [], true);
-  await expect(Promise.resolve(query.refetch())).resolves.toBe(0);
-  count = null;
-  await expect(Promise.resolve(query.refetch())).rejects.toThrow();
-});
 
 test("the branch loader rejects invalid feed pages and mismatched approval identities", async () => {
   const id = "81000000-0000-4000-8000-000000000001";
@@ -41,7 +25,7 @@ test("the branch loader rejects invalid feed pages and mismatched approval ident
   function load(pages: unknown[]) {
     let index = 0;
     const module = loadSourceModule<typeof import("../src/hooks/useRubberApprovalQueue")>(
-      "src/hooks/useRubberApprovalQueue.ts", {
+      "src/hooks/useRubberApprovalQueue.ts", purchaseContextDependencies({
         "@tanstack/react-query": {
           useQueries: ({ queries }: { queries: Array<{ queryFn: (context: { signal: AbortSignal }) => unknown }> }) =>
             queries[0].queryFn({ signal: new AbortController().signal }),
@@ -54,7 +38,7 @@ test("the branch loader rejects invalid feed pages and mismatched approval ident
           },
         },
         "@/lib/supabase/client": {},
-      },
+      }),
     );
     return Promise.resolve(module.useRubberApprovalQueue("owner", [{ id, name: "Branch", code: "B", active: true }], "all", true));
   }
@@ -67,7 +51,7 @@ test("the branch loader rejects invalid feed pages and mismatched approval ident
 test("the combined queue keeps healthy branches actionable when another branch fails", () => {
   const noop = () => null;
   const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillApprovalModal")>(
-    "src/components/rubber-bills/RubberBillApprovalModal.tsx", {
+    "src/components/rubber-bills/RubberBillApprovalModal.tsx", purchaseContextDependencies({
       "@/components/shared/AlertDialog": { AlertDialog: noop },
       "@/components/shared/ModalShell": { ModalShell: ({ children }: { children: ReactNode }) => children },
       "@/components/rubber-bills/RubberApprovalPolicyPanel": { RubberApprovalPolicyPanel: noop },
@@ -83,7 +67,7 @@ test("the combined queue keeps healthy branches actionable when another branch f
         isLoading: false,
       }) },
       "@/lib/rubber-bills/central-sync": { rubberOwnerWork: async () => [] },
-    },
+    }),
   );
   const markup = renderToStaticMarkup(createElement(module.RubberBillApprovalModal, {
     locationId: "branch", profile: { id: "owner" } as never, onClose: noop,
@@ -97,7 +81,7 @@ test("the combined queue keeps healthy branches actionable when another branch f
 test("the combined queue follows the feed order across time zones and ties", () => {
   const result = (id: string, operationalSortAt: string) => ({ data: [{ id, operationalSortAt }] });
   const module = loadSourceModule<typeof import("../src/hooks/useRubberApprovalQueue")>(
-    "src/hooks/useRubberApprovalQueue.ts", {
+    "src/hooks/useRubberApprovalQueue.ts", purchaseContextDependencies({
       "@tanstack/react-query": {
         useQueries: ({ combine }: { combine: (results: ReturnType<typeof result>[]) => unknown }) =>
           combine([
@@ -108,7 +92,7 @@ test("the combined queue follows the feed order across time zones and ties", () 
       },
       "@/lib/auth-fetch": {},
       "@/lib/supabase/client": {},
-    },
+    }),
   );
   const queue = module.useRubberApprovalQueue("owner", [], "all", true);
   expect(queue.bills.map(({ id }) => id)).toEqual([
@@ -128,14 +112,14 @@ test("retrying the combined queue refetches only failed branches", async () => {
     refetch: async () => { attempts.push(id); },
   });
   const module = loadSourceModule<typeof import("../src/hooks/useRubberApprovalQueue")>(
-    "src/hooks/useRubberApprovalQueue.ts", {
+    "src/hooks/useRubberApprovalQueue.ts", purchaseContextDependencies({
       "@tanstack/react-query": {
         useQueries: ({ combine }: { combine: (results: ReturnType<typeof result>[]) => unknown }) =>
           combine([result("healthy"), result("failed", failedError)]),
       },
       "@/lib/auth-fetch": {},
       "@/lib/supabase/client": {},
-    },
+    }),
   );
   const queue = module.useRubberApprovalQueue("owner", [], "all", true);
   expect(queue.bills.map(({ id }) => id)).toEqual(["healthy"]);
@@ -160,7 +144,7 @@ test("same-render approve/cancel cannot duplicate a request while ten independen
     return {};
   };
   const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillApprovalModal")>(
-    "src/components/rubber-bills/RubberBillApprovalModal.tsx", {
+    "src/components/rubber-bills/RubberBillApprovalModal.tsx", purchaseContextDependencies({
       "react/jsx-runtime": { jsx, jsxs: jsx },
       react: {
         useState: (value: unknown) => [stateIndex++ === 6 ? selected : value, noop],
@@ -177,7 +161,7 @@ test("same-render approve/cancel cannot duplicate a request while ten independen
       "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[]) => ({ data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false }) },
       "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({ bills: [] }) },
       "@/lib/rubber-bills/central-sync": { rubberOwnerWork: async () => [] },
-    });
+    }));
   const render = (id: string, kind: string) => {
     selected = { kind, bill: { approvalRequestId: id, locationId: "branch" } };
     stateIndex = 0; refIndex = 0;

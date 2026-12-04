@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
+import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
 import {
   isIncomeExpenseSubmission,
@@ -15,7 +16,12 @@ export async function POST(request: Request) {
     if (!result.ok) return result.response;
     const supabase = result.supabase;
 
-    const raw = await request.text();
+    const body = await readBoundedUtf8Body(request, 1024 * 1024);
+    if (body.status !== "ok") return NextResponse.json(
+      { status: "failed", errorMessage: body.status === "too_large" ? "ข้อมูลรับ–จ่ายมีขนาดใหญ่เกินไป" : "ข้อมูลรับ–จ่ายไม่ใช่ UTF-8 ที่ถูกต้อง" },
+      { status: body.status === "too_large" ? 413 : 400, headers: { "Cache-Control": "private, no-store" } },
+    );
+    const raw = body.text;
     if (!raw) {
       return NextResponse.json({ status: "failed", errorMessage: "Empty sync payload" }, { status: 400 });
     }

@@ -22,6 +22,9 @@ type DashboardBranchReceiptMetrics = {
 };
 
 export type DashboardSummary = {
+  netCashFlowKip?: number; cashTodayKip?: { income: number; expense: number; net: number };
+  dried_cassava?: Pick<DashboardSummary, "purchaseToday" | "rubberRemaining" | "purchase7Days" | "rubberInventoryWeight" | "waterLoss7Days">;
+  cassava?: Pick<DashboardSummary, "purchaseToday" | "rubberRemaining" | "purchase7Days" | "rubberInventoryWeight" | "waterLoss7Days">;
   purchaseToday: DashboardRubberMetrics & {
     paidTotal: number;
   };
@@ -144,10 +147,18 @@ export type DashboardBranchSummary = {
   calculatedAt: string | null;
   cashStatus: DashboardBranchCashStatus;
   isOverdue: boolean;
+  weightThresholdKg?: number | null;
   summary: Pick<
     DashboardSummary,
     "netCashFlow" | "rubberInventoryWeight" | "purchaseToday"
-  > | null;
+  > & {
+    products?: { rubber: DashboardBranchProductSummary | null; cassava: DashboardBranchProductSummary | null; dried_cassava?: DashboardBranchProductSummary | null };
+  } | null;
+};
+
+export type DashboardBranchProductSummary = {
+  purchaseToday: DashboardSummary["purchaseToday"];
+  remainingWeight: number;
 };
 
 export type DashboardStockThreshold = {

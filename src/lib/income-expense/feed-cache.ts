@@ -25,6 +25,8 @@ export function incomeExpenseFromReceipt(event: SyncEvent, receipt: IncomeExpens
     title: receipt.title ?? optimistic.title, cost: receipt.cost ?? optimistic.cost,
     saleLineCount: receipt.saleLineCount ?? optimistic.saleLineCount,
     saleLines: receipt.saleLines ?? optimistic.saleLines, syncErrorMessage: undefined,
+    // Rebuild native totals from this revision's confirmed allocation.
+    cashEffects: undefined,
     serverSubmissionAttempted: false, approvalPending: undefined, approvalRequestId: undefined,
     approvalRequestType: undefined, approvalOperation: undefined, approvalReasons: undefined,
   };

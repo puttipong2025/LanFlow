@@ -6,13 +6,13 @@ import { dashboardSummaryFixture } from "./helpers/dashboard-summary";
 
 const config = { thresholdKg: 10000, intervalMinutes: 60 };
 const blank = { config, candidates: [], unavailable: [], configuredCount: 0, checkedCount: 0 };
-const item = (kind: "cash" | "weight") => ({ kind, locationId: kind, locationName: `สาขา ${kind}`, groupId: kind, groupOrder: 1,
+const item = (kind: "cash" | "weight", locationId: string = kind) => ({ kind, locationId, locationName: `สาขา ${kind}`, groupId: kind, groupOrder: 1,
   value: kind === "cash" ? -100 : 15000, threshold: 10000, calculatedAt: "2026-10-18T00:00:00Z" });
 async function suppressAutomatic(page: Page) {
   await page.addInitScript(() => {
     // Preserve an existing timestamp across reload; seed only the first visit.
     if (!sessionStorage.getItem("threshold-test-seeded")) {
-      for (const id of ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"])
+      for (const id of ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "f9010000-0000-4000-8000-000000000001"])
         localStorage.setItem(`lanflow:rubber-weight-alert:last-checked:v1:${id}`, String(Date.now()));
       sessionStorage.setItem("threshold-test-seeded", "yes");
     }
@@ -26,7 +26,8 @@ test("manual check defaults to cash, restores focus, reopens and preserves timer
   await expect(page.locator(".landscape-compact-actions")).toBeVisible();
   await expect(page.getByRole("button", { name: "ตรวจสถานะสาขา", exact: true })).toBeVisible();
   let checks = 0;
-  let payload = { ...blank, candidates: [item("cash"), item("weight")], configuredCount: 2, checkedCount: 2 };
+  const bootstrap = await (await page.request.get("/api/lanflow")).json();
+  let payload = { ...blank, candidates: [item("cash"), item("weight", bootstrap.profile.locationIds[0])], configuredCount: 2, checkedCount: 2 };
   await page.route("**/api/lanflow/threshold-alert", async route => { checks++; await route.fulfill({ json: payload }); });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
@@ -38,8 +39,8 @@ test("manual check defaults to cash, restores focus, reopens and preserves timer
   await expect(dialog.getByRole("heading", { name: "รับ–จ่ายสุทธิสะสมต่ำกว่าเกณฑ์" })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "ยอดเงิน · 1" })).toHaveAttribute("aria-pressed", "true");
   await page.screenshot({ path: test.info().outputPath("cash-first-mobile.png") });
-  await dialog.getByRole("button", { name: "น้ำหนัก · 1" }).click();
-  await expect(dialog.getByText("สาขา weight", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "ยาง · 1" }).click();
+  await expect(dialog.getByText(/^สาขา weight/)).toBeVisible();
   await dialog.getByRole("button", { name: "รับทราบ", exact: true }).click();
   await expect(button).toBeFocused();
   await button.click();
@@ -49,7 +50,8 @@ test("manual check defaults to cash, restores focus, reopens and preserves timer
   await page.reload(); await expect(button).toBeVisible(); expect(checks).toBe(2);
   payload = { ...blank, candidates: [item("cash")], configuredCount: 1, checkedCount: 1 };
   await button.click();
-  await expect(dialog.getByRole("button", { name: /ยอดเงิน ·|น้ำหนัก ·/ })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /ยอดเงิน ·|ยาง ·|มัน ·/ })).toHaveCount(3);
+  await expect(dialog.getByRole("button", { name: "ยาง · 0", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.setViewportSize({ width: 844, height: 390 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -175,7 +177,7 @@ test("cash renders shared group frames and one threshold per group like weight",
   await expect(dialog.getByRole("region", { name: "กลุ่ม 2", exact: true }).getByRole("listitem")).toHaveCount(5);
   await expect(dialog.getByText("8,000 บาท", { exact: true })).toHaveCount(1);
   await expect(dialog.getByText("30,000 บาท", { exact: true })).toHaveCount(1);
-  await expect(dialog.getByRole("button", { name: /ยอดเงิน ·|น้ำหนัก ·/ })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /ยอดเงิน ·|ยาง ·|มัน ·/ })).toHaveCount(3);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath("cash-grouped-mobile.png") });
 });

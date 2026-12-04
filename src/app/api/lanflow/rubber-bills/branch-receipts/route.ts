@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requestPurchaseProduct } from "@/lib/purchase-product";
 import {
   hasSystemManagerAccess,
   requireAuth,
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 type Cursor = {
   version: 1;
+  productType?: "rubber" | "cassava" | "dried_cassava";
   ownerUserId: string;
   destinationLocationId: string;
   search: string;
@@ -71,6 +73,7 @@ function decodeCursor(value: string): Cursor | null {
     if (decoded.toString("base64url") !== value) return null;
     const parsed = JSON.parse(decoded.toString("utf8")) as Cursor;
     return parsed.version === 1
+      && (parsed.productType === undefined || (parsed.productType === "cassava" || parsed.productType === "dried_cassava"))
       && typeof parsed.ownerUserId === "string"
       && isUuid(parsed.destinationLocationId)
       && typeof parsed.search === "string"
@@ -220,9 +223,10 @@ function errorResponse(message: string) {
   return NextResponse.json({ error: "ดำเนินการรับยางจากสาขาไม่สำเร็จ" }, { status: 500 });
 }
 
-export async function GET(request: NextRequest) {
+async function listBranchReceipts(request: NextRequest) {
   const result = await requireAuth(request);
   if (!result.ok) return result.response;
+  const product = requestPurchaseProduct(request);
   const rawDestinationLocationId = request.nextUrl.searchParams.get("destinationLocationId");
   if (!isUuid(rawDestinationLocationId)) {
     return NextResponse.json({ error: "สาขาปลายทางไม่ถูกต้อง" }, { status: 400 });
@@ -242,7 +246,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "เคอร์เซอร์ไม่ถูกต้อง" }, { status: 400 });
   }
   if (cursor && (
-    cursor.ownerUserId !== result.auth.sub
+    (cursor.productType ?? "rubber") !== product
+    || cursor.ownerUserId !== result.auth.sub
     || cursor.destinationLocationId !== destinationLocationId
     || cursor.search !== search
   )) {
@@ -270,6 +275,7 @@ export async function GET(request: NextRequest) {
     && page.nextVerifiedAt && isUuid(page.nextId)
     ? encodeCursor({
       version: 1,
+      ...(product !== "rubber" ? { productType: product } : {}),
       ownerUserId: result.auth.sub,
       destinationLocationId,
       search,
@@ -298,7 +304,7 @@ export async function GET(request: NextRequest) {
   });
 }
 
-export async function POST(request: Request) {
+async function createBranchReceipt(request: Request) {
   const result = await requireAuth(request);
   if (!result.ok) return result.response;
   const payload = await request.json().catch(() => null) as {
@@ -346,4 +352,20 @@ export async function POST(request: Request) {
     status: 201,
     headers: { "Cache-Control": "private, no-store, max-age=0" },
   });
+}
+
+function unavailable() {
+  return NextResponse.json({ error: "ระบบรับสินค้าจากสาขายังไม่พร้อม กรุณาลองใหม่" }, {
+    status: 503, headers: { "Cache-Control": "private, no-store, max-age=0" },
+  });
+}
+
+export async function GET(request: NextRequest) {
+  try { return await listBranchReceipts(request); }
+  catch { return unavailable(); }
+}
+
+export async function POST(request: Request) {
+  try { return await createBranchReceipt(request); }
+  catch { return unavailable(); }
 }

@@ -32,16 +32,15 @@ for (const outcome of ["no_items", "failed"] as const) {
       calls.push(name);
       if (name === "verify_telegram_badge_dispatch_secret") return { data: true, error: null };
       if (name === "claim_telegram_badge_dispatch") return { data: { claimed: true, claimToken: "claim" }, error: null };
-      if (name === "get_telegram_badge_counts") return outcome === "failed"
+      if (name === "get_telegram_cash_alerts") return outcome === "failed"
         ? { data: null, error: { message: "unavailable" } } : { data: [], error: null };
-      if (name === "get_dashboard_alerts_for_telegram") return { data: [], error: null };
       if (name === "complete_telegram_badge_dispatch") return { data: null, error: null };
       throw new Error(`Unexpected RPC: ${name}`);
     };
     loadSourceModule("supabase/functions/telegram-badge-dispatch/index.ts", {
       "npm:@supabase/supabase-js@2.47.10": { createClient: () => ({ rpc }) },
       "../_shared/telegram-badge.ts": {
-        formatTelegramBadgeDigest: () => [], formatDashboardAlertDigest: () => [],
+        formatTelegramCashAlertDigest: () => [],
       },
     }, {
       Deno: {
@@ -58,7 +57,7 @@ for (const outcome of ["no_items", "failed"] as const) {
     expect(body).not.toHaveProperty("evidence");
     expect(calls.some((name) => /evidence/.test(name))).toBe(false);
     expect(calls).toContain("complete_telegram_badge_dispatch");
-    if (outcome === "no_items") expect(calls).toContain("get_dashboard_alerts_for_telegram");
+    if (outcome === "no_items") expect(calls).toContain("get_telegram_cash_alerts");
   });
 }
 
@@ -77,7 +76,7 @@ for (const failAt of ["verify", "claim", "complete"] as const) {
     };
     loadSourceModule("supabase/functions/telegram-badge-dispatch/index.ts", {
       "npm:@supabase/supabase-js@2.47.10": { createClient: () => ({ rpc }) },
-      "../_shared/telegram-badge.ts": { formatTelegramBadgeDigest: () => [], formatDashboardAlertDigest: () => [] },
+      "../_shared/telegram-badge.ts": { formatTelegramCashAlertDigest: () => [] },
     }, { Deno: { env: { get: () => "test-value" }, serve: (handler: typeof dispatch) => { dispatch = handler; } } });
     const response = await dispatch(new Request("http://local/dispatch", {
       method: "POST", headers: { "x-lanflow-dispatch-secret": "test-secret" },

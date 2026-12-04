@@ -22,6 +22,30 @@ test("command context returns validated current state without caching", async ()
   expect(response.headers.get("cache-control")).toContain("no-store");
 });
 
+test("command context accepts the queue's 512-character Unicode reference limit", async () => {
+  for (const product of ["rubber", "cassava"] as const) {
+    for (const clientTempId of ["x".repeat(512), "📋".repeat(512)]) {
+      let calls = 0;
+      const route = load(async () => { calls++; return { data: context, error: null }; });
+      const response = await route.GET(new Request(`http://localhost/?${new URLSearchParams({ locationId, clientTempId })}`,
+        { headers: product === "cassava" ? { "X-Lanflow-Product": product } : {} }));
+      expect(response.status).toBe(200);
+      expect(calls).toBe(1);
+    }
+  }
+});
+
+test("invalid PostgreSQL references return 400 without querying command state", async () => {
+  for (const clientTempId of ["x\u0000y", "📋".repeat(513), "x".repeat(513)]) {
+    let calls = 0;
+    const route = load(async () => { calls++; return { data: context, error: null }; });
+    const request = new Request(`http://localhost/?${new URLSearchParams({ locationId, clientTempId })}`);
+    const response = await route.GET(request);
+    expect(response.status).toBe(400);
+    expect(calls).toBe(0);
+  }
+});
+
 for (const failure of ["auth throw", "RPC throw", "RPC outage", "null success", "unsafe generation"]) {
   test(`command context contains ${failure} as an opaque retryable response`, async () => {
     const route = load(async () => {

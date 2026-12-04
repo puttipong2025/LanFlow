@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
+import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import {
   isApprovalRequestResult,
   isIncomeExpenseSubmission,
@@ -23,9 +24,14 @@ async function createApproval(request: NextRequest) {
   const authCheck = await requireAuth(request);
   if (!authCheck.ok) return authCheck.response;
 
+  const body = await readBoundedUtf8Body(request, 1024 * 1024);
+  if (body.status !== "ok") return NextResponse.json(
+    { status: "failed", errorMessage: body.status === "too_large" ? "ข้อมูลรับ–จ่ายมีขนาดใหญ่เกินไป" : "ข้อมูลรับ–จ่ายไม่ใช่ UTF-8 ที่ถูกต้อง" },
+    { status: body.status === "too_large" ? 413 : 400, headers: { "Cache-Control": "private, no-store" } },
+  );
   let payload: unknown;
   try {
-    payload = await request.json();
+    payload = JSON.parse(body.text);
   } catch {
     return NextResponse.json({ status: "failed", errorMessage: "Invalid request body" }, { status: 400 });
   }

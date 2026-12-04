@@ -80,17 +80,11 @@ test("prints rubber payable as whole baht while preserving two-decimal money fie
     await expect(page.getByText("จำนวน source")).toHaveCount(0);
 
     const rubberSection = page.locator("section").filter({
-      has: page.getByRole("heading", { name: "1. บิลยาง" }),
+      has: page.getByRole("heading", { name: "1. บิลรับซื้อยางพารา / หัวมัน", exact: true }),
     });
-    const traderGroup = rubberSection.locator(".rubber-group").filter({
-      has: page.getByRole("heading", { name: "1.1 ผู้ค้าขาย" }),
-    });
-    const farmerGroup = rubberSection.locator(".rubber-group").filter({
-      has: page.getByRole("heading", { name: "1.2 ชาวสวน" }),
-    });
-    const branchReceiptGroup = rubberSection.locator(".rubber-group").filter({
-      has: page.getByRole("heading", { name: "1.3 ยางรับเข้าและยางคงเหลือภายในสาขา" }),
-    });
+    const traderGroup = rubberSection.getByRole("heading", { name: "1.1.1 ผู้ค้าขาย", exact: true }).locator("..");
+    const farmerGroup = rubberSection.getByRole("heading", { name: "1.1.2 ชาวสวน", exact: true }).locator("..");
+    const branchReceiptGroup = rubberSection.getByRole("heading", { name: "1.1.3 สินค้ารับเข้าและสินค้าคงเหลือภายในสาขา", exact: true }).locator("..");
     await expect(traderGroup).toContainText("ไม่มีรายการ");
     await expect(traderGroup).toContainText("รวม 0 รายการ");
     await expect(farmerGroup).toContainText("รวม 2 รายการ");

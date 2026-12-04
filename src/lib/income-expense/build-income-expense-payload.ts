@@ -12,6 +12,7 @@ export type IncomeExpenseSaleLinePayload = Pick<
 >;
 
 export type IncomeExpenseSyncPayload = {
+  currencyPayment?: IncomeExpense["currencyPayment"];
   billNumbering?: IncomeExpense["billNumbering"];
   operation: QueueOperation;
   expectedRevisionNo: number;
@@ -45,6 +46,7 @@ export function buildIncomeExpensePayload(
   const idempotencyKey = `${operation}:${tx.clientTempId}:${tx.revisionNo}`;
 
   return {
+    ...(tx.currencyPayment ? { currencyPayment: tx.currencyPayment } : {}),
     ...(tx.billNumbering ? { billNumbering: tx.billNumbering } : {}),
     operation,
     expectedRevisionNo: tx.revisionNo,

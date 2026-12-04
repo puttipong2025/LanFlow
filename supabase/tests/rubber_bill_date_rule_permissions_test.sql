@@ -15,7 +15,7 @@ select set_config('request.jwt.claim.sub', (select id::text from public.profiles
 select set_config('request.jwt.claims', (select jsonb_build_object('sub',id,'role','authenticated','session_id',(select id from date_rule_session))::text from public.profiles where role='super_admin' and is_active limit 1), true);
 set local role authenticated;
 select extensions.is(public.save_rubber_bill_date_approval_setting(true), true, 'exact super admin enables the date rule');
-select extensions.is((select non_current_date_requires_approval from public.rubber_bill_approval_settings where id=true), true, 'enabled date rule is persisted');
+select extensions.is((select non_current_date_requires_approval from public.rubber_bill_approval_settings where id=true and product_type='rubber'), true, 'enabled date rule is persisted');
 select extensions.throws_ok($$select public.save_rubber_bill_date_approval_setting(null)$$, 'P0001', 'RUBBER_GROUP_INVALID: ต้องระบุกฎวันที่บิล', 'super admin still receives input validation');
 
 reset role;
@@ -25,7 +25,7 @@ set local role authenticated;
 select extensions.throws_ok($$select public.save_rubber_bill_date_approval_setting(false)$$, 'P0001', 'FORBIDDEN: เฉพาะ super admin เท่านั้นที่ตั้งกฎวันที่บิลยางได้', 'delegated system manager cannot change the date rule through direct RPC');
 select extensions.throws_ok($$select public.save_rubber_bill_date_approval_setting(null)$$, 'P0001', 'FORBIDDEN: เฉพาะ super admin เท่านั้นที่ตั้งกฎวันที่บิลยางได้', 'authorization precedes validation');
 reset role;
-select extensions.is((select non_current_date_requires_approval from public.rubber_bill_approval_settings where id=true), true, 'forbidden writes leave the date rule unchanged');
+select extensions.is((select non_current_date_requires_approval from public.rubber_bill_approval_settings where id=true and product_type='rubber'), true, 'forbidden writes leave the date rule unchanged');
 update public.profiles set can_access_super_admin_features=false where id='72000000-0000-4000-8000-000000000031';
 set local role authenticated;
 select extensions.throws_ok($$select public.save_rubber_bill_date_approval_setting(false)$$, 'P0001', 'FORBIDDEN: เฉพาะ super admin เท่านั้นที่ตั้งกฎวันที่บิลยางได้', 'ordinary admin cannot change the date rule');

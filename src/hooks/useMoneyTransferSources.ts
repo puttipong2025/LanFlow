@@ -1,4 +1,6 @@
 "use client";
+import { readPurchaseProduct } from "@/lib/purchase-product";
+
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 
@@ -8,6 +10,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 export type MoneyTransferSourceType = "rubber_bill";
 
 export type MoneyTransferSourceRow = {
+  productType?: "rubber" | "cassava" | "dried_cassava";
   sourceType: MoneyTransferSourceType;
   sourceId: string;
   sourceNumber: string;
@@ -29,6 +32,7 @@ export type MoneyTransferSourceRow = {
 function mapRow(row: any): MoneyTransferSourceRow {
   return {
     sourceType: row.sourceType,
+    productType: readPurchaseProduct(row.productType),
     sourceId: String(row.sourceId),
     sourceNumber: String(row.sourceNumber ?? "—"),
     sourceDate: row.sourceDate == null ? null : String(row.sourceDate),

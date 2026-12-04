@@ -1,3 +1,4 @@
+import { readPurchaseProduct } from "@/lib/purchase-product";
 import { calculateRubberBill } from "@/lib/rubber-bills/calculations";
 import type { SyncEvent } from "@/lib/idb-queue";
 import type { RubberBill } from "@/types";
@@ -96,6 +97,7 @@ export function rubberBillFromSyncEvent(event: SyncEvent, ownerUserId: string): 
       && event.operation !== "delete" && event.serverSubmissionAttempted !== true,
     canDiscardSyncFailure: event.payload.centralQueue !== true || isUnsubmittedRubberPreparationFailure(event),
     idempotencyKey: payload.idempotencyKey,
+    ...(payload.currencyPayment ? { currencyPayment: payload.currencyPayment } : {}),
     locationId: payload.locationId,
     serverBillNo,
     billNo: serverBillNo ?? payload.localBillNo,
@@ -103,6 +105,7 @@ export function rubberBillFromSyncEvent(event: SyncEvent, ownerUserId: string): 
     customerId: payload.customerId ?? null,
     customerName: payload.customerName ?? "",
     billType: payload.billType ?? "บิลเครื่องชั่งเล็ก",
+    productType: readPurchaseProduct(payload.productType),
     deductWeight: Number(payload.deductWeight ?? 0),
     weight: Number(payload.weight ?? 0),
     netWeight: Number(payload.netWeight ?? calculated.netWeight),

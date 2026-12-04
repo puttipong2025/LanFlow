@@ -1,3 +1,4 @@
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 
@@ -16,7 +17,7 @@ function fixture() {
   const reads: Array<{ response: ReturnType<typeof deferred<Response>>; signal?: AbortSignal | null }> = [];
   const deletion = deferred<Response>();
   const module = loadSourceModule<typeof import("../src/hooks/useExportVehicleWeighBills")>(
-    "src/hooks/useExportVehicleWeighBills.ts", {
+    "src/hooks/useExportVehicleWeighBills.ts", purchaseContextDependencies({
       react: {
         useState: (initial: unknown) => {
           const index = stateIndex++;
@@ -36,7 +37,7 @@ function fixture() {
           return response.promise;
         },
       },
-    },
+    }),
   );
   function render(locationId = "branch-a") {
     stateIndex = 0; refIndex = 0; effects = [];

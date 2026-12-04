@@ -16,6 +16,7 @@ import { readApprovalDecisionResponse } from "@/lib/income-expense/approval-deci
 import { isApprovalRequestResult } from "@/lib/income-expense/contracts";
 import { addApprovalKeyword, disableApprovalKeyword, saveApprovalSettings, readApprovalSettings, readApprovalKeyword, assertApprovalSettingsOnline, APPROVAL_SETTINGS_COLUMNS, APPROVAL_KEYWORD_COLUMNS, type ApprovalSettingsInput, type ApprovalKeywordInput } from "@/lib/income-expense/approval-settings-mutations";
 import { invalidateBranchTransferDeletionViews } from "@/lib/money-flow/invalidation";
+import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
 import {
   decideBranchTransferDeleteRequest,
   loadBranchTransferDeleteRequests,
@@ -307,6 +308,9 @@ export function useIncomeExpenseApprovals(options: {
         queryClient.invalidateQueries({ queryKey: [INCOME_EXPENSE_FEED_QUERY_KEY] }),
         queryClient.invalidateQueries({ queryKey: [ACTIONABLE_BADGES_QUERY_KEY] }),
         queryClient.invalidateQueries({ queryKey: ["stock"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboardSnapshot"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboardMoneyHistory"] }),
+        queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.dashboardBranchSummaries() }),
       ]);
     },
   });
@@ -328,6 +332,9 @@ export function useIncomeExpenseApprovals(options: {
         queryClient.invalidateQueries({ queryKey: [INCOME_EXPENSE_FEED_QUERY_KEY] }),
         queryClient.invalidateQueries({ queryKey: [ACTIONABLE_BADGES_QUERY_KEY] }),
         queryClient.invalidateQueries({ queryKey: ["cashBranchTransfers"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboardSnapshot"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboardMoneyHistory"] }),
+        queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.dashboardBranchSummaries() }),
       ]);
     },
   });

@@ -101,11 +101,11 @@ function isRubberApprovalGroup(value: unknown): value is Record<string, unknown>
     && isIsoTimestamp(value.updatedAt);
 }
 
-function isRubberCentralPrice(value: unknown): value is Record<string, unknown> {
+function isRubberCentralPrice(value: unknown, allowUnconfigured = false): value is Record<string, unknown> {
   return isJsonObject(value)
     && hasOnlyKeys(value, ["value", "revision", "updatedByName", "updatedByPhone", "updatedAt"])
     && isNonNegativeNumeric12Scale2(value.value)
-    && value.value > 0
+    && (value.value > 0 || allowUnconfigured)
     && isSafePositiveInteger(value.revision)
     && typeof value.updatedByName === "string"
     && isNullableString(value.updatedByPhone)
@@ -241,6 +241,7 @@ export function isRubberApprovalGroupsResult(
       revision: number;
     };
   },
+  allowUnconfigured = false,
 ): value is Record<string, unknown> {
   if (!isJsonObject(value)
       || !hasOnlyKeys(value, [
@@ -250,7 +251,7 @@ export function isRubberApprovalGroupsResult(
       || !Array.isArray(value.groups)
       || !value.groups.every(isRubberApprovalGroup)
       || !isUuidArray(value.availableLocationIds)
-      || !isRubberCentralPrice(value.centralPrice)
+      || !isRubberCentralPrice(value.centralPrice, allowUnconfigured)
       || !isRubberUngroupedDefaults(value.ungroupedDefaults)
       || !isRubberMaxPriceAllowanceSetting(value.maxPriceAllowance)
       || typeof value.priceAllowanceAutoResetEnabled !== "boolean") {
