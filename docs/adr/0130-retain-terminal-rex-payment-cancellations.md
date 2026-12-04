@@ -50,4 +50,8 @@ Forward migration `20261204150000_rex_payment_cancel_history_retention.sql` ใ�
 
 เพิ่ม terminal view, partial index และ cursor เวลา/UUID สำหรับ bounded traversal ที่ผ่าน branch/row ที่ติด lock แล้ววนกลับ โดยเขียน cursor ครั้งเดียวต่อ batch สร้างผลขั้นต่ำและลบรายละเอียดใน transaction เดียวกับ worker เดิม RLS ซ่อน terminal ที่พ้นระยะทันที ข้อยกเว้น cash-count movement guard จำกัดเฉพาะ expired terminal DELETE โดย helper และต้องมีผลขั้นต่ำตรงกัน ส่วน pending และการเปลี่ยนข้อมูลเงินจริงยังถูกป้องกันตามเดิม
 
-Route/types ไม่เปลี่ยน เพิ่มเพียงชื่อและคำอธิบายกลุ่มใน UI และปรับชื่อบิลรับซื้อครบสามสินค้า ผลตรวจและข้อจำกัดอยู่ใน [verification receipt](../rex-payment-cancel-retention-verification-20261204.md) ใช้ isolated Local เท่านั้น ยังไม่ apply Cloud, cleanup ข้อมูลจริง, commit/push หรือ deploy
+Route/types ไม่เปลี่ยน เพิ่มเพียงชื่อและคำอธิบายกลุ่มใน UI และปรับชื่อบิลรับซื้อครบสามสินค้า ผลตรวจและข้อจำกัดอยู่ใน [verification receipt](../rex-payment-cancel-retention-verification-20261204.md)
+
+## Production release — 2026-12-05
+
+Commit `217b59c5` ผ่าน CI ทั้งสอง gates และ Vercel Production READY ก่อน apply migration เดียวบน Cloud หลัง backup/restore rehearsal ผ่านแล้ว คง policy 10 วันและ cron เดิม ฟังก์ชันทั้งหกตรงกับชุด rehearsal, manager-role overview/status อ่านได้ 14 กลุ่ม และ hashes ของข้อมูลธุรกิจ/Auth 12 ตารางคงเดิม ไม่มีคำขอที่สิ้นสุดแล้วหรือเข้าเกณฑ์ล้างใน production จึงไม่อ้างว่าได้ทดสอบลบ/replay ข้อมูลจริง ดู release evidence ใน verification receipt เดียวกัน
