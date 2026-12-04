@@ -2,7 +2,8 @@ import { expect, test } from "@playwright/test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const container = "supabase_db_webapp", branch = "ed100000-0000-4000-8000-000000000001";
+const container = process.env.LANFLOW_DATABASE_TEST_CONTAINER ?? "supabase_db_webapp", branch = "ed100000-0000-4000-8000-000000000001";
+if (!["supabase_db_webapp", "supabase_db_lanflow-rex-retention-test"].includes(container)) throw new Error("Use a Local payment test database");
 const exportId = "ed300000-0000-4000-8000-000000000005", payer = "ed200000-0000-4000-8000-000000000002";
 const auth = `select set_config('request.jwt.claim.sub','${payer}',true);`;
 const psql = (database: string) => ["exec", "-i", container, "psql", "-X", "-q", "-At", "-U", "supabase_admin", "-d", database, "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose"];

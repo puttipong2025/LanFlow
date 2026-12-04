@@ -93,8 +93,9 @@ test("incomplete successful RPC objects cannot reach the UI or acknowledge a cle
 
 const overview = {
   currentDays: 15, requestedDays: 15, cutoffDate: "2026-10-15", updatedAt: "2026-10-29T01:00:00Z",
-  updatedByName: null, totalEligible: 3,
-  groups: [{ key: "scheduler_run_history", eligibleCount: 3, oldestDate: "2026-10-01" }],
+  updatedByName: null, totalEligible: 5,
+  groups: [{ key: "scheduler_run_history", eligibleCount: 3, oldestDate: "2026-10-01" },
+    { key: "rubber_export_payment_cancel_requests", eligibleCount: 2, oldestDate: "2026-10-01" }],
   lastCleanup: {
     id: "64000000-0000-4000-8000-000000000002", source: "automatic", status: "running",
     retentionDays: 15, cutoffDate: "2026-10-15", deletedCounts: {}, remainingCounts: {},

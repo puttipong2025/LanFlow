@@ -53,3 +53,11 @@ Scrutinize verdict: ready for a separately reviewed production release. Traced s
 ## Authorized combined Cloud release —2026-10-29
 
 The user subsequently authorized pushing this task together with Rubber sync. Migration20261029020000 applied on linked Cloud before210/220, after a fresh93-table/221703-row consistent backup and clean combined reset/1556 SQL assertions. Current deployment evidence is in `docs/rubber-sync-release.md`. The earlier Local-only verdict describes the original delivery boundary and is superseded for this authorized release. Pending approvals, replay identities and terminal outcomes retain their documented protections.
+
+## REX cancellation history follow-up — 2026-12-05, Local verified
+
+ADR 0130 adds terminal `rubber_export_payment_cancel_requests` details to the existing shared policy through migration `20261204150000_rex_payment_cancel_history_retention.sql`. Age starts at `decided_at`, including old requests; pending work remains protected. Before deleting details, the existing worker atomically saves only request UUID, branch UUID and terminal decision in a private result table. Decision retries keep the original auth/branch-lock/reread contract, including after cleanup or loss of the export reference. RLS hides expired history immediately.
+
+A bounded timestamp/UUID cursor skips contested branches/rows and wraps to retry. The only cash-count guard exemption is a private cleanup DELETE of expired terminal details with a matching saved result; pending requests and financial inserts/updates retain their guards. Original REX/payment/report/cash-count/bonus data, currency rate history and replay identities stay outside deletion. No new Route, policy setting or cron was introduced; Scheduler isolation and nullable counts remain.
+
+Final Local evidence: 117 SQL files / 3,196 assertions, then 64 concurrency tests, 116 Route auth tests, 44 UI smoke tests and the web verification gate with 2,233 passes / 2 existing skips. Actual installed cron finished after the enqueue connection closed, preserving replay and the payment hash. See [verification and recovery details](rex-payment-cancel-retention-verification-20261204.md). Cloud rollout is not part of these results; back up recoverable data before enabling cleanup because existing cron can act immediately after migration commit.

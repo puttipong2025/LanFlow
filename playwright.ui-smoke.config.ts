@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests",
-  testMatch: ["**/telegram-config-ui.spec.ts", "**/rubber-export-payment-browser.spec.ts", "**/cash-transfer-pdf-share.spec.ts", "**/rubber-auto-reset-ui.spec.ts", "**/rubber-sync-recovery-ui.spec.ts", "**/cash-counts/cash-count-camera-recovery-ui.spec.ts"],
+  testMatch: ["**/rex-payment-cancel-retention-ui.spec.ts", "**/telegram-config-ui.spec.ts", "**/rubber-export-payment-browser.spec.ts", "**/cash-transfer-pdf-share.spec.ts", "**/rubber-auto-reset-ui.spec.ts", "**/rubber-sync-recovery-ui.spec.ts", "**/cash-counts/cash-count-camera-recovery-ui.spec.ts"],
   forbidOnly: !!process.env.CI,
   retries: 0,
   reporter: "list",
