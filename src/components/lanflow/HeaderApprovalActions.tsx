@@ -1,7 +1,6 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { Settings } from "lucide-react";
 import { useState } from "react";
 
 import { useIncomeExpensePendingApprovalCount } from "@/hooks/useIncomeExpenseApprovals";
@@ -32,15 +31,15 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
     return { data, isError: productCounts.isError || Boolean(productCounts.data && data === undefined) };
   };
   const actions = [
-    { id: "rubber", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง", count: visibleCount("rubber") },
-    { id: "cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลหัวมัน" : "อนุมัติบิลหัวมัน", count: visibleCount("cassava") },
-    { id: "dried_cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลมันแห้ง" : "อนุมัติบิลมันแห้ง", count: visibleCount("dried_cassava") },
-    { id: "incomeExpense", label: "ตั้งค่าและอนุมัติรับ-จ่าย", count: incomeExpenseCount },
+    { id: "rubber", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง", shortLabel: "ยาง", emoji: "🌳", count: visibleCount("rubber") },
+    { id: "cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลหัวมัน" : "อนุมัติบิลหัวมัน", shortLabel: "หัวมัน", emoji: "🍠", count: visibleCount("cassava") },
+    { id: "dried_cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลมันแห้ง" : "อนุมัติบิลมันแห้ง", shortLabel: "มันแห้ง", emoji: "☀️", count: visibleCount("dried_cassava") },
+    { id: "incomeExpense", label: "ตั้งค่าและอนุมัติรับ-จ่าย", shortLabel: "รับ-จ่าย", emoji: "💰", count: incomeExpenseCount },
   ] as const;
 
   return (
     <>
-      {actions.filter(({ id }) => id !== "incomeExpense" ? canApproveRubber && (canManageSettings || locations.some(l => showsPurchaseProduct(l, id))) : canManageSettings).map(({ id, label, count }) => {
+      {actions.filter(({ id }) => id !== "incomeExpense" ? canApproveRubber && (canManageSettings || locations.some(l => showsPurchaseProduct(l, id))) : canManageSettings).map(({ id, label, shortLabel, emoji, count }) => {
         const countUnavailable = online && count.isError;
         const pending = online && !countUnavailable ? count.data ?? 0 : 0;
         const accessibleLabel = pending > 0 ? `${label} รออนุมัติ ${pending} รายการ` : label;
@@ -53,10 +52,10 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
             aria-label={accessibleLabel}
             title={countUnavailable ? "โหลดจำนวนงานรออนุมัติไม่สำเร็จ"
               : online ? accessibleLabel : `${label}ใช้ได้เมื่อออนไลน์เท่านั้น`}
-            className="focus-ring flex h-10 items-center justify-center gap-2 rounded-md bg-settings px-3 text-sm font-semibold text-white hover:bg-settings/90 disabled:cursor-not-allowed disabled:bg-slate-300"
+            className="focus-ring flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-settings px-3 text-sm font-semibold text-white hover:bg-settings/90 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
-            <Settings size={18} aria-hidden="true" />
-            {label}
+            <span aria-hidden="true">⚙️ {emoji}</span>
+            <span>{shortLabel}</span>
             {pending > 0 && (
               <span aria-hidden="true" className="min-w-5 rounded-full bg-amber px-1.5 py-0.5 text-center text-[10px] font-extrabold leading-none text-white">
                 {pending > 99 ? "99+" : pending}

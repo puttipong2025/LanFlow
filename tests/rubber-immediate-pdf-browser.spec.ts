@@ -1,6 +1,6 @@
-import { test, expect, type Page, type Download } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { selectedAppLocationId, confirmCurrentBranchIfRequired } from "./helpers/select-app-location";
 import { installThresholdAlertHandler } from "./helpers/dismiss-threshold-alert";
 import { assertSafeIntegrationTarget } from "./support/integration-target";
@@ -56,9 +56,20 @@ async function queue(page: Page) {
       const read = tx.objectStore("sync_queue").getAll(); read.onsuccess = () => resolve(read.result); tx.oncomplete = () => db.close(); };
   }));
 }
-async function assertPdf(download: Download) {
-  const path = await download.path(); expect(path).toBeTruthy();
-  const bytes = readFileSync(path!); expect(bytes.subarray(0, 5).toString()).toBe("%PDF-"); expect(bytes.length).toBeGreaterThan(1000);
+function assertPdf(bytes: Buffer) {
+  expect(bytes.subarray(0, 5).toString()).toBe("%PDF-"); expect(bytes.length).toBeGreaterThan(1000);
+}
+async function recordSharedPdfs(page: Page) {
+  const files: Buffer[] = [];
+  await page.context().exposeFunction("captureReceiptPdf", (bytes: number[]) => { files.push(Buffer.from(bytes)); });
+  const install = () => {
+    Object.defineProperty(navigator, "canShare", { value: () => true, configurable: true });
+    Object.defineProperty(navigator, "share", { configurable: true, value: async (data: ShareData) => {
+      await Reflect.get(window, "captureReceiptPdf")(Array.from(new Uint8Array(await data.files![0].arrayBuffer())));
+    } });
+  };
+  await page.context().addInitScript(install); await page.evaluate(install);
+  return files;
 }
 
 test("delete retains its row and disables actions before held context and feed reads finish", async ({ browser }) => {
@@ -112,7 +123,7 @@ test("create and edit share real PDFs before context and POST complete, while ap
   try {
     sql(`insert into public.locations(id,name,code,is_active) values('${branch}','${marker}','P${branch.slice(0, 6)}',true)`);
     const page = await context.newPage(); await open(page, branch);
-    const downloads: Download[] = []; page.on("download", file => downloads.push(file));
+    const downloads = await recordSharedPdfs(page); page.on("download", () => { throw new Error("Purchase PDF must share without downloading"); });
     const samples = Number(process.env.RUBBER_FEEDBACK_SAMPLES ?? 1), durations: number[] = [];
     const stages: Array<"create" | "edit"> = ["create", ...Array<"edit">(samples).fill("edit")];
     for (const [sample, stage] of stages.entries()) {
@@ -151,7 +162,7 @@ test("create and edit share real PDFs before context and POST complete, while ap
       const count = sample + 1;
       await expect.poll(() => downloads.length, { timeout: 15000 }).toBe(count);
       await assertPdf(downloads[count - 1]);
-      if (stage === "edit" && sample === samples) await downloads[count - 1].saveAs("output/rubber-feedback-edited-receipt.pdf");
+      if (stage === "edit" && sample === samples) writeFileSync("output/rubber-feedback-edited-receipt.pdf", downloads[count - 1]);
       expect(posts).toBe(0);
       expect((await queue(page))[0].payload.localContextPending).toBe(true);
       expect(sql(`select count(*) from public.rubber_bills where location_id='${branch}' and customer_name='${label}'`)).toBe("0");
@@ -228,9 +239,10 @@ test("PWA offline reload permits unknown locks but retains a previously confirme
     await context.setOffline(true); await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByRole("button", { name: "เพิ่มบิลยาง", exact: true })).toBeVisible({ timeout: 30000 });
     await expect(page.getByRole("alertdialog", { name: "กำลังตรวจสถานะสาขา", exact: true })).toHaveCount(0);
-    const download = page.waitForEvent("download");
+    const shares = await recordSharedPdfs(page);
     const offline = await add(page, `${marker}-offline-reload`);
-    await offline.getByRole("button", { name: "บันทึกบิล", exact: true }).click(); await assertPdf(await download);
+    await offline.getByRole("button", { name: "บันทึกบิล", exact: true }).click();
+    await expect.poll(() => shares.length).toBe(1); assertPdf(shares[0]);
     expect(await queue(page)).toHaveLength(1);
     sql(`insert into public.cash_count_alert_groups(id,due_days,lock_enabled,grace_hours,unlock_hours) values('${branch}',1,true,1,1);
       insert into public.cash_count_alert_members(location_id,group_id,joined_at) values('${branch}','${branch}',now()-interval '5 days')`);

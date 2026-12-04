@@ -3,6 +3,8 @@
 Status: Accepted by user; implementation verified locally as recorded in the
 verification ledger. No Cloud deployment is implied.
 
+Delivery-policy follow-up: ADR 0129 (2026-12-04) collects purchase payment before the local commit and replaces the purchase download fallback with share-only delivery. The durable-local-acceptance and approval principles below remain in force; other document owners retain their delivery policy.
+
 ## Decision
 
 Numbering extension (2026-10-31): [ADR 0091](0091-stable-offline-rubber-bill-number.md) supersedes

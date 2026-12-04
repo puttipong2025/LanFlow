@@ -422,7 +422,7 @@ test.describe("immediate mutation state contract", () => {
     expect(source).toContain(
       'if (event.serverSubmissionAttempted !== true)',
     );
-    expect(source.match(/clientEvents\.some\(\(event\) => event\.serverSubmissionAttempted === true\)/g))
+    expect(source.match(/clientEvents\.some\(\(event\) => event\.serverSubmissionAttempted === true/g))
       .toHaveLength(2);
   });
 

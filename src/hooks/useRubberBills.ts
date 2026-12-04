@@ -2,7 +2,7 @@ import { notifyRubberBackgroundFailure, isRubberBackgroundScopeActive } from "@/
 import { probeDeletedRubberCommand } from "@/lib/rubber-bills/sync-request";
 import { sendRubberBillCommand, isConfirmedRubberSyncResult, recordRubberSyncFailure, prepareRubberBillCommand, acknowledgeRubberCommand } from "@/lib/rubber-bills/command";
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { RubberBill } from "@/types";
+import type { RubberBill, EffectiveRubberApprovalSettings } from "@/types";
 import {
   enqueueSyncEvent,
   deleteRubberBillReceiptSnapshotsByClientTempId,
@@ -20,7 +20,6 @@ import {
 import { canSyncCurrentSession } from "@/lib/auth-fetch";
 import { isRetryableSyncResponse } from "@/lib/sync-response";
 import { assertOfflineRubberBillPriceAllowed } from "@/lib/rubber-bills/approval";
-import type { EffectiveRubberApprovalSettings } from "@/types";
 import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
 import { createScopedSingleFlight } from "@/lib/scoped-single-flight";
 import { buildRubberBillRpcPayload } from "@/lib/rubber-bills/submission";
@@ -30,6 +29,7 @@ import { isCentralRubberEvent, runRubberCentralQueue } from "@/lib/rubber-bills/
 import { immediateRubberReceipt } from "@/lib/rubber-bills/immediate-receipt";
 import { isUnsubmittedRubberPreparationFailure } from "@/lib/rubber-bills/preparation-failure";
 import { enqueueNumberedRubberCreate } from "@/lib/rubber-bills/numbering-idb";
+import { areSameSyncEventSnapshots } from "@/lib/sync-event-comparison";
 export function assertRubberBillDeleteAllowed(pendingCreateCount: number, isOnline: boolean) {
   if (pendingCreateCount === 0 && !isOnline) throw new Error(OFFLINE_SYNCED_ACTION_MESSAGE);
 }
@@ -150,10 +150,9 @@ export function useRubberBillMutations(
       await invalidateMoneyFlowLocation(queryClient, { ownerUserId, locationId: variables.bill.locationId || locationId });
     },
     networkMode: "always",
-    mutationFn: async ({ bill, approvalSettings: submittedApprovalSettings }: {
-      bill: RubberBill;
-      approvalSettings?: EffectiveRubberApprovalSettings | null;
-    }) => {
+    mutationFn: async ({ bill, approvalSettings: submittedApprovalSettings, previousBill, expectedLocalEvent }: {
+      bill: RubberBill; approvalSettings?: EffectiveRubberApprovalSettings | null;
+      previousBill?: RubberBill; expectedLocalEvent?: SyncEvent; }) => {
       const mutationLocationId = bill.locationId || locationId;
       const mutationApprovalSettings = submittedApprovalSettings === undefined ? approvalSettings : submittedApprovalSettings;
       const isUpdate = Boolean(bill.serverBillNo) || bill.id !== bill.clientTempId;
@@ -185,22 +184,23 @@ export function useRubberBillMutations(
         operation === "create" ? mutationApprovalSettings?.effectivePriceCap : bill.configuredPriceSnapshot
       );
       const isOnline = typeof navigator === "undefined" || navigator.onLine;
-      let immediatePdfBill = immediateRubberReceipt(calculatedBill, mutationApprovalSettings);
+      let immediatePdfBill = immediateRubberReceipt(calculatedBill, mutationApprovalSettings, previousBill);
       const existingEvents = await getPendingEvents(queuePartition(ownerUserId, mutationLocationId));
       const clientEvents = existingEvents.filter(e => e.id === bill.clientTempId);
+      if (expectedLocalEvent && !areSameSyncEventSnapshots(clientEvents, [expectedLocalEvent])) throw new Error("ข้อมูลบิลในเครื่องถูกเปลี่ยนจากอีกหน้าต่าง กรุณาเปิดใหม่อีกครั้ง");
       if (clientEvents[0]?.payload.billNumbering) {
         calculatedBill = { ...calculatedBill, localBillNo: clientEvents[0].payload.localBillNo, billNo: clientEvents[0].payload.localBillNo, billNumbering: clientEvents[0].payload.billNumbering };
         builtPayload = { ...builtPayload, localBillNo: calculatedBill.localBillNo, billNumbering: calculatedBill.billNumbering! };
-        immediatePdfBill = immediateRubberReceipt(calculatedBill, mutationApprovalSettings);
+        immediatePdfBill = immediateRubberReceipt(calculatedBill, mutationApprovalSettings, previousBill);
       }
       const payload = clientEvents.length > 0 ? builtPayload : await prepareRubberBillCommand({ ...builtPayload, ...(operation === "update" ? { background: true, expectedServerId: bill.id } : {}) }, ownerUserId, { deferContext: operation === "update" || immediatePdfBill !== null });
       const centralQueue = "centralQueue" in payload && payload.centralQueue === true;
-      if (clientEvents.some((event) => event.serverSubmissionAttempted === true)) {
+      const correcting = clientEvents.length === 1 && clientEvents[0].status === "failed"
+        && clientEvents[0].failureHttpStatus === 400 && clientEvents[0].operation === operation;
+      if (clientEvents.some((event) => event.serverSubmissionAttempted === true || (event.centralAccepted === true && !correcting))) {
         throw new Error(PENDING_SERVER_ACTION_MESSAGE);
       }
 
-      const correcting = clientEvents.length === 1 && clientEvents[0].status === "failed"
-        && clientEvents[0].failureHttpStatus === 400 && clientEvents[0].operation === operation;
       if (correcting && clientEvents[0].payload.centralQueue && !isOnline) throw new Error("ต้องออนไลน์เพื่อตรวจข้อมูลล่าสุดก่อนแก้ไขร่างในคิวกลาง");
       if (!correcting && clientEvents.some(e => e.status === "conflict" || e.status === "failed")) {
         throw new Error("ไม่สามารถบันทึกได้ กรุณาแก้ไขข้อมูลที่ขัดแย้ง หรือลองซิงก์ใหม่อีกครั้ง");
@@ -264,7 +264,7 @@ export function useRubberBillMutations(
         let queueId: number;
         try {
           const numbered = bill.numberingRequested && operation === "create" ? await enqueueNumberedRubberCreate(event, calculatedBill) : null;
-          if (numbered) { event = numbered.event; calculatedBill = numbered.bill; immediatePdfBill = immediateRubberReceipt(calculatedBill, mutationApprovalSettings); }
+          if (numbered) { event = numbered.event; calculatedBill = numbered.bill; immediatePdfBill = immediateRubberReceipt(calculatedBill, mutationApprovalSettings, previousBill); }
           const queuedId = numbered ? numbered.event.queueId! : await enqueueSyncEvent(event, clientEvents);
           if (queuedId === null) {
             throw new Error("ข้อมูลบิลในเครื่องถูกเปลี่ยนจากอีกหน้าต่าง กรุณาลองใหม่อีกครั้ง");
@@ -493,7 +493,7 @@ export function useRubberBillMutations(
   return {
     pendingBillClientId: saveBillMutation.isPending ? saveBillMutation.variables?.bill.clientTempId : deleteBillMutation.isPending ? deleteBillMutation.variables?.bill.clientTempId : undefined,
     addBill: (bill: RubberBill) => saveBillMutation.mutateAsync({ bill, approvalSettings: approvalSettings ?? null }),
-    updateBill: (bill: RubberBill) => saveBillMutation.mutateAsync({ bill, approvalSettings: approvalSettings ?? null }),
+    updateBill: (bill: RubberBill, previousBill?: RubberBill, expectedLocalEvent?: SyncEvent) => saveBillMutation.mutateAsync({ bill, approvalSettings: approvalSettings ?? null, previousBill, expectedLocalEvent }),
     deleteBill: deleteBillMutation.mutateAsync,
     discardSyncProblem,
   };

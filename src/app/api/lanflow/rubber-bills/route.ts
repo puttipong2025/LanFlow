@@ -177,7 +177,7 @@ export async function POST(request: Request) {
       if (!isSameUuid(expectedBill.data?.id, payload.expectedServerId)) {
         const canVerifyAbsence = authResult.auth && (authResult.auth.role === "super_admin"
           || authResult.auth.canAccessSystemManager === true
-          || authResult.auth.locationIds.includes(String(payload.locationId)));
+          || authResult.auth.locationIds.some((locationId) => isSameUuid(locationId, payload.locationId)));
         return NextResponse.json(
           { status: "conflict", errorMessage: "ข้อมูลอ้างอิงบิลยางไม่ตรงกับ Server",
             ...(isUuid(expectedBill.data?.id) || canVerifyAbsence

@@ -20,6 +20,7 @@ export type RubberBillsTableProps = {
   onDelete: (bill: RubberBill) => void;
   onPrint: (bill: RubberBill) => void;
   onPayment?: (bill: RubberBill) => void;
+  getPaymentBlockReason?: (bill: RubberBill) => string | null;
   onRetry: (bill: RubberBill) => void;
   onRestartDelete?: (bill: RubberBill) => void;
   onDiscardLocal: (bill: RubberBill) => void;
@@ -35,6 +36,7 @@ export type RubberBillsTableProps = {
 
 export function RubberBillsTable({
   onPayment,
+  getPaymentBlockReason,
   bills,
   page,
   pageSize,
@@ -106,6 +108,7 @@ export function RubberBillsTable({
                   ? "ดูร่างที่ยังไม่ซิงก์"
                   : "ดูรายละเอียด";
               const printBlockReason = getPrintBlockReason?.(bill) ?? null;
+              const paymentBlockReason = getPaymentBlockReason ? getPaymentBlockReason(bill) : actionBlockReason;
 
               return (
               <tr key={bill.id} className="whitespace-nowrap border-b border-black/10 hover:bg-field/50">
@@ -131,7 +134,7 @@ export function RubberBillsTable({
                       className={`inline-flex h-10 items-center gap-1.5 rounded-md bg-actionSecondary px-3 text-sm font-semibold text-white hover:bg-actionSecondary/90 ${printBlockReason ? "cursor-not-allowed opacity-45" : ""}`}>
                       PDF
                     </button>
-                    {onPayment && bill.netTotal > 0 && !bill.sourceRubberExportId && <button type="button" disabled={actionsDisabled} title={actionTitle ?? "การจ่าย"} onClick={() => onPayment(bill)} className="focus-ring min-h-10 rounded-md bg-river px-3 text-sm font-semibold text-white disabled:opacity-40">การจ่าย</button>}
+                    {onPayment && bill.netTotal > 0 && !bill.sourceRubberExportId && <button type="button" disabled={deleting || Boolean(paymentBlockReason)} title={paymentBlockReason ?? "การจ่าย"} onClick={() => onPayment(bill)} className="focus-ring min-h-10 rounded-md bg-river px-3 text-sm font-semibold text-white disabled:opacity-40">การจ่าย</button>}
                     {!bill.sourceRubberExportId && <button
                       type="button"
                        title={actionTitle ?? "แก้ไข"}

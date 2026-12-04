@@ -22,6 +22,7 @@ import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
 import { canApproveRubberBills } from "@/lib/permissions";
 import {
   getOfflineSyncedActionBlockReason,
+  canDeleteUnsubmittedRubberBill,
   getPendingServerActionBlockReason,
   getRubberBillSyncActionBlockReason,
   PENDING_SERVER_ACTION_MESSAGE,
@@ -41,11 +42,12 @@ import {
   renderRubberBillReceiptHtml
 } from "./bill-display";
 import { receiptPdfFilename } from "@/lib/rubber-bills/print-receipt";
-import { useSharePdf } from "@/hooks/useSharePdf";
+import { usePurchasePdfShare } from "@/hooks/usePurchasePdfShare";
 import { SharePdfWaitingModal } from "@/components/shared/SharePdfWaitingModal";
 import { tryGetDeviceId } from "@/lib/format";
 import { openRubberBillOcrSourceImage } from "@/lib/rubber-bills/open-ocr-source-image";
-import { getPendingEvents, getRubberBillReceiptSnapshot } from "@/lib/idb-queue";
+import { getPendingEvents, getRubberBillReceiptSnapshot, type SyncEvent } from "@/lib/idb-queue";
+import { ModalShell } from "@/components/shared/ModalShell";
 import { loadCustomerCache, saveCustomerCache, type WeighingQueueCustomer } from "@/lib/rubber-bills/weighing-queue";
 import { runBlockingAction } from "@/lib/swal";
 import { cn } from "@/lib/cn";
@@ -80,12 +82,12 @@ export function RubberBillsModule({
   const product = usePurchaseProduct();
 
   const queryClient = useQueryClient();
-  const pdfShare = useSharePdf();
-  const [paymentBill, setPaymentBill] = useState<RubberBill | null>(null), [paymentDraft, setPaymentDraft] = useState(false);
-  const [paymentReceiptIntent, setPaymentReceiptIntent] = useState<{ clientId: string; command: string; revision: number; scope: string } | null>(null);
-  const lastPaymentReceipt = useRef<string | null>(null);
+  const pdfShare = usePurchasePdfShare();
+  const { cancel: cancelPdfShare } = pdfShare;
+  const [paymentBill, setPaymentBill] = useState<RubberBill | null>(null);
+  const [paymentEvent, setPaymentEvent] = useState<SyncEvent | undefined>(undefined);
   const queuePrintRef = useRef(handlePrint);
-  queuePrintRef.current = async (bill, current = () => true, acceptedLocal = false) => { if (selectedLocation.kipSettings?.visible && !bill.currencyPayment) { if (current()) { setPaymentDraft(false); setPaymentBill(bill); } return; } await handlePrint(bill, current, acceptedLocal); };
+  queuePrintRef.current = handlePrint;
   useEffect(() => registerRubberQueuePrinter(profile.id, selectedLocation.id,
     (bill, current) => queuePrintRef.current(bill, current, true), pdfShare.isBusy, product), [profile.id, selectedLocation.id, pdfShare.isBusy, product]);
   const canManageApprovals = canApproveRubberBills(profile);
@@ -113,20 +115,7 @@ export function RubberBillsModule({
     search: debouncedSearch,
   });
   const workCounts = useRubberBillWorkCounts(profile.id, selectedLocation.id);
-  const currentPaymentBill = paymentBill?.locationId === selectedLocation.id
-    ? paymentDraft ? paymentBill : list.bills.find(row => row.clientTempId === paymentBill.clientTempId) ?? paymentBill : null;
-  useEffect(() => {
-    if (!paymentReceiptIntent || paymentReceiptIntent.scope !== `${profile.id}:${selectedLocation.id}:${product}`) return;
-    const bill = list.bills.find(row => row.clientTempId === paymentReceiptIntent.clientId);
-    if (!bill) return;
-    if (bill.approvalPending || bill.syncStatus === "failed" || bill.syncStatus === "conflict") { setPaymentReceiptIntent(null); return; }
-    if (bill.syncStatus !== "synced" || bill.revisionNo !== paymentReceiptIntent.revision || bill.idempotencyKey !== paymentReceiptIntent.command) return;
-    setPaymentReceiptIntent(null);
-    if (lastPaymentReceipt.current === paymentReceiptIntent.command) return;
-    lastPaymentReceipt.current = paymentReceiptIntent.command;
-    const navigation = navigationScopeRef.current;
-    void queuePrintRef.current(bill, () => navigationScopeRef.current === navigation);
-  }, [list.bills, paymentReceiptIntent, product, profile.id, selectedLocation.id]);
+  const currentPaymentBill = paymentBill?.locationId === selectedLocation.id ? paymentBill : null;
   const pendingApprovalCount = workCounts.data?.pendingApproval ?? 0;
 
   const { retrySyncEvent, isRetrying } = usePerRecordSyncRetry(selectedLocation.id, profile.id);
@@ -165,8 +154,9 @@ export function RubberBillsModule({
     navigationInFlightRef.current = false;
     setPendingTargetPage(null);
     setPage(1);
-    setPaymentBill(null); setPaymentDraft(false); setPaymentReceiptIntent(null);
-  }, [profile.id, selectedLocation.id]);
+    setPaymentBill(null); setPaymentEvent(undefined); cancelPdfShare();
+    setModalOpen(false); setEditingBill(null);
+  }, [profile.id, selectedLocation.id, product, cancelPdfShare]);
 
   useEffect(() => {
     if (!initialSearch) return;
@@ -211,11 +201,25 @@ export function RubberBillsModule({
   const displayedBills = list.bills;
 
   const filteredBills = displayedBills.filter(bill => matchesRubberBillSearch(bill, search));
-  function getActionBlockReason(bill: RubberBill, action: "edit" | "delete" = "edit") {
+  function getActionBlockReason(bill: RubberBill, action: "edit" | "delete" | "payment" = "edit") {
+    if (action === "payment" && (bill.syncStatus === "failed" || bill.syncStatus === "conflict")) return "แก้ไขรายการซิงก์ที่มีปัญหาก่อนเลือกวิธีจ่าย";
     return (bill.clientTempId === pendingBillClientId ? "กำลังดำเนินการ..." : null) ?? (bill.approvalPending ? "รายการนี้รออนุมัติ จึงยังแก้ไขหรือลบไม่ได้" : null) ?? (bill.reportLockNo ? `ล็อกโดยรายงาน ${bill.reportLockNo} — ต้องลบรายงานล่าสุดตามลำดับก่อน` : null)
       ?? getOfflineSyncedActionBlockReason(bill, isOnline)
       ?? (bill.transferLockId ? RUBBER_BILL_TRANSFER_LOCK_MESSAGE : null)
-      ?? getRubberBillSyncActionBlockReason(bill, action);
+      ?? (action === "payment" && canDeleteUnsubmittedRubberBill(bill) ? null : getRubberBillSyncActionBlockReason(bill, action === "payment" ? "edit" : action));
+  }
+
+  async function openPayment(bill: RubberBill) {
+    const navigation = navigationScopeRef.current;
+    try {
+      const reason = getActionBlockReason(bill, "payment");
+      if (reason) throw new Error(reason);
+      const events = (await getPendingEvents({ entity: "rubber_bills", ownerUserId: profile.id, locationId: selectedLocation.id })).filter(event => event.id === bill.clientTempId);
+      if (bill.syncStatus === "pending" && (events.length !== 1 || events[0].operation !== "create" || events[0].status !== "pending"
+        || events[0].serverSubmissionAttempted !== false || events[0].centralAccepted)) throw new Error(PENDING_SERVER_ACTION_MESSAGE);
+      if (navigation !== navigationScopeRef.current) return;
+      setPaymentEvent(events[0]); setPaymentBill(bill);
+    } catch (error) { toast.error(error instanceof Error ? error.message : "เปิดการจ่ายไม่สำเร็จ"); }
   }
 
   function getPrintBlockReason(bill: RubberBill) {
@@ -246,7 +250,8 @@ export function RubberBillsModule({
   }
 
   async function handlePrint(bill: RubberBill, current: () => boolean = () => true, acceptedLocal = false) {
-    const canHandoff = async () => current();
+    const navigation = navigationScopeRef.current;
+    const canHandoff = () => current() && navigationScopeRef.current === navigation;
     if (!await canHandoff()) return;
     const blockReason = getPrintBlockReason(bill)
       ?? (acceptedLocal ? null : await getPendingSubmissionBlockReason(bill));
@@ -256,7 +261,7 @@ export function RubberBillsModule({
     }
 
     try {
-      const delivery = await pdfShare.sharePdf(async (signal) => {
+      const delivery = await pdfShare.sharePdfOnly(async (signal) => {
         let snapshot = null;
         if (bill.syncStatus === "synced" && bill.serverBillNo) {
           snapshot = await getRubberBillReceiptSnapshot(bill.id);
@@ -275,8 +280,6 @@ export function RubberBillsModule({
       if (!current()) return;
       if (delivery === "shared") {
         toast.success(copy("แชร์ PDF ใบรับซื้อยางแล้ว"));
-      } else if (delivery === "downloaded") {
-        toast.success("แชร์บนอุปกรณ์นี้ไม่ได้ จึงดาวน์โหลด PDF แทน");
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "สร้าง PDF ไม่สำเร็จ");
@@ -658,7 +661,8 @@ export function RubberBillsModule({
           onDelete={confirmDelete}
           deletingBillId={deletingBillId}
           onPrint={handlePrint}
-          onPayment={selectedLocation.kipSettings?.visible ? bill => { setPaymentDraft(false); setPaymentBill(bill); } : undefined}
+          onPayment={selectedLocation.kipSettings?.visible ? bill => void openPayment(bill) : undefined}
+          getPaymentBlockReason={bill => getActionBlockReason(bill, "payment")}
           getActionBlockReason={getActionBlockReason}
           getPrintBlockReason={getPrintBlockReason}
           onRetry={retryFailedSync}
@@ -690,6 +694,7 @@ export function RubberBillsModule({
         onConfirm={() => { if (discardCandidate) void confirmDiscardSyncProblem(discardCandidate); }} />
       {modalOpen && (
         <RubberBillModal
+          key={`${profile.id}:${selectedLocation.id}:${product}`}
           selectedLocation={selectedLocation}
           profile={profile}
           bill={editingBill}
@@ -706,16 +711,16 @@ export function RubberBillsModule({
           onClose={closeBillModal}
           onSave={async (bill) => {
             if (policyStatus !== "ready") return false;
-            if (editingBill?.currencyPayment && bill.netTotal !== editingBill.netTotal) { setPaymentDraft(true); setPaymentBill(bill); setModalOpen(false); return true; }
             try {
               const isCreating = !editingBill;
-              const savedBill = await (editingBill ? updateBill(bill) : addBill(bill));
+              const navigation = navigationScopeRef.current;
+              const savedBill = await (editingBill ? updateBill(bill, editingBill) : addBill(bill));
+              if (navigationScopeRef.current !== navigation) return true;
               if (ocrReviewItem) ocrQueue.remove(ocrReviewItem.id);
               setOcrReviewItem(null);
               setModalOpen(false);
               if (isCreating) setPage(1);
-              if (selectedLocation.kipSettings?.visible && savedBill.netTotal > 0) { setPaymentDraft(false); setPaymentBill(savedBill); }
-              else if (savedBill.immediatePdfBill) printAcceptedRubberReceipt(profile.id, selectedLocation.id, savedBill.immediatePdfBill);
+              if (savedBill.immediatePdfBill) printAcceptedRubberReceipt(profile.id, selectedLocation.id, savedBill.immediatePdfBill);
               else if (!selectedLocation.kipSettings?.visible && savedBill.netTotal > 0 && !savedBill.approvalPending && !savedBill.serverSubmissionAttempted && (isCreating || savedBill.syncStatus === "synced")) {
                 void handlePrint(savedBill);
               }
@@ -726,9 +731,10 @@ export function RubberBillsModule({
           }}
         />
       )}
-      {currentPaymentBill && <RubberPaymentDialog key={`${currentPaymentBill.clientTempId}:${currentPaymentBill.revisionNo}`} bill={currentPaymentBill} location={selectedLocation} blockReason={getActionBlockReason(paymentDraft ? list.bills.find(row => row.clientTempId === currentPaymentBill.clientTempId) ?? currentPaymentBill : currentPaymentBill)} onClose={() => { setPaymentBill(null); setPaymentDraft(false); }} onSave={async changed => {
-        const saved = await updateBill(changed), command = "committedLocalEvent" in saved ? saved.committedLocalEvent?.payload.idempotencyKey : undefined;
-        if (command) setPaymentReceiptIntent({ clientId: changed.clientTempId, command, revision: changed.revisionNo + 1, scope: `${profile.id}:${selectedLocation.id}:${product}` });
+      {currentPaymentBill && <RubberPaymentDialog key={`${currentPaymentBill.clientTempId}:${currentPaymentBill.revisionNo}`} bill={currentPaymentBill} location={selectedLocation} blockReason={getActionBlockReason(list.bills.find(row => row.clientTempId === currentPaymentBill.clientTempId) ?? currentPaymentBill, "payment")} onClose={() => setPaymentBill(current => current === currentPaymentBill ? null : current)} onSave={async changed => {
+        const navigation = navigationScopeRef.current;
+        const saved = await updateBill(changed, currentPaymentBill, paymentEvent);
+        if (navigation === navigationScopeRef.current && saved.immediatePdfBill) printAcceptedRubberReceipt(profile.id, selectedLocation.id, saved.immediatePdfBill);
       }} />}
       {product === "rubber" && ocrQueueModalOpen && (
         <RubberBillOcrQueueModal
@@ -787,6 +793,11 @@ export function RubberBillsModule({
         />
       )}
       <SharePdfWaitingModal open={pdfShare.waiting} onCancel={pdfShare.cancel} />
+      {pdfShare.canRetry && !pdfShare.retryError && <button type="button" disabled={pdfShare.busy} onClick={() => void pdfShare.retryShare()} className="focus-ring mt-4 min-h-11 rounded-md bg-actionSecondary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">แชร์ PDF อีกครั้ง</button>}
+      {pdfShare.canRetry && pdfShare.retryError && <ModalShell nativeModal closeOnEscape title="แชร์ PDF บิลรับซื้อ" size="compact" onClose={pdfShare.cancel} closeDisabled={pdfShare.busy}>
+        <p role="alert" className="text-pretty text-sm text-clay">{pdfShare.retryError}</p>
+        <button type="button" disabled={pdfShare.busy} onClick={() => void pdfShare.retryShare()} className="focus-ring mt-4 min-h-11 rounded-md bg-commit px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">แชร์ PDF อีกครั้ง</button>
+      </ModalShell>}
         </div>
       )}
     </section>

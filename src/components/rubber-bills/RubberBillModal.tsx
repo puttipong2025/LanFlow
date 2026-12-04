@@ -25,6 +25,9 @@ import { openRubberBillOcrSourceImage } from "@/lib/rubber-bills/open-ocr-source
 
 import type { Location, Profile, RubberBill } from "@/types";
 import { ModalShell } from "@/components/shared/ModalShell";
+import { PaymentFields } from "@/components/currency/PaymentFields";
+import { billPayment, type CurrencyPayment } from "@/lib/currency/payment";
+import { cn } from "@/lib/cn";
 import { RubberBillPriceReference } from "@/components/rubber-bills/RubberBillPriceReference";
 import { RubberBillSummary } from "@/components/rubber-bills/RubberBillSummary";
 
@@ -97,6 +100,7 @@ export function RubberBillModal({
   const [billDate, setBillDate] = useState(bill?.billDate ?? initialOcrDraft?.billDate ?? todayInputValue());
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [paymentDraft, setPaymentDraft] = useState<RubberBill | null>(null);
   const submitLockRef = useRef(false);
   const validationSummaryRef = useRef<HTMLDivElement>(null);
   const { products: stockProducts } = useAcidProducts();
@@ -116,9 +120,9 @@ export function RubberBillModal({
   const isStockError = Boolean(stockBalancesError);
 
   useEffect(() => {
-    if (validationErrors.length === 0) return;
+    if (validationErrors.length === 0 || paymentDraft) return;
     validationSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [validationErrors]);
+  }, [validationErrors, paymentDraft]);
   // Autocomplete customer lookup states
   const [customerSearch, setCustomerSearch] = useState(bill?.customerName ?? "");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(bill?.customerId ?? null);
@@ -370,7 +374,7 @@ export function RubberBillModal({
     const clientTempId = bill?.clientTempId ?? draftClientTempId;
     const clientRecordedAt = bill?.clientRecordedAt ?? makeClientRecordedAt();
     const localBillNo = bill?.localBillNo ?? "";
-    const saved = await onSave({
+    const submittedBill: RubberBill = {
       ...(bill?.currencyPayment ? { currencyPayment: bill.currencyPayment } : {}),
       id: bill?.id ?? clientTempId,
       clientTempId,
@@ -417,8 +421,27 @@ export function RubberBillModal({
       recordStatus: bill?.recordStatus ?? "active",
       inputMethod: initialOcrDraft ? "ocr" : (bill?.inputMethod ?? "manual"),
       ocrUploadId: initialOcrDraft?.uploadId,
-    });
+    };
+    if (submittedBill.netTotal === 0 && submittedBill.currencyPayment) submittedBill.currencyPayment = {
+      ...billPayment("baht", 0, 0, submittedBill.currencyPayment.rate), rateRevision: submittedBill.currencyPayment.rateRevision };
+    if (submittedBill.netTotal > 0 && (selectedLocation.kipSettings?.visible || submittedBill.currencyPayment)) {
+      setPaymentDraft(submittedBill);
+      return;
+    }
+    await persistBill(submittedBill);
+  }
+
+  async function persistBill(submittedBill: RubberBill) {
+    const saved = await onSave(submittedBill);
     if (saved !== false && !bill && !initialOcrDraft) await clearDraft();
+  }
+
+  async function confirmPayment(payment: CurrencyPayment) {
+    if (!paymentDraft || submitLockRef.current || policyStatus !== "ready") return;
+    submitLockRef.current = true; setIsSubmitting(true); setValidationErrors([]);
+    try { await persistBill({ ...paymentDraft, currencyPayment: payment }); }
+    catch (error) { setValidationErrors([error instanceof Error ? error.message : "บันทึกบิลไม่สำเร็จ"]); }
+    finally { submitLockRef.current = false; setIsSubmitting(false); }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -477,13 +500,18 @@ export function RubberBillModal({
   }
   return (
     <ModalShell
-      title={product !== "rubber" ? `${bill ? "แก้ไขบิล" : "บิล"}${product === "dried_cassava" ? "มันแห้ง" : "หัวมัน"}` : bill ? "แก้ไขบิลเครื่องชั่งเล็ก" : "บิลเครื่องชั่งเล็ก"}
+      title={paymentDraft ? "เลือกวิธีจ่าย" : product !== "rubber" ? `${bill ? "แก้ไขบิล" : "บิล"}${product === "dried_cassava" ? "มันแห้ง" : "หัวมัน"}` : bill ? "แก้ไขบิลเครื่องชั่งเล็ก" : "บิลเครื่องชั่งเล็ก"}
       subtitle={selectedLocation.name}
-      onClose={() => void handleClose()}
+      onClose={() => paymentDraft ? setPaymentDraft(null) : void handleClose()}
       closeDisabled={isSubmitting}
-      size="wide"
+      nativeModal={Boolean(paymentDraft)}
+      closeOnEscape={Boolean(paymentDraft)}
+      size={paymentDraft ? "compact" : "wide"}
     >
-      <form onSubmit={handleSubmit} className="space-y-0" noValidate>
+      {paymentDraft && <PaymentFields direction="expense" total={paymentDraft.netTotal} initial={paymentDraft.currencyPayment}
+        settings={selectedLocation.kipSettings ?? { visible: false, rate: paymentDraft.currencyPayment?.rate ?? 0, revision: 0 }}
+        busy={isSubmitting} error={validationErrors[0]} onBack={() => setPaymentDraft(null)} onConfirm={payment => void confirmPayment(payment)} />}
+      <form onSubmit={handleSubmit} className={cn("space-y-0", paymentDraft && "hidden")} noValidate>
         {bill?.inputMethod === "ocr" && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-river/15 bg-river/5 p-3 text-sm text-river">
             <span className="font-semibold">เพิ่มด้วย OCR · รูปต้นฉบับนี้ไม่ใช่หลักฐานน้ำหนัก</span>
