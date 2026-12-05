@@ -31,10 +31,10 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
     return { data, isError: productCounts.isError || Boolean(productCounts.data && data === undefined) };
   };
   const actions = [
+    { id: "incomeExpense", label: "ตั้งค่าและอนุมัติรับ-จ่าย", shortLabel: "รับ-จ่าย", emoji: "💰", count: incomeExpenseCount },
     { id: "rubber", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลยาง" : "อนุมัติบิลยาง", shortLabel: "ยาง", emoji: "🌳", count: visibleCount("rubber") },
     { id: "cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลหัวมัน" : "อนุมัติบิลหัวมัน", shortLabel: "หัวมัน", emoji: "🍠", count: visibleCount("cassava") },
     { id: "dried_cassava", label: canManageSettings ? "ตั้งค่าและอนุมัติบิลมันแห้ง" : "อนุมัติบิลมันแห้ง", shortLabel: "มันแห้ง", emoji: "☀️", count: visibleCount("dried_cassava") },
-    { id: "incomeExpense", label: "ตั้งค่าและอนุมัติรับ-จ่าย", shortLabel: "รับ-จ่าย", emoji: "💰", count: incomeExpenseCount },
   ] as const;
 
   return (
