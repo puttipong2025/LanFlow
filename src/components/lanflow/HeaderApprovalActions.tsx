@@ -39,6 +39,7 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
 
   return (
     <>
+      <div className="flex w-fit min-w-0 max-w-full flex-nowrap items-center gap-1 self-start overflow-x-auto p-1" role="group" aria-label="ตั้งค่าและอนุมัติ">
       {actions.filter(({ id }) => id !== "incomeExpense" ? canApproveRubber && (canManageSettings || locations.some(l => showsPurchaseProduct(l, id))) : canManageSettings).map(({ id, label, shortLabel, emoji, count }) => {
         const countUnavailable = online && count.isError;
         const pending = online && !countUnavailable ? count.data ?? 0 : 0;
@@ -52,7 +53,7 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
             aria-label={accessibleLabel}
             title={countUnavailable ? "โหลดจำนวนงานรออนุมัติไม่สำเร็จ"
               : online ? accessibleLabel : `${label}ใช้ได้เมื่อออนไลน์เท่านั้น`}
-            className="focus-ring flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-settings px-3 text-sm font-semibold text-white hover:bg-settings/90 disabled:cursor-not-allowed disabled:bg-slate-300"
+            className="focus-ring inline-flex w-auto shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-settings px-2 py-1 text-sm font-semibold text-white hover:bg-settings/90 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             <span aria-hidden="true">⚙️ {emoji}</span>
             <span>{shortLabel}</span>
@@ -64,6 +65,7 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
           </button>
         );
       })}
+      </div>
       {(open === "rubber" || open === "cassava" || open === "dried_cassava") && (
         <PurchaseProductProvider key={open} product={open}>
         <RubberBillApprovalModal
