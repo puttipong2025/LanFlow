@@ -3,6 +3,9 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    "**/master-data-round2.spec.ts",
+    "**/master-data-scrutiny.spec.ts",
+    "**/master-data.spec.ts",
     '**/purchase-payment-scrutiny.spec.ts',
     '**/purchase-payment.spec.ts',
     '**/currency-scrutiny-round6.spec.ts',

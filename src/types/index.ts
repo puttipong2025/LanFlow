@@ -1,3 +1,4 @@
+import type { Profile } from "./profile";
 import type { RubberBillApprovalOperation, RubberBillApprovalReason } from "./rubber-approval";
 import type { MoneyTransferBranchReceiptFields } from "./branch-money-transfer";
 import type { MoneyTransferBundleFields } from "./payment-bundle";
@@ -14,21 +15,7 @@ export type Location = {
   code: string;
   active: boolean; kipSettings?: import("@/lib/currency/payment").KipSettings; purchaseUi?: import("@/lib/lanflow/purchase-ui").PurchaseUi;
 };
-export type Profile = { smsRequired?: boolean;
-  id: string;
-  name: string;
-  phone: string;
-  createdAt?: string;
-  role: AppRole;
-  isActive: boolean;
-  locationIds: string[];
-  primaryLocationId?: string | null;
-  canAccessSystemManager?: boolean;
-  canAccessMoneyTransfer?: boolean;
-  canManageTimePayroll?: boolean;
-  canManageRubberExports?: boolean;
-  canApproveRubberBills?: boolean;
-};
+export type { Profile } from "./profile";
 export type AdminUserProfileUpdateRequest = {
   name: string;
   locationIds: string[];

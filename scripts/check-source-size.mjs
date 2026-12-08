@@ -5,10 +5,8 @@ const sourceRoot = resolve("src");
 const hardLimit = 500;
 const grandfathered = new Map(Object.entries({
   "src/app/api/lanflow/time-tracking/admin/route.ts": 611,
-  "src/components/CustomersModule.tsx": 1008,
   "src/components/LanFlowApp.tsx": 810,
   "src/components/MoneyTransferModule.tsx": 869,
-  "src/components/TransportModule.tsx": 774,
   "src/components/acid-stock/AcidStockModule.tsx": 992,
   "src/components/cash-counts/CashCountModule.tsx": 570,
   "src/components/dashboard/Dashboard.tsx": 809,

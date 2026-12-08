@@ -716,10 +716,10 @@ function BusinessLanFlowApp() {
           </PurchaseProductProvider>
         )}
         {activeTab === "customers" && (
-          <CustomersModule locationId={selectedLocationId} online={online} />
+          <CustomersModule key={`${profile.id}:${selectedLocationId}:${profile.canManageMasterData}:${profile.canAccessSystemManager}`} profile={profile} locations={locations} locationId={selectedLocationId} online={online} />
         )}
         {activeTab === "transport" && (
-          <TransportModule locationId={selectedLocationId} online={online} />
+          <TransportModule key={`${profile.id}:${selectedLocationId}:${profile.canManageMasterData}:${profile.canAccessSystemManager}`} profile={profile} locationId={selectedLocationId} online={online} />
         )}
         {activeTab === "money-transfer" && canAccessMoneyTransfer && (
           <MoneyTransferModule

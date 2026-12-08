@@ -1,3 +1,4 @@
+import { masterError, masterResult, type MasterWrite } from "@/lib/master-data";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import type { Customer } from "@/types";
@@ -7,7 +8,7 @@ export function useCustomers() {
   const queryClient = useQueryClient();
   const supabase = createSupabaseBrowserClient();
 
-  const { data: customers, isLoading, error } = useQuery({
+  const { data: customers, isLoading, error, isError, isFetching, refetch } = useQuery({
     queryKey: ["customers"],
     queryFn: async () => {
       const data = await readAllSupabaseRows((from, to) => supabase
@@ -56,7 +57,7 @@ export function useCustomers() {
         farms: row.customer_farms?.map((f: any) => ({
           id: f.id,
           ownerName: f.owner_name ?? "",
-          address: f.address,
+          address: f.address ?? "",
           cardNumber: f.card_number ?? ""
         })) || []
       })) as Customer[];
@@ -64,33 +65,34 @@ export function useCustomers() {
   });
 
   const addCustomer = useMutation({
-    mutationFn: async (customer: Customer) => {
+    mutationFn: async (customer: MasterWrite<Customer>) => {
       const { data, error } = await supabase.rpc("save_customer_master_data", {
         payload: customerWritePayload(customer),
       });
 
-      if (error) throw new Error(error.message || JSON.stringify(error));
-      return data;
+      if (error) throw masterError(error, "บันทึก");
+      return masterResult(data);
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["customers"] })
   });
 
   const updateCustomer = useMutation({
-    mutationFn: async (customer: Customer) => {
+    mutationFn: async (customer: MasterWrite<Customer>) => {
       const { data, error } = await supabase.rpc("save_customer_master_data", {
         payload: customerWritePayload(customer, customer.id),
       });
 
-      if (error) throw new Error(error.message || JSON.stringify(error));
-      return data;
+      if (error) throw masterError(error, "บันทึก");
+      return masterResult(data, customer.id);
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["customers"] })
   });
 
   const deleteCustomer = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from('customers').delete().eq('id', id);
-      if (error) throw new Error(error.message || JSON.stringify(error));
+      const { data, error } = await supabase.rpc('delete_master_data', { p_kind: 'customer', p_id: id });
+      if (error) throw masterError(error, "ลบ");
+      return masterResult(data, id);
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["customers"] })
   });
@@ -99,13 +101,16 @@ export function useCustomers() {
     customers: customers ?? [],
     isLoading,
     error,
+    isError,
+    isFetching,
+    refetch,
     addCustomer,
     updateCustomer,
     deleteCustomer
   };
 }
 
-function customerWritePayload(customer: Customer, customerId?: string) {
+function customerWritePayload(customer: MasterWrite<Customer>, customerId?: string) {
   return {
     customerId,
     clientTempId: customer.clientTempId,
@@ -115,8 +120,9 @@ function customerWritePayload(customer: Customer, customerId?: string) {
     mainName: customer.mainName,
     fscStatus: customer.fscStatus,
     startingPointsDate: customer.startingPointsDate,
-    defaultLocationId: customer.defaultLocationId,
+    defaultLocationId: customer.defaultLocationId ?? null,
     idempotencyKey: customer.idempotencyKey,
+    ...(customerId ? { requestId: customer.requestId, expectedRevisionNo: customer.revisionNo } : {}),
     contacts: (customer.contacts ?? []).map(({ phone }) => ({ phone })),
     bankAccounts: (customer.bankAccounts ?? []).map((account) => ({
       bankName: account.bankName,

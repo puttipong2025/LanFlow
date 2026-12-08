@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
     // Fetch all profiles
     const { data: profiles, error: profilesError } = await supabase
       .from("profiles")
-      .select("id, name, phone, created_at, role, is_active, can_access_super_admin_features, can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports, can_approve_rubber_bills")
+      .select("id, name, phone, created_at, role, is_active, can_access_super_admin_features, can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports, can_approve_rubber_bills, can_manage_master_data")
       .order("created_at", { ascending: true });
 
     if (profilesError) throw profilesError;
@@ -55,6 +55,7 @@ export async function GET(request: NextRequest) {
         canManageTimePayroll: p.can_manage_time_payroll === true,
         canManageRubberExports: p.can_manage_rubber_exports === true,
         canApproveRubberBills: p.can_approve_rubber_bills === true,
+        canManageMasterData: p.can_manage_master_data === true,
       });
       return {
         id: p.id,
@@ -71,6 +72,7 @@ export async function GET(request: NextRequest) {
         canManageTimePayroll: capabilities.canManageTimePayroll,
         canManageRubberExports: capabilities.canManageRubberExports,
         canApproveRubberBills: capabilities.canApproveRubberBills,
+        canManageMasterData: capabilities.canManageMasterData,
       };
     });
 
@@ -231,6 +233,7 @@ export async function POST(request: NextRequest) {
       canAccessMoneyTransfer: false,
       canManageTimePayroll: false,
       canManageRubberExports: false,
+      canManageMasterData: false,
     });
 
     return NextResponse.json(
@@ -248,6 +251,7 @@ export async function POST(request: NextRequest) {
           canManageTimePayroll: capabilities.canManageTimePayroll,
           canManageRubberExports: capabilities.canManageRubberExports,
           canApproveRubberBills: capabilities.canApproveRubberBills,
+          canManageMasterData: capabilities.canManageMasterData,
           primaryLocationId: locationIds[0] ?? null
         }
       },

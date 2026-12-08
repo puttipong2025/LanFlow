@@ -8,6 +8,7 @@ export type PermissionActions = {
   onToggleMoneyTransfer: (id: string, enabled: boolean) => void;
   onToggleTimePayroll: (id: string, enabled: boolean) => void;
   onToggleRubberExports: (id: string, enabled: boolean) => void;
+  onToggleMasterData: (id: string, enabled: boolean) => void;
   onToggleRubberApprovals: (id: string, enabled: boolean) => void;
 };
 
@@ -23,6 +24,7 @@ export function PermissionStateControls({ user, updating, canManageSystem, canMa
   const isAdmin = user.role === "admin";
   const automatic = isAdmin && user.canAccessSystemManager === true;
   const capabilities = [
+    { label: "จัดการลูกค้าและขนส่ง/พนักงาน", enabled: user.canManageMasterData, toggle: actions.onToggleMasterData },
     { label: "โอนเงิน", enabled: user.canAccessMoneyTransfer, toggle: actions.onToggleMoneyTransfer },
     { label: "เวลา/เงินเดือน", enabled: user.canManageTimePayroll, toggle: actions.onToggleTimePayroll },
     { label: "จัดการส่งออกยาง", enabled: user.canManageRubberExports, toggle: actions.onToggleRubberExports },
@@ -42,7 +44,7 @@ export function PermissionStateControls({ user, updating, canManageSystem, canMa
       <p className="font-semibold text-ink">System Manager · โอนเงิน · เวลา/เงินเดือน · ส่งออกยาง · อนุมัติบิลยาง</p>
       <p role="status" className="text-pretty text-sm text-ink/60">ต้องตั้งเป็น Admin ก่อน</p>
     </div>}
-    {automatic && <p role="status" className="text-pretty rounded-md border border-black/10 bg-field p-3 text-sm text-ink/60">โอนเงิน เวลา/เงินเดือน ส่งออกยาง และอนุมัติบิลยางรวมอัตโนมัติในสิทธิ์ System Manager</p>}
+    {automatic && <p role="status" className="text-pretty rounded-md border border-black/10 bg-field p-3 text-sm text-ink/60">โอนเงิน เวลา/เงินเดือน ส่งออกยาง อนุมัติบิลยาง และจัดการลูกค้า/ขนส่งรวมอัตโนมัติในสิทธิ์ System Manager</p>}
     {isAdmin && !automatic && user.canApproveRubberBills && <p role="status" className="text-pretty text-sm text-ink/60">อนุมัติบิลยางได้เฉพาะสาขาที่ได้รับมอบหมาย</p>}
   </div>;
 }

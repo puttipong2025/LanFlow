@@ -1,3 +1,4 @@
+import { masterError, masterResult, type MasterWrite } from "@/lib/master-data";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { TransportStaff } from "@/types";
@@ -62,36 +63,34 @@ export function useTransportStaffs() {
   });
 
   const addStaff = useMutation({
-    mutationFn: async (staff: TransportStaff) => {
+    mutationFn: async (staff: MasterWrite<TransportStaff>) => {
       const { data, error } = await supabase.rpc("save_transport_staff_master_data", {
         payload: staffWritePayload(staff),
       });
 
-      if (error) throw new Error(error.message || JSON.stringify(error));
-      return data;
+      if (error) throw masterError(error, "บันทึก");
+      return masterResult(data);
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["transportStaffs"] }),
   });
 
   const updateStaff = useMutation({
-    mutationFn: async (staff: TransportStaff) => {
+    mutationFn: async (staff: MasterWrite<TransportStaff>) => {
       const { data, error } = await supabase.rpc("save_transport_staff_master_data", {
         payload: staffWritePayload(staff, staff.id),
       });
 
-      if (error) throw new Error(error.message || JSON.stringify(error));
-      return data;
+      if (error) throw masterError(error, "บันทึก");
+      return masterResult(data, staff.id);
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["transportStaffs"] }),
   });
 
   const deleteStaff = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase
-        .from("transport_staffs")
-        .update({ record_status: "deleted" })
-        .eq("id", id);
-      if (error) throw new Error(error.message || JSON.stringify(error));
+      const { data, error } = await supabase.rpc("delete_master_data", { p_kind: "transport", p_id: id });
+      if (error) throw masterError(error, "ลบ");
+      return masterResult(data, id);
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["transportStaffs"] }),
   });
@@ -100,21 +99,24 @@ export function useTransportStaffs() {
     staffs: query.data || [],
     isLoading: query.isLoading,
     isError: query.isError,
+    isFetching: query.isFetching,
+    refetch: query.refetch,
     addStaff,
     updateStaff,
     deleteStaff,
   };
 }
 
-function staffWritePayload(staff: TransportStaff, staffId?: string) {
+function staffWritePayload(staff: MasterWrite<TransportStaff>, staffId?: string) {
   return {
     staffId,
     clientTempId: staff.clientTempId,
     legacyRecId: staff.legacyRecId,
     legacyMemberId: staff.legacyMemberId,
     mainName: staff.mainName,
-    defaultLocationId: staff.defaultLocationId,
+    defaultLocationId: staff.defaultLocationId ?? null,
     idempotencyKey: staff.idempotencyKey,
+    ...(staffId ? { requestId: staff.requestId, expectedRevisionNo: staff.revisionNo } : {}),
     contacts: (staff.contacts ?? []).map(({ phone }) => ({ phone })),
     bankAccounts: (staff.bankAccounts ?? []).map((account) => ({
       bankName: account.bankName,

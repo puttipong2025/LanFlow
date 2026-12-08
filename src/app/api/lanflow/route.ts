@@ -36,6 +36,7 @@ export async function GET(request: NextRequest) {
       canManageTimePayroll: result.auth.canManageTimePayroll,
       canManageRubberExports: result.auth.canManageRubberExports,
       canApproveRubberBills: result.auth.canApproveRubberBills,
+      canManageMasterData: result.auth.canManageMasterData,
       primaryLocationId: result.auth.primaryLocationId,
     };
 

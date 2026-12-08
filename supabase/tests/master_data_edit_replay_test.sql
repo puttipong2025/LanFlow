@@ -1,0 +1,33 @@
+begin;
+create extension if not exists pgtap with schema extensions;
+select extensions.no_plan();
+insert into public.profiles(id,phone,name,role,is_active,can_access_super_admin_features) values('8d080000-0000-4000-8000-000000000081','0898800081','Master edit scrutiny','admin',true,true);
+create temp table edit_cases(k text primary key,v jsonb);
+grant all on edit_cases to authenticated;
+select set_config('request.jwt.claim.sub','8d080000-0000-4000-8000-000000000081',true);
+set local role authenticated;
+insert into edit_cases values('customer',public.save_customer_master_data('{"mainName":"Original","class":"สาขานี้จ่าย","idempotencyKey":"round2-customer-create"}'));
+insert into edit_cases values('customer-payload',jsonb_build_object('customerId',(select v->>'id' from edit_cases where k='customer'),'mainName','First edit','class','สาขานี้จ่าย','expectedRevisionNo',0,'requestId','round2-customer-edit'));
+insert into edit_cases values('customer-first',public.save_customer_master_data((select v from edit_cases where k='customer-payload')));
+select extensions.is((select revision_no from public.customers where id=(select (v->>'id')::uuid from edit_cases where k='customer')),1,'customer: first edit increments revision once');
+select extensions.is(public.save_customer_master_data((select v from edit_cases where k='customer-payload'))::text,(select v::text from edit_cases where k='customer-first'),'customer: identical edit retry returns the original acknowledgement');
+select extensions.is((select revision_no from public.customers where id=(select (v->>'id')::uuid from edit_cases where k='customer')),1,'customer: edit retry has no second write');
+select extensions.throws_ok($q$select public.save_customer_master_data((select v from edit_cases where k='customer-payload')||'{"mainName":"Stale overwrite","requestId":"round2-customer-stale"}'::jsonb)$q$,'40001','Record changed; reload before saving','customer: stale edit cannot overwrite a newer revision');
+select extensions.is((select main_name from public.customers where id=(select (v->>'id')::uuid from edit_cases where k='customer')),'First edit','customer: newest data survives a stale write');
+select extensions.throws_ok($q$select public.save_customer_master_data(((select v from edit_cases where k='customer-payload')-'expectedRevisionNo')||'{"requestId":"round2-customer-missing-version"}'::jsonb)$q$,'22023','Expected revision required','customer: callers cannot bypass the revision check by omitting it');
+select extensions.throws_ok($q$select public.save_customer_master_data((select v from edit_cases where k='customer-payload')||'{"mainName":"Changed request body"}'::jsonb)$q$,'22023','Request identity conflict','customer: a request identity cannot be reused with a different edit');
+
+insert into edit_cases values('transport',public.save_transport_staff_master_data('{"mainName":"Original","class":"สาขานี้จ่าย","idempotencyKey":"round2-transport-create"}'));
+insert into edit_cases values('transport-payload',jsonb_build_object('staffId',(select v->>'id' from edit_cases where k='transport'),'mainName','First edit','class','สาขานี้จ่าย','expectedRevisionNo',0,'requestId','round2-transport-edit'));
+insert into edit_cases values('transport-first',public.save_transport_staff_master_data((select v from edit_cases where k='transport-payload')));
+select extensions.is((select revision_no from public.transport_staffs where id=(select (v->>'id')::uuid from edit_cases where k='transport')),1,'transport: first edit increments revision once');
+select extensions.is(public.save_transport_staff_master_data((select v from edit_cases where k='transport-payload'))::text,(select v::text from edit_cases where k='transport-first'),'transport: identical edit retry returns the original acknowledgement');
+select extensions.is((select revision_no from public.transport_staffs where id=(select (v->>'id')::uuid from edit_cases where k='transport')),1,'transport: edit retry has no second write');
+select extensions.throws_ok($q$select public.save_transport_staff_master_data((select v from edit_cases where k='transport-payload')||'{"mainName":"Stale overwrite","requestId":"round2-transport-stale"}'::jsonb)$q$,'40001','Record changed; reload before saving','transport: stale edit cannot overwrite a newer revision');
+select extensions.is((select main_name from public.transport_staffs where id=(select (v->>'id')::uuid from edit_cases where k='transport')),'First edit','transport: newest data survives a stale write');
+select extensions.throws_ok($q$select public.save_transport_staff_master_data(((select v from edit_cases where k='transport-payload')-'expectedRevisionNo')||'{"requestId":"round2-transport-missing-version"}'::jsonb)$q$,'22023','Expected revision required','transport: callers cannot bypass the revision check by omitting it');
+select extensions.throws_ok($q$select public.save_transport_staff_master_data((select v from edit_cases where k='transport-payload')||'{"mainName":"Changed request body"}'::jsonb)$q$,'22023','Request identity conflict','transport: a request identity cannot be reused with a different edit');
+
+reset role;
+select * from extensions.finish();
+rollback;

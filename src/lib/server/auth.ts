@@ -25,6 +25,7 @@ export type AuthTokenPayload = {
   canManageTimePayroll: boolean;
   canManageRubberExports: boolean;
   canApproveRubberBills?: boolean;
+  canManageMasterData?: boolean;
 };
 
 type AuthSuccess = {
@@ -108,7 +109,7 @@ export async function requireAuth(
       await Promise.all([
         supabase
           .from("profiles")
-          .select("id, phone, name, role, is_active, can_access_super_admin_features, can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports, can_approve_rubber_bills")
+          .select("id, phone, name, role, is_active, can_access_super_admin_features, can_access_money_transfer, can_manage_time_payroll, can_manage_rubber_exports, can_approve_rubber_bills, can_manage_master_data")
           .eq("id", userId)
           .maybeSingle(),
         supabase.rpc("get_my_effective_active_location_scope")
@@ -167,6 +168,7 @@ export async function requireAuth(
       canManageTimePayroll: activeProfile.can_manage_time_payroll === true,
       canManageRubberExports: activeProfile.can_manage_rubber_exports === true,
       canApproveRubberBills: activeProfile.can_approve_rubber_bills === true,
+      canManageMasterData: activeProfile.can_manage_master_data === true,
     });
 
     return {
@@ -184,6 +186,7 @@ export async function requireAuth(
         canManageTimePayroll: capabilities.canManageTimePayroll,
         canManageRubberExports: capabilities.canManageRubberExports,
         canApproveRubberBills: capabilities.canApproveRubberBills,
+        canManageMasterData: capabilities.canManageMasterData,
       },
       supabase,
       ...(purchaseCapability ? { purchaseCapability } : {}),

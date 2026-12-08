@@ -34,6 +34,7 @@ export async function PATCH(
           can_manage_time_payroll: false,
           can_manage_rubber_exports: false,
           can_approve_rubber_bills: false,
+          can_manage_master_data: false,
           updated_at: new Date().toISOString(),
         }
       : { role, updated_at: new Date().toISOString() };

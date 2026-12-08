@@ -2,7 +2,7 @@ import type { Profile } from "@/types";
 
 type CapabilityProfile = Pick<
   Profile,
-  "role" | "canAccessSystemManager" | "canAccessMoneyTransfer" | "canManageTimePayroll" | "canManageRubberExports" | "canApproveRubberBills"
+  "role" | "canAccessSystemManager" | "canAccessMoneyTransfer" | "canManageTimePayroll" | "canManageRubberExports" | "canApproveRubberBills" | "canManageMasterData"
 >;
 
 export function deriveEffectiveCapabilities(profile: CapabilityProfile | null | undefined) {
@@ -18,6 +18,8 @@ export function deriveEffectiveCapabilities(profile: CapabilityProfile | null | 
       canManageSystem || (isAdmin && profile?.canManageTimePayroll === true),
     canManageRubberExports:
       canManageSystem || (isAdmin && profile?.canManageRubberExports === true),
+    canManageMasterData:
+      canManageSystem || (isAdmin && profile?.canManageMasterData === true),
     canApproveRubberBills:
       canManageSystem || (isAdmin && profile?.canApproveRubberBills === true),
   };

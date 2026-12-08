@@ -153,7 +153,7 @@ test("self-name pending save locks the containing modal until settled", async ()
       rubberWeightAlertConfig: DEFAULT_RUBBER_WEIGHT_ALERT_CONFIG,
       onCreateUser: async () => true, onCreateLocation: async () => true, onSaveProfile: async () => true,
       onResetPassword: async () => true, onLoadCurrentPassword: async () => ({ available: false }),
-      onToggleRole: noop, onToggleStatus: noop, onToggleSystemManager: noop, onToggleMoneyTransfer: noop,
+      onToggleMasterData: () => undefined, onToggleRole: noop, onToggleStatus: noop, onToggleSystemManager: noop, onToggleMoneyTransfer: noop,
       onToggleTimePayroll: noop, onToggleRubberExports: noop, onToggleRubberApprovals: noop, onRubberWeightAlertSaved: noop,
     });
   };

@@ -11,7 +11,7 @@ const branch = "7d000000-0000-4000-8000-000000000011";
 const profile: Profile = { id, name: "Admin", phone: "0897000031", role: "admin", isActive: true, locationIds: [branch], canApproveRubberBills: true };
 
 test("standalone rubber approval does not confer unrelated capabilities", () => {
-  expect(deriveEffectiveCapabilities(profile)).toEqual({ canManageSystem: false, canUseMoneyTransfer: false, canManageTimePayroll: false, canManageRubberExports: false, canApproveRubberBills: true });
+  expect(deriveEffectiveCapabilities(profile)).toEqual({ canManageSystem: false, canUseMoneyTransfer: false, canManageTimePayroll: false, canManageRubberExports: false, canManageMasterData: false, canApproveRubberBills: true });
   expect(deriveEffectiveCapabilities({ ...profile, role: "user" }).canApproveRubberBills).toBe(false);
   expect(deriveEffectiveCapabilities({ ...profile, canApproveRubberBills: false }).canApproveRubberBills).toBe(false);
   expect(deriveEffectiveCapabilities({ ...profile, canAccessSystemManager: true, canApproveRubberBills: false }).canApproveRubberBills).toBe(true);
@@ -104,7 +104,7 @@ test("grant API uses guarded RPC and requires matching boolean acknowledgement",
 test("permission controls expose the standalone toggle and explain its scope", () => {
   const controls = loadSourceModule<typeof import("../src/components/admin/PermissionStateControls")>("src/components/admin/PermissionStateControls.tsx", {});
   const noop = () => undefined;
-  const actions = { onToggleRole: noop, onToggleStatus: noop, onToggleSystemManager: noop, onToggleMoneyTransfer: noop, onToggleTimePayroll: noop, onToggleRubberExports: noop, onToggleRubberApprovals: noop };
+  const actions = { onToggleMasterData: () => undefined, onToggleRole: noop, onToggleStatus: noop, onToggleSystemManager: noop, onToggleMoneyTransfer: noop, onToggleTimePayroll: noop, onToggleRubberExports: noop, onToggleRubberApprovals: noop };
   const render = (p: Profile) => renderToStaticMarkup(createElement(controls.PermissionStateControls, { user: p, updating: false, canManageSystem: true, canManagePermissions: true, ...actions }));
   expect(render(profile)).toContain("สิทธิ์อนุมัติบิลยาง");
   expect(render(profile)).toContain("เฉพาะสาขาที่ได้รับมอบหมาย");

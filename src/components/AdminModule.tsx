@@ -207,7 +207,7 @@ export function AdminModule({ locations, profile, confirmationMinutes, rubberWei
     onToggleRole={(id, role) => {
       const nextRole = role === "admin" ? "user" : "admin";
       void confirmedPatch(id, "role", { role: nextRole }, "เปลี่ยนบทบาท?", () => nextRole === "user"
-        ? { role: nextRole, canAccessSystemManager: false, canAccessMoneyTransfer: false, canManageTimePayroll: false, canManageRubberExports: false, canApproveRubberBills: false }
+        ? { role: nextRole, canAccessSystemManager: false, canAccessMoneyTransfer: false, canManageTimePayroll: false, canManageRubberExports: false, canApproveRubberBills: false, canManageMasterData: false }
         : { role: nextRole });
     }}
     onToggleStatus={(id, active) => void confirmedPatch(id, "status", { isActive: !active }, active ? "ระงับการใช้งาน?" : "กู้คืนการใช้งาน?", () => ({ isActive: !active }))}
@@ -217,7 +217,9 @@ export function AdminModule({ locations, profile, confirmationMinutes, rubberWei
       canManageTimePayroll: data.canManageTimePayroll === true,
       canManageRubberExports: data.canManageRubberExports === true,
       canApproveRubberBills: data.canApproveRubberBills === true,
+      canManageMasterData: data.canManageMasterData === true,
     }))}
+    onToggleMasterData={(id, value) => void confirmedPatch(id, "master-data-access", { canManageMasterData: !value }, value ? "ปิดสิทธิ์จัดการลูกค้าและขนส่ง/พนักงาน?" : "เปิดสิทธิ์จัดการลูกค้าและขนส่ง/พนักงาน?", (data) => { if (typeof data.canManageMasterData !== "boolean") throw new Error("ระบบไม่ตอบกลับสิทธิ์จัดการข้อมูล"); return { canManageMasterData: data.canManageMasterData }; })}
     onToggleMoneyTransfer={(id, value) => void confirmedPatch(id, "money-transfer-access", { canAccessMoneyTransfer: !value }, value ? "ปิดสิทธิ์โอนเงิน?" : "เปิดสิทธิ์โอนเงิน?", () => ({ canAccessMoneyTransfer: !value }))}
     onToggleTimePayroll={(id, value) => void confirmedPatch(id, "time-payroll-access", { canManageTimePayroll: !value }, value ? "ปิดสิทธิ์เวลาและเงินเดือน?" : "เปิดสิทธิ์เวลาและเงินเดือน?", () => ({ canManageTimePayroll: !value }))}
     onToggleRubberApprovals={(id, value) => void confirmedPatch(id, "rubber-approval-access", { canApproveRubberBills: !value }, value ? "ปิดสิทธิ์อนุมัติบิลยาง?" : "เปิดสิทธิ์อนุมัติบิลยาง?", (data) => {

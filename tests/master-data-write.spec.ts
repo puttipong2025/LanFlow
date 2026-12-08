@@ -17,10 +17,13 @@ const actor = createClient(supabaseUrl, publishableKey, {
 });
 
 let locationId = "";
+let actorId = "";
+let originalAccess = false;
 const customerIds = new Set<string>();
 const staffIds = new Set<string>();
 
 test.beforeAll(async () => {
+  expect(["55631", "55731"]).toContain(new URL(supabaseUrl).port);
   expect(serviceRoleKey).not.toBe("");
   const { data, error } = await admin
     .from("locations")
@@ -33,12 +36,19 @@ test.beforeAll(async () => {
   expect(error).toBeNull();
   locationId = data!.id;
 
-  const { error: signInError } = await actor.auth.signInWithPassword({
+  const { data: signedIn, error: signInError } = await actor.auth.signInWithPassword({
     phone: "+66810000001",
     password: process.env.TEST_PASSWORD || "password123",
   });
   expect(signInError).toBeNull();
+  actorId = signedIn.user!.id;
+  const existing = await admin.from("profiles").select("can_manage_master_data").eq("id", actorId).single();
+  originalAccess = existing.data?.can_manage_master_data === true;
+  const granted = await admin.from("profiles").update({ can_manage_master_data: true }).eq("id", actorId);
+  expect(granted.error).toBeNull();
 });
+
+test.afterAll(async () => { if (actorId) await admin.from("profiles").update({ can_manage_master_data: originalAccess }).eq("id", actorId); });
 
 test.afterEach(async () => {
   if (customerIds.size > 0) {
@@ -63,12 +73,12 @@ test("admin can add a customer with contact details", async ({ page }) => {
   await openModule(page, "ลูกค้า");
   await page.getByRole("button", { name: "เพิ่มลูกค้าใหม่" }).click();
   const modal = page.locator("form").filter({
-    has: page.getByRole("button", { name: "บันทึกข้อมูลลูกค้า" }),
+    has: page.getByRole("button", { name: "บันทึกข้อมูล" }),
   });
   await modal.getByPlaceholder("เช่น นางอรนิตย์ สุภากรณ์").fill(name);
   await modal.getByRole("button", { name: "➕ เพิ่ม", exact: true }).first().click();
   await modal.getByPlaceholder("กรอกเบอร์โทรศัพท์").fill(phone);
-  await modal.getByRole("button", { name: "บันทึกข้อมูลลูกค้า" }).click();
+  await modal.getByRole("button", { name: "บันทึกข้อมูล" }).click();
 
   await expect.poll(async () => {
     const { data } = await admin.from("customers").select("id").eq("main_name", name).maybeSingle();
@@ -127,12 +137,12 @@ test("admin can edit a customer and its contact details", async ({ page }) => {
   const row = page.getByRole("row").filter({ hasText: oldName });
   await row.getByRole("button", { name: "แก้ไขข้อมูลลูกค้า" }).click();
   const modal = page.locator("form").filter({
-    has: page.getByRole("button", { name: "บันทึกข้อมูลลูกค้า" }),
+    has: page.getByRole("button", { name: "บันทึกข้อมูล" }),
   });
   await modal.getByPlaceholder("เช่น นางอรนิตย์ สุภากรณ์").fill(newName);
   await modal.getByRole("button", { name: "➕ เพิ่ม", exact: true }).first().click();
   await modal.getByPlaceholder("กรอกเบอร์โทรศัพท์").fill(phone);
-  await modal.getByRole("button", { name: "บันทึกข้อมูลลูกค้า" }).click();
+  await modal.getByRole("button", { name: "บันทึกข้อมูล" }).click();
 
   await expect.poll(async () => {
     const [{ data: customer }, { data: contact }] = await Promise.all([
@@ -154,12 +164,12 @@ test("admin can add transport staff with contact details", async ({ page }) => {
   await openModule(page, "ขนส่งและพนักงาน");
   await page.getByRole("button", { name: "เพิ่มขนส่งและพนักงานใหม่" }).click();
   const modal = page.locator("form").filter({
-    has: page.getByRole("button", { name: "บันทึกข้อมูลขนส่งและพนักงาน" }),
+    has: page.getByRole("button", { name: "บันทึกข้อมูล" }),
   });
   await modal.getByPlaceholder("เช่น สมชาย ขนส่งยาง").fill(name);
   await modal.getByRole("button", { name: "➕ เพิ่ม", exact: true }).first().click();
   await modal.getByPlaceholder("กรอกเบอร์โทรศัพท์").fill(phone);
-  await modal.getByRole("button", { name: "บันทึกข้อมูลขนส่งและพนักงาน" }).click();
+  await modal.getByRole("button", { name: "บันทึกข้อมูล" }).click();
 
   await expect.poll(async () => {
     const { data } = await admin.from("transport_staffs").select("id").eq("main_name", name).maybeSingle();
@@ -217,12 +227,12 @@ test("admin can edit transport staff and its contact details", async ({ page }) 
   const row = page.getByRole("row").filter({ hasText: oldName });
   await row.getByRole("button", { name: "แก้ไข", exact: true }).click();
   const modal = page.locator("form").filter({
-    has: page.getByRole("button", { name: "บันทึกข้อมูลขนส่งและพนักงาน" }),
+    has: page.getByRole("button", { name: "บันทึกข้อมูล" }),
   });
   await modal.getByPlaceholder("เช่น สมชาย ขนส่งยาง").fill(newName);
   await modal.getByRole("button", { name: "➕ เพิ่ม", exact: true }).first().click();
   await modal.getByPlaceholder("กรอกเบอร์โทรศัพท์").fill(phone);
-  await modal.getByRole("button", { name: "บันทึกข้อมูลขนส่งและพนักงาน" }).click();
+  await modal.getByRole("button", { name: "บันทึกข้อมูล" }).click();
 
   await expect.poll(async () => {
     const [{ data: staff }, { data: contact }] = await Promise.all([
