@@ -40,6 +40,7 @@ for (const width of [390, 1280]) test(`REX cleanup keeps confirmation and resuma
     updatedByName: "ผู้จัดการ", totalEligible: null, groups: [
       { key: "rubber_export_payment_cancel_requests", eligibleCount: 2, oldestDate: "2026-11-01" },
       { key: "rubber_bill_approval_requests", eligibleCount: 0, oldestDate: null },
+      { key: "purchase_change_history", eligibleCount: 6, oldestDate: "2026-11-01" },
       { key: "scheduler_run_history", eligibleCount: null, oldestDate: null },
     ], lastCleanup: null, schedulerCleanup: { checkedAt: "2026-12-04T01:00:00Z", deletedCount: 0, errorCode: null } };
   await page.route("https://rex-retention.test/**", async route => {
@@ -56,6 +57,8 @@ for (const width of [390, 1280]) test(`REX cleanup keeps confirmation and resuma
   await page.goto("https://rex-retention.test/"); await page.addStyleTag({ content: css }); await page.addScriptTag({ content: bundle });
   await expect(page.getByRole("cell", { name: /คำขอยกเลิกจ่ายค่าทำงานส่งออก/ })).toContainText("นับจากวันตัดสิน");
   await expect(page.getByRole("cell", { name: /คำขออนุมัติบิลรับซื้อ/ })).toContainText("ยาง หัวมัน และมันแห้ง");
+  await expect(page.getByRole("cell", { name: /รายละเอียดผลแก้และยกเลิกบิลรับซื้อ/ })).toContainText("แยกจากคำขอ");
+  await expect(page.getByRole("cell", { name: /คำขออนุมัติบิลรับซื้อ/ })).toContainText("ไม่ลบบิลจริงหรือคำขอรออนุมัติ");
   await page.getByRole("button", { name: "ล้างประวัติที่หมดอายุตอนนี้", exact: true }).click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("คำขอยกเลิกจ่ายค่าทำงานส่งออก");
@@ -69,7 +72,7 @@ for (const width of [390, 1280]) test(`REX cleanup keeps confirmation and resuma
   await page.getByRole("button", { name: "สลับหน้าตั้งค่า" }).click();
   await expect(page.getByText("รับงานแล้ว — รอรอบล้าง", { exact: true })).toBeVisible();
   state = { ...state, lastCleanup: { ...state.lastCleanup!, status: "succeeded", hasMore: false, batches: 1,
-    deletedCounts: { rubber_export_payment_cancel_requests: 2 }, completedAt: state.updatedAt } };
-  await expect(page.getByText("ลบแล้ว 2 รายการ · 1 ชุด", { exact: true })).toBeVisible({ timeout: 12000 });
+    deletedCounts: { rubber_export_payment_cancel_requests: 2, purchase_change_history: 6 }, completedAt: state.updatedAt } };
+  await expect(page.getByText("ลบแล้ว 8 รายการ · 1 ชุด", { exact: true })).toBeVisible({ timeout: 12000 });
   expect(commands).toHaveLength(1); expect(errors).toEqual([]);
 });

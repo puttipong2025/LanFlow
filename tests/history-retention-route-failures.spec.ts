@@ -37,6 +37,25 @@ test("returned DB errors and denied access already have bounded responses", asyn
   }
 });
 
+for (const action of ["get", "status", "preview", "save", "cleanup"]) {
+  test(`retention ${action} handles permission denial after the initial manager check`, async () => {
+    const route = loadSourceModule<typeof import("../src/app/api/lanflow/admin/history-retention/route")>(
+      "src/app/api/lanflow/admin/history-retention/route.ts", {
+        "@/lib/server/auth": { requireSystemManager: async () => ({ ok: true,
+          supabase: { rpc: async () => ({ data: null, error: { code: "42501", message: "permission denied for private_retention_function" } }) } }) },
+      });
+    const read = action === "get" || action === "status";
+    const response = await (read ? route.GET : route.POST)(new NextRequest(
+      `http://localhost/api/lanflow/admin/history-retention?counts=nullable${action === "status" ? "&view=status" : ""}`,
+      read ? undefined : { method: "POST", body: JSON.stringify({ action, retentionDays: 15,
+        expectedUpdatedAt: "2026-10-29T01:00:00Z", cutoffDate: "2026-10-15",
+        requestId: "64000000-0000-4000-8000-000000000001" }) }));
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Cache-Control")).toContain("private, no-store");
+    expect(await response.text()).not.toContain("private_retention_function");
+  });
+}
+
 test("authentication transport exceptions stay private for both methods", async () => {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/admin/history-retention/route")>(
     "src/app/api/lanflow/admin/history-retention/route.ts", {

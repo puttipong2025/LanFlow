@@ -468,10 +468,10 @@ select extensions.is(public.approve_rubber_bill_approval_request(r.request_id)->
 from private.purchase_correction_results r where r.request_id=current_setting('fixture.correction_request')::uuid;
 select extensions.is((select audit#>>'{request,request_status}' from private.purchase_correction_results
  where request_id=current_setting('fixture.correction_request')::uuid),'approved',
- 'durable request audit survives temporary approval history cleanup');
+ 'unexpired result details survive removal of their source request');
 select extensions.ok((select audit#>>'{request,requested_by_user_id}' is not null and jsonb_array_length(audit->'documents')>0
  from private.purchase_correction_results where request_id=current_setting('fixture.correction_request')::uuid),
- 'durable audit retains requester and affected documents');
+ 'unexpired audit retains requester and affected documents until its own expiry');
 create temp table cash_before_zero as select (private.calculate_dashboard_summary(
  'a1320000-0000-4000-8000-000000000004')->>'netCashFlow')::numeric cash,
  (select coalesce(sum(expense_baht),0) from private.report_native_currency_rows('a1320000-0000-4000-8000-000000000008')) report_cash;
@@ -676,5 +676,40 @@ select extensions.is((select sum((child->>'branch_paid_amount')::numeric)
  from private.purchase_transfer_report_evidence ev cross join lateral jsonb_array_elements(ev.snapshot->'purchase_bundle_children') child
  where ev.report_id='a1320000-0000-4000-8000-000000000020'),600::numeric,
  'report snapshot freezes child cash alongside original bank slips');
+
+-- Regression: expire result details only after all real business workflows above.
+create temp table retention_business_before as select
+ (select jsonb_agg(to_jsonb(b) order by id) from public.rubber_bills b) bills,
+ (select jsonb_agg(to_jsonb(t) order by id) from public.money_transfers t) transfers,
+ (select jsonb_agg(to_jsonb(s) order by id) from public.money_transfer_slips s) slips,
+ (select jsonb_agg(to_jsonb(i) order by id) from public.income_expense i) money,
+ (select jsonb_agg(jsonb_build_object('id',r.id,'evidence',public.get_purchase_report_transfer_evidence(r.id)) order by r.id)
+   from public.report_batches r) reports,
+ private.calculate_dashboard_summary('a1320000-0000-4000-8000-000000000001') cash;
+update private.purchase_correction_results set created_at=clock_timestamp()-interval '40 days';
+update private.purchase_cancellations set cancelled_at=clock_timestamp()-interval '40 days';
+select extensions.ok(private.compact_purchase_change_history(15,5000)>0,'business regression actually expires result history');
+select extensions.is((select jsonb_agg(to_jsonb(b) order by id) from public.rubber_bills b),
+ (select bills from retention_business_before),'expired history preserves every business bill');
+select extensions.is((select jsonb_agg(to_jsonb(t) order by id) from public.money_transfers t),
+ (select transfers from retention_business_before),'expired history preserves credit, advance, bundle and payment status');
+select extensions.is((select jsonb_agg(to_jsonb(s) order by id) from public.money_transfer_slips s),
+ (select slips from retention_business_before),'expired history preserves every actual slip');
+select extensions.is((select jsonb_agg(to_jsonb(i) order by id) from public.income_expense i),
+ (select money from retention_business_before),'expired history preserves baht/kip/mixed settlements');
+select extensions.is((select jsonb_agg(jsonb_build_object('id',r.id,'evidence',public.get_purchase_report_transfer_evidence(r.id)) order by r.id)
+ from public.report_batches r),(select reports from retention_business_before),'expired history preserves original report and supplement evidence');
+select extensions.is(private.calculate_dashboard_summary('a1320000-0000-4000-8000-000000000001'),
+ (select cash from retention_business_before),'expired history preserves dashboard cash');
+select extensions.is(pg_temp.purchase_call(jsonb_build_object('productType',b.product_type),r.request_id),r.result,
+ b.product_type||' compacted correction remains replayable')
+from private.purchase_correction_results r join public.rubber_bills b on b.id=r.bill_id;
+select extensions.is((select count(*) from private.purchase_correction_results where audit is not null
+ or before_bill is not null or after_bill is not null or actor_id is not null),0::bigint,
+ 'all expired regression details are cleared');
+
+update commands set result=pg_temp.purchase_scenario(payload,120,40,'after-history-expiry');
+select extensions.is(result->>'status','approved',product||' further correction still succeeds after old detail expiry') from commands;
+
 select * from extensions.finish();
 rollback;

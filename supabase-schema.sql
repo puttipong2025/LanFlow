@@ -3383,8 +3383,11 @@ begin
     values (v_days, v_cutoff, 'running') returning * into v_run;
   end if;
   begin
+    -- Keep existing snapshots only while their policy/calendar still matches.
     if v_run.settings_updated_at is distinct from v_settings.updated_at
       or v_run.cutoff_date <> v_cutoff then
+      -- Counts are presentation metadata, never a prerequisite for deletion.
+      -- A changed policy invalidates the old snapshot without scanning all history.
       v_run.remaining_counts := '{}'::jsonb;
       v_run.counts_as_of := null;
     end if;
@@ -3487,7 +3490,9 @@ begin
     v_counts := v_counts || jsonb_build_object('cleanup_run_history', v_count);
 
     perform set_config('app.history_retention_cleanup', coalesce(v_previous_cleanup_flag, ''), true);
-    v_count := private.cleanup_rex_payment_cancel_history(v_days,p_batch_size);
+    v_count := private.compact_purchase_change_history(v_days,p_batch_size);
+     v_counts := v_counts || jsonb_build_object('purchase_change_history',v_count);
+     v_count := private.cleanup_rex_payment_cancel_history(v_days,p_batch_size);
     v_counts := v_counts || jsonb_build_object('rubber_export_payment_cancel_requests',v_count);
     v_count := private.cleanup_abandoned_cash_count_rounds(v_days,p_batch_size);
     v_counts := v_counts || jsonb_build_object('abandoned_cash_count_rounds',v_count);
@@ -3508,6 +3513,7 @@ begin
     where id = v_run.id;
     return jsonb_build_object('status', 'succeeded', 'runId', v_run.id, 'deletedCounts', v_counts, 'hasMore', v_has_more);
   exception when query_canceled or others then
+    -- The failed batch rolls back; earlier committed batches and their counts survive.
     v_error := 'การล้างรอบนี้ไม่สำเร็จ (SQLSTATE ' || sqlstate || ')';
     update public.history_cleanup_runs
     set status = 'failed', error_message = v_error, has_more = true, completed_at = clock_timestamp()
@@ -3746,6 +3752,7 @@ begin
     select distinct bill.id,parent.id,to_jsonb(parent) from public.money_transfers parent join public.money_transfers child on child.bundle_parent_id=parent.id
       join public.money_transfer_items i on i.transfer_id=child.id where i.source_id=bill.id and child.record_status='active'
     on conflict do nothing;
+  -- Capture bank/slip evidence while bill values and report membership are intact.
   perform private.restate_purchase_transfer(bill.id);
   if not private.rubber_bill_has_active_transfer(bill.id) then
     insert into private.purchase_cash_baselines(bill_id,baht,kip)
@@ -3758,6 +3765,7 @@ begin
     end if;
     perform private.apply_purchase_cash_difference(p_request_id,zero_bill);
   elsif (review->>'cashBaht')::numeric>0 then
+    -- The transfer owns its historical branch cash. Settlement starts from that amount.
     insert into private.purchase_cash_baselines(bill_id,baht,kip) values(bill.id,(review->>'cashBaht')::numeric,0);
     zero_bill:=bill; zero_bill.net_total:=0; zero_bill.currency_payment:=null;
     perform private.apply_purchase_cash_difference(p_request_id,zero_bill);
@@ -3791,7 +3799,7 @@ begin
   update public.rubber_bills set record_status='deleted',revision_no=revision_no+1,
     approval_revision_no=case when approval_state='approved' then revision_no+1 else null end
     where id=bill.id;
-  update public.rubber_bill_approval_requests set request_status='approved',approved_at=clock_timestamp(),
+  update public.rubber_bill_approval_requests set request_status='approved',approved_at=(select cancelled_at from private.purchase_cancellations where request_id=p_request_id),
     approved_by_user_id=private.rubber_execution_actor(),approved_by_name=(select name from public.profiles where id=private.rubber_execution_actor()),
     approved_by_phone=(select phone from public.profiles where id=private.rubber_execution_actor()) where id=p_request_id;
   delete from private.purchase_correction_context where backend_pid=pg_backend_pid() and transaction_id=txid_current();
@@ -7202,7 +7210,8 @@ CREATE OR REPLACE FUNCTION "private"."history_retention_has_work"("p_days" integ
       where j.state='done' and j.history_purged_at is null and j.completed_at < cutoff_at
         and private.rubber_queue_history_finished_at(j) < cutoff_at)
     or exists(select 1 from private.expired_rex_payment_cancels,bounds where decided_at<cutoff_at)
-    or private.cash_count_retention_has_work(p_days)
+    or exists(select 1 from private.purchase_change_history,bounds where finished_at<cutoff_at)
+     or private.cash_count_retention_has_work(p_days)
     or exists (select 1 from public.admin_account_audit_logs where status = 'pending' and created_at < now() - interval '24 hours')
 $$;
 
@@ -7280,12 +7289,16 @@ CREATE OR REPLACE FUNCTION "private"."history_retention_preview_rows"("p_days" i
     union all
     select 'rubber_export_payment_cancel_requests', (r.decided_at at time zone 'Asia/Bangkok')::date
     from private.expired_rex_payment_cancels r, bounds where r.decided_at<cutoff_at
+
+    union all
+    select 'purchase_change_history', (h.finished_at at time zone 'Asia/Bangkok')::date
+    from private.purchase_change_history h,bounds where h.finished_at<cutoff_at
   ), keys(group_key) as (values
     ('dashboard_money_events'), ('time_tracking_audit_logs'),
     ('admin_account_audit_logs'), ('income_expense_approval_requests'),
     ('cash_transfer_delete_requests'), ('branch_transfer_delete_requests'), ('rubber_bill_approval_requests'),
     ('stock_entry_approval_requests'), ('stock_product_approval_requests'),
-    ('scheduler_run_history'), ('cleanup_run_history'), ('sync_queue_history'), ('abandoned_cash_count_rounds'), ('rubber_export_payment_cancel_requests')
+    ('scheduler_run_history'), ('cleanup_run_history'), ('sync_queue_history'), ('abandoned_cash_count_rounds'), ('rubber_export_payment_cancel_requests'), ('purchase_change_history')
   )
   select keys.group_key,
     case when keys.group_key = 'scheduler_run_history' then (select eligible_count from scheduler)
@@ -15586,7 +15599,7 @@ begin
   where r.request_id=p_request_id;
   if result is not null then
     if not private.rubber_actor_active() or not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
-    if not private.can_access_location((select (r.before_bill->>'location_id')::uuid
+    if not private.can_access_location((select r.location_id
       from private.purchase_correction_results r where r.request_id=p_request_id)) then raise exception 'FORBIDDEN'; end if;
     return result;
   end if;
@@ -15624,7 +15637,8 @@ begin
        from private.purchase_correction_context c join public.rubber_bills b on b.id=c.entity_id
        where c.backend_pid=pg_backend_pid() and c.transaction_id=txid_current()
          and c.entity_type='rubber_bill'));
-     insert into private.purchase_correction_results values(p_request_id,after_bill.id,
+     insert into private.purchase_correction_results(location_id,request_id,bill_id,actor_id,before_bill,after_bill,result,created_at,audit)
+     values(after_bill.location_id,p_request_id,after_bill.id,
     private.rubber_execution_actor(),to_jsonb(before_bill),to_jsonb(after_bill),result,clock_timestamp(),
     jsonb_build_object('request',(select to_jsonb(r) from public.rubber_bill_approval_requests r where r.id=p_request_id),
       'reportNumber',private.active_report_no('rubber_bill',after_bill.id),
@@ -15722,7 +15736,7 @@ begin
   update public.rubber_bill_approval_requests
   set request_status = 'approved', approved_by_user_id = private.rubber_execution_actor(),
       approved_by_name = coalesce(v_actor_name, ''), approved_by_phone = coalesce(v_actor_phone, ''),
-      approved_at = now(), created_bill_id = case when operation = 'create' then v_created_bill_id else null end
+      approved_at = clock_timestamp(), created_bill_id = case when operation = 'create' then v_created_bill_id else null end
   where id = p_request_id;
 
   return jsonb_build_object(
@@ -25506,6 +25520,7 @@ begin
  select * into request from public.rubber_bill_approval_requests where id=p_request_id;
  if request.id is null or not request.locked_correction then return null; end if;
      if not private.rubber_actor_location(request.location_id) then raise exception 'FORBIDDEN'; end if;
+     if not private.history_terminal_row_visible(request.request_status,request.approved_at) then return null; end if;
  with recursive chain(bill_id,path) as (
    select request.bill_id,array[request.bill_id]
    union all
@@ -35945,14 +35960,15 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."cash_count_retention_scan" (
 ALTER TABLE "private"."cash_count_retention_scan" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_cancellations" (
+CREATE TABLE IF NOT EXISTS "private"."purchase_cancellations" (
     "bill_id" "uuid" NOT NULL,
     "request_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "before_bill" "jsonb" NOT NULL,
     "review" "jsonb" NOT NULL,
     "result" "jsonb" NOT NULL,
-    "cancelled_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL
+    "cancelled_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL,
+    "history_purged_at" timestamp with time zone
 );
 
 
@@ -36442,15 +36458,17 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_correction_context"
 ALTER TABLE "private"."purchase_correction_context" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_correction_results" (
+CREATE TABLE IF NOT EXISTS "private"."purchase_correction_results" (
     "request_id" "uuid" NOT NULL,
     "bill_id" "uuid" NOT NULL,
-    "actor_id" "uuid" NOT NULL,
-    "before_bill" "jsonb" NOT NULL,
-    "after_bill" "jsonb" NOT NULL,
+    "actor_id" "uuid",
+    "before_bill" "jsonb",
+    "after_bill" "jsonb",
     "result" "jsonb" NOT NULL,
     "created_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL,
-    "audit" "jsonb" NOT NULL
+    "audit" "jsonb",
+    "location_id" "uuid" NOT NULL,
+    "history_purged_at" timestamp with time zone
 );
 
 
@@ -44854,3 +44872,68 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "service_role";
+
+
+CREATE OR REPLACE FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) RETURNS bigint
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare cutoff_at timestamptz; corrections bigint; cancellations bigint;
+begin
+  if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
+  if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
+  cutoff_at:=private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
+  -- These rows are terminal results, never the mutable pending request. Only
+  -- metadata is changed; business/replay fields are stable, so no branch fence
+  -- is required. Row locks serialize compactors without blocking financial work.
+  with candidates as (
+    select request_id from private.purchase_correction_results
+    where history_purged_at is null and created_at<cutoff_at
+    order by created_at,request_id limit p_batch_size for update skip locked
+  )
+  update private.purchase_correction_results r set actor_id=null,before_bill=null,after_bill=null,audit=null,
+    history_purged_at=clock_timestamp()
+  from candidates c where r.request_id=c.request_id;
+  get diagnostics corrections=row_count;
+  with candidates as (
+    select bill_id from private.purchase_cancellations
+    where history_purged_at is null and cancelled_at<cutoff_at
+    order by cancelled_at,bill_id limit (p_batch_size-corrections) for update skip locked
+  ), compacted as (
+    update private.purchase_cancellations r set
+      before_bill=(select jsonb_object_agg(key,value) from jsonb_each(r.before_bill)
+        where key=any(array['id','bill_date','server_bill_no','local_bill_no','customer_name','customer_class',
+          'source_rubber_export_id','bill_type','product_type','net_weight','average_price','net_rubber_value','deduction_total','net_total'])),
+      review=jsonb_build_object('inTransfer',r.review->'inTransfer'),history_purged_at=clock_timestamp()
+    from candidates c where r.bill_id=c.bill_id returning r.bill_id
+  ), transfers as (
+    update private.purchase_cancel_transfers t set snapshot='{}' from compacted c where t.bill_id=c.bill_id
+  )
+  select count(*) into cancellations from compacted;
+  return corrections+cancellations;
+end $$;
+
+
+ALTER FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) OWNER TO "postgres";
+
+CREATE OR REPLACE VIEW "private"."purchase_change_history" WITH ("security_invoker"='true') AS
+ SELECT 'correction'::"text" AS "kind",
+    "purchase_correction_results"."request_id" AS "id",
+    "purchase_correction_results"."created_at" AS "finished_at"
+   FROM "private"."purchase_correction_results"
+  WHERE ("purchase_correction_results"."history_purged_at" IS NULL)
+UNION ALL
+ SELECT 'cancellation'::"text" AS "kind",
+    "purchase_cancellations"."bill_id" AS "id",
+    "purchase_cancellations"."cancelled_at" AS "finished_at"
+   FROM "private"."purchase_cancellations"
+  WHERE ("purchase_cancellations"."history_purged_at" IS NULL);
+
+
+ALTER VIEW "private"."purchase_change_history" OWNER TO "postgres";
+
+CREATE INDEX "purchase_correction_history_expiry" ON "private"."purchase_correction_results" USING "btree" ("created_at", "request_id") WHERE ("history_purged_at" IS NULL);
+
+CREATE INDEX "purchase_cancellation_history_expiry" ON "private"."purchase_cancellations" USING "btree" ("cancelled_at", "bill_id") WHERE ("history_purged_at" IS NULL);
+
+REVOKE ALL ON FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;

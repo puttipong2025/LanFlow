@@ -26,7 +26,7 @@ function retentionError(message: string, code?: string) {
   if (message.includes("HISTORY_RETENTION_INVALID")) {
     return errorResponse("จำนวนวันต้องอยู่ระหว่าง 1 ถึง 365", 400);
   }
-  if (message.includes("FORBIDDEN")) return errorResponse("ไม่มีสิทธิ์จัดการการตั้งค่านี้", 403);
+  if (code === "42501" || message.includes("FORBIDDEN")) return errorResponse("ไม่มีสิทธิ์จัดการการตั้งค่านี้", 403);
   console.error("History retention error:", message);
   return errorResponse("จัดการระยะเก็บประวัติไม่สำเร็จ", 500);
 }

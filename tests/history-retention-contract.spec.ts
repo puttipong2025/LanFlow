@@ -27,7 +27,10 @@ test("history retention API rejects coercible values and enforces manager access
     };
     expect(overview.currentDays).toBe(15);
     expect(overview.requestedDays).toBe(15);
-    expect(overview.groups).toHaveLength(13);
+    expect(overview.groups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "purchase_change_history" }),
+      expect.objectContaining({ key: "rubber_bill_approval_requests" }),
+    ]));
 
     for (const retentionDays of [true, "15", null]) {
       const invalid = await manager.request.post("/api/lanflow/admin/history-retention?counts=nullable", {

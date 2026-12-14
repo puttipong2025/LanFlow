@@ -68,6 +68,17 @@ test("cancelled purchase retains original report values and exposes its later ca
   expect(details.rubberBills[0]).toMatchObject({ net: 4000, netWeight: 100, customer: "Fixture (ยกเลิกภายหลัง)" });
 });
 
+for (const product of ["rubber", "cassava", "dried_cassava"]) test(`compacted ${product} evidence preserves the report contract without creator history`, async () => {
+  const response = await route(false, false, undefined, false, [{ adjustment: false, cancelledAt: "2026-12-14T10:00:00Z",
+    bill: { id: billId, bill_date: "2026-12-13", server_bill_no: "PURCHASE-1", customer_name: "Fixture",
+      customer_class: "สาขาใหญ่จ่าย", product_type: product, bill_type: "บิลเครื่องชั่งเล็ก",
+      net_weight: 100, average_price: 40, net_rubber_value: 4000, deduction_total: 0, net_total: 4000 } }])();
+  expect(response.status).toBe(200);
+  expect((await response.json()).rubberBills[0]).toMatchObject({ date: "2026-12-13", number: "PURCHASE-1",
+    customerGroup: "trader", net: 4000, netWeight: 100, averagePrice: 40,
+    ...(product === "rubber" ? {} : { productType: product }) });
+});
+
 test("current report carries one negative purchase adjustment independently of cash", async () => {
   const response = await route(true, false, undefined, false, [{ adjustment: true, cancelledAt: "2026-12-14T18:30:00Z",
     bill: { id: billId, product_type: "cassava", customer_name: "Fixture", net_weight: 100,

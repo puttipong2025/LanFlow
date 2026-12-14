@@ -1,10 +1,12 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 
-if (process.argv.includes("--concurrency") && process.argv.includes("--cancellation-concurrency")) {
-  throw new Error("Choose either --concurrency or --cancellation-concurrency for this verification run.");
+if (["--concurrency", "--cancellation-concurrency", "--retention", "--retention-concurrency"]
+  .filter(mode => process.argv.includes(mode)).length > 1) {
+  throw new Error("Choose one purchase verification mode per run.");
 }
 const container = "supabase_db_lanflow-rex-retention-test";
+const retention = process.argv.includes("--retention") || process.argv.includes("--retention-concurrency");
 const database = `lanflow_locked_purchase_${crypto.randomUUID().replaceAll("-", "")}`;
 const psql = ["exec", "-i", container, "psql", "-X", "-q", "-U", "supabase_admin", "-v", "ON_ERROR_STOP=1", "-d", database];
 const exists = execFileSync("docker", ["exec", container, "psql", "-U", "postgres", "-At", "-c",
@@ -18,17 +20,30 @@ const schema = execFileSync("docker", ["exec", container, "pg_dump", "-U", "post
 function run(input) {
   const result = spawnSync("docker", psql, { input, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });
   if (result.status !== 0 || /\bnot ok \d+/.test(result.stdout)) throw new Error(result.stderr + result.stdout);
+  const plan = result.stdout.match(/^\s*1\.\.(\d+)\s*$/m);
+  const numbers = [...result.stdout.matchAll(/^\s*ok (\d+)\b/gm)].map(match => Number(match[1]));
+  if (plan && (numbers.length !== Number(plan[1]) || numbers.some((number, index) => number !== index + 1))) {
+    throw new Error(`Incomplete or out-of-sequence TAP plan: expected ${plan[1]}, received ${numbers.length}`);
+  }
   return result.stdout;
 }
 const files = process.argv.slice(2).filter(arg => !arg.startsWith("--"));
 const paths = files.length ? files : [
   ...readdirSync("supabase/migrations").filter(name => name.startsWith("20261213")
-    || name === "20261214010000_purchase_bill_cancellations.sql").sort().map(name => `supabase/migrations/${name}`),
-  process.argv.includes("--cancellation-concurrency") ? "supabase/tests/purchase_cancellation_test.sql"
-    : "supabase/tests/locked_purchase_correction_test.sql",
+    || name === "20261214010000_purchase_bill_cancellations.sql"
+    || name === "20261214020000_purchase_change_history_retention.sql").sort().map(name => `supabase/migrations/${name}`),
+  ...(retention ? ["supabase/tests/purchase_change_history_retention_test.sql"] : [
+    process.argv.includes("--cancellation-concurrency") ? "supabase/tests/purchase_cancellation_test.sql"
+      : "supabase/tests/locked_purchase_correction_test.sql",
+  ]),
 ];
 try {
   run(schema);
+  if (retention) {
+    // pg_cron is deliberately excluded from disposable databases. Preview still
+    // reads its run metadata; this empty fixture never runs or schedules jobs.
+    run("create schema cron; create table cron.job_run_details(runid bigint, status text, start_time timestamptz);");
+  }
   // Schema-only copies omit singleton settings normally created by migrations.
   // Synthetic defaults make the existing SQL suites runnable without copying source data.
   run(`insert into public.rubber_bill_approval_settings(product_type,central_price,configured_price,max_price_allowance)
@@ -41,6 +56,9 @@ try {
   for (const path of paths) {
     const started = performance.now();
     let input = readFileSync(path, "utf8");
+    if (path.endsWith("purchase_change_history_retention_test.sql") && process.argv.includes("--retention-concurrency")) {
+      input = input.replace(/rollback;\s*$/, "commit;");
+    }
     if (path.endsWith("purchase_cancellation_test.sql") && process.argv.includes("--cancellation-concurrency")) {
       input = input.replace(/rollback;\s*$/, `
         update commands set payload=payload||jsonb_build_object('clientTempId','concurrent-source-'||product,
@@ -71,6 +89,47 @@ try {
     }
     const output = run(input);
     console.log(`${path} (${Math.round(performance.now() - started)} ms)\n${output}`);
+  }
+  if (process.argv.includes("--retention-concurrency")) {
+    run(`update private.purchase_correction_results set history_purged_at=null,audit='{"request":"expired"}',
+      before_bill='{"private":"expired"}',after_bill='{"private":"expired"}';
+      update private.purchase_cancellations set history_purged_at=null,review=review||'{"fingerprint":"expired"}';`);
+    const request = run("copy (select request_id from private.purchase_correction_results order by request_id limit 1) to stdout;").trim();
+    const money = () => run(`copy (select jsonb_build_object(
+      'bills',(select jsonb_agg(to_jsonb(b) order by id) from public.rubber_bills b),
+      'money',(select jsonb_agg(to_jsonb(i) order by id) from public.income_expense i))) to stdout;`).trim();
+    const before = money();
+    const holder = spawn("docker", psql);
+    let holderError = "";
+    holder.stderr.on("data", data => { holderError += data; });
+    const exited = new Promise((accept, reject) => { holder.on("error", reject); holder.on("close", accept); });
+    const ready = new Promise((accept, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Retention row lock did not become ready")), 10000);
+      holder.stdout.on("data", data => { if (String(data).includes("RETENTION_ROW_LOCKED")) { clearTimeout(timeout); accept(); } });
+      holder.on("error", reject);
+    });
+    holder.stdin.write(`begin;select private.lock_report_locations(array['a1320000-0000-4000-8000-000000000001']::uuid[]);
+      select request_id from private.purchase_correction_results where request_id='${request}' for update;
+      select 'RETENTION_ROW_LOCKED';\n`);
+    try {
+      await ready;
+      if (run("set statement_timeout='2s'; copy (select private.compact_purchase_change_history(15,100)) to stdout;").trim() !== "5") {
+        throw new Error("Compaction must pass locked branch/result and compact the other five results");
+      }
+      if (run("copy (select private.compact_purchase_change_history(15,100)) to stdout;").trim() !== "0") {
+        throw new Error("A second compactor must leave the still-locked result alone");
+      }
+      run(`set statement_timeout='2s';select set_config('request.jwt.claim.sub','a1320000-0000-4000-8000-000000000002',false);
+        select public.approve_rubber_bill_approval_request(request_id) from private.purchase_correction_results;`);
+      if (before !== money()) throw new Error("Concurrent replay/compaction changed actual bills or cash");
+    } finally {
+      holder.stdin.end("rollback;\n");
+      if (await exited !== 0) throw new Error(holderError);
+    }
+    run("select private.cleanup_history_retention(100);");
+    if (run("copy (select count(*) from private.purchase_correction_results where history_purged_at is null) to stdout;").trim() !== "0"
+      || before !== money()) throw new Error("Existing worker did not catch up the unlocked result safely");
+    console.log("Retention concurrency: passes branch/row locks, concurrent replay, second compactor and worker catch-up without changing money.");
   }
   if (process.argv.includes("--cancellation-concurrency")) {
     const fixture = JSON.parse(run("copy (select row_to_json(r) from private.purchase_cancellation_test_race r where product='rubber') to stdout;").trim());
