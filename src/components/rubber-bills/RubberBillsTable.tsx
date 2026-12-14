@@ -141,9 +141,9 @@ export function RubberBillsTable({
                     {linkedPurchase && <details name="purchase-bill-actions" className="rounded-md border border-black/15">
                       <summary aria-label="จัดการบิล" title="จัดการบิล" className="focus-ring flex min-h-10 cursor-pointer list-none items-center px-3">🛠️ ▾</summary>
                       <div className="flex flex-col gap-2 border-t border-black/10 p-2">
-                        <button type="button" disabled={actionsDisabled} onClick={() => onEdit(bill)} className="focus-ring rounded-md border px-3 py-2 text-left disabled:opacity-45">ขอแก้ไข</button>
+                        <button type="button" disabled={actionsDisabled} onClick={() => onEdit(bill)} className="focus-ring inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md bg-amber px-3 text-sm font-semibold text-white shadow-sm hover:bg-amber/90 disabled:opacity-45">ขอแก้ไข</button>
                         <button type="button" disabled={!onRequestCancellation || deleting || bill.approvalPending || bill.syncStatus !== "synced" || retryDisabled}
-                          onClick={() => onRequestCancellation?.(bill)} className="focus-ring rounded-md border px-3 py-2 text-left text-danger disabled:opacity-45">ขอยกเลิกบิล</button>
+                          onClick={() => onRequestCancellation?.(bill)} className="focus-ring inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md bg-danger px-3 text-sm font-semibold text-white shadow-sm hover:bg-danger/90 disabled:opacity-45">ขอยกเลิกบิล</button>
                         {actionBlockReason && <p className="max-w-xs whitespace-normal text-pretty text-xs text-ink/70">{actionBlockReason}</p>}
                       </div>
                     </details>}
