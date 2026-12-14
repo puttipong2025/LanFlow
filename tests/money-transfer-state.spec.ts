@@ -7,6 +7,33 @@ import {
 } from "../src/lib/money-transfers/state";
 
 test.describe("Money transfer payment state", () => {
+  for (const [paidAmount, branchPaidAmount, transferStatus, difference] of [
+    [999.99, 0, "partial", -0.01], [1000.01, 0, "overpaid", 0.01],
+    [899.99, 100, "partial", -0.01], [900.01, 100, "overpaid", 0.01],
+  ] as const) {
+    test(`server-confirmed ${transferStatus} retains a real one-satang difference with cash ${branchPaidAmount}`, () => {
+      expect(getMoneyTransferPaymentSummary({ netAmountToPay: 1000, paidAmount,
+        branchPaidAmount, transferStatus })).toMatchObject({ status: transferStatus, difference });
+    });
+  }
+  test("a corrected zero-due transfer paid without a slip stays settled", () => {
+    expect(getMoneyTransferPaymentSummary({ netAmountToPay: 0, paidAmount: 0,
+      branchPaidAmount: 0, transferStatus: "paid" }).status).toBe("paid");
+  });
+  test("a corrected zero-payable bill remains overpaid instead of becoming an advance", () => {
+    expect(getMoneyTransferPaymentSummary({ netAmountToPay: 0, paidAmount: 4000,
+      branchPaidAmount: 0, transferStatus: "overpaid" }).status).toBe("overpaid");
+  });
+  test("recorded cash overpayment is not hidden by the branch-and-transfer status", () => {
+    expect(getMoneyTransferPaymentSummary({ netAmountToPay: 3800, paidAmount: 3000,
+      branchPaidAmount: 1000, transferStatus: "branch_and_transfer" }))
+      .toMatchObject({ status: "overpaid", difference: 200 });
+  });
+  test("a corrected transfer counts previously recorded branch cash alongside slips", () => {
+    const summary = getMoneyTransferPaymentSummary({ netAmountToPay: 4200, paidAmount: 3800,
+      branchPaidAmount: 200, transferStatus: "partial" });
+    expect(summary).toMatchObject({ amountPaid: 3800, difference: -200, status: "partial" });
+  });
   test("derives every payment status from due and paid amounts", () => {
     expect(deriveMoneyTransferStatus({ amountDue: 1_000, amountPaid: 0 })).toBe("pending");
     expect(deriveMoneyTransferStatus({ amountDue: 0, amountPaid: 500 })).toBe("advance_payment");

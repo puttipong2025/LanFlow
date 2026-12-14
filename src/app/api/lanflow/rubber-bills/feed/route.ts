@@ -38,7 +38,7 @@ function isApprovalReasonArray(value: unknown): value is string[] {
   return Array.isArray(value)
     && value.length > 0
     && value.every((reason) => (
-      reason === "price" || reason === "time" || reason === "non_current_date" || reason === "currency_correction"
+      reason === "price" || reason === "time" || reason === "non_current_date" || reason === "currency_correction" || reason === "locked_correction"
     ))
     && new Set(value).size === value.length;
 }

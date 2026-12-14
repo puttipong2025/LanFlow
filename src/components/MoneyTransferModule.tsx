@@ -41,6 +41,7 @@ import { LegacyBranchTransferDetailsModal } from "./money-transfer/LegacyBranchT
 import { MoneyTransferSourceDetailsModal } from "./money-transfer/MoneyTransferSourceDetailsModal";
 import { BranchTransferReceiptModal } from "./money-transfer/BranchTransferReceiptModal";
 import { PaymentBundleDialog } from "./money-transfer/PaymentBundleDialog";
+import { PurchaseSupplementSlipDialog } from "./money-transfer/PurchaseSupplementSlipDialog";
 import { MoneyTransferReceiptPreview, type ReceiptPreview } from "./money-transfer/MoneyTransferReceiptPreview";
 import { MoneyTransferHeaderActions } from "./money-transfer/MoneyTransferHeaderActions";
 import {
@@ -118,6 +119,7 @@ export function MoneyTransferModule({
   const [showTypeSelector, setShowTypeSelector] = useState(false);
   const [activeFormType, setActiveFormType] = useState<'customer' | 'transport' | 'branch' | 'rubber_export_work' | 'time_payroll' | null>(null);
   const [editTransfer, setEditTransfer] = useState<MoneyTransfer | null>(null);
+  const [supplementTransfer, setSupplementTransfer] = useState<{ transfer: MoneyTransfer; ownerUserId: string } | null>(null);
   const [legacyBranchTransfer, setLegacyBranchTransfer] = useState<MoneyTransfer | null>(null);
   const [deleteConfirmTransfer, setDeleteConfirmTransfer] = useState<MoneyTransfer | null>(null);
   const [deleteAlertDescription, setDeleteAlertDescription] = useState<string | null>(null);
@@ -160,8 +162,9 @@ export function MoneyTransferModule({
   useEffect(() => {
     setPage(1);
     setReceiptPreview(null);
+    setSupplementTransfer(null);
     return () => receiptPreviewRequest.current?.abort();
-  }, [locationId]);
+  }, [locationId, profile.id]);
 
   const copyToClipboard = useCallback(async (value: string, successMessage: string) => {
     try {
@@ -485,6 +488,9 @@ export function MoneyTransferModule({
         online={online} initialBundle={bundleDialog === "create" ? null : bundleDialog}
         onSaved={() => setToastMsg("บันทึกสำเร็จ")}
         onClose={() => setBundleDialog(null)} />}
+      {supplementTransfer && supplementTransfer.ownerUserId === profile.id && supplementTransfer.transfer.locationId === locationId
+        && <PurchaseSupplementSlipDialog transfer={supplementTransfer.transfer} ownerUserId={profile.id}
+          onClose={() => setSupplementTransfer(current => current === supplementTransfer ? null : current)} />}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="flex flex-wrap gap-2">
           {MONEY_TRANSFER_STATUS_FILTERS.map(([value, label]) => (
@@ -558,7 +564,7 @@ export function MoneyTransferModule({
                   const displayedStatus = t.virtualStatus ?? summary.status;
                   const isReceivedBranchTransfer = displayedStatus === "branch_received";
                   const amountToCopy = summary.status === "partial"
-                    ? Math.max(summary.amountDue - summary.amountPaid, 0)
+                    ? Math.max(summary.amountDue - summary.amountPaid - (t.branchPaidAmount ?? 0), 0)
                     : summary.amountDue;
                   const formattedAmountToCopy = MONEY_TRANSFER_AMOUNT_FORMATTER.format(amountToCopy);
 
@@ -591,6 +597,12 @@ export function MoneyTransferModule({
                           >
                             {t.isPaymentBundle ? <Eye size={16} /> : <Edit3 size={16} />}
                             {t.isPaymentBundle ? "ดูชุด" : "แก้"}
+                          </button>
+                        )}
+                        {t.reportLockNo && summary.status === "partial" && t.transferType === "customer" && (
+                          <button type="button" disabled={!online} onClick={() => setSupplementTransfer({ transfer: t, ownerUserId: profile.id })}
+                            className="focus-ring inline-flex h-10 items-center rounded-md bg-commit px-3 text-xs font-semibold text-white disabled:opacity-40">
+                            เพิ่มสลิปจ่ายส่วนต่าง
                           </button>
                         )}
                         {!t.isPaymentBundle && t.transferType !== "rubber_export_work" && t.transferType !== "time_payroll"

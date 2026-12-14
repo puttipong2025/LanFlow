@@ -295,6 +295,252 @@ end $$;
 ALTER FUNCTION "private"."apply_currency_payment"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."purchase_product"() RETURNS "text"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare p text; j private.rubber_queue_jobs;
+begin
+  j:=private.rubber_execution_job();
+  if j.command_id is not null then
+    if j.action in ('approve','cancel') then
+      select product_type into p from public.rubber_bill_approval_requests where id=j.target_request_id;
+    else p:=j.product_type; end if;
+  else
+    p:=nullif(current_setting('lanflow.purchase_product',true),'');
+    if p is null then p:=nullif(current_setting('request.headers',true),'')::jsonb->>'x-lanflow-product'; end if;
+  end if;
+  p:=coalesce(p,'rubber');
+  if p not in ('rubber','cassava','dried_cassava') then raise exception 'PURCHASE_PRODUCT_INVALID'; end if;
+  return p;
+end $$;
+
+
+ALTER FUNCTION "private"."purchase_product"() OWNER TO "postgres";
+
+SET default_tablespace = '';
+
+SET default_table_access_method = "heap";
+
+
+CREATE TABLE IF NOT EXISTS "public"."rubber_bills" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "client_temp_id" "text",
+    "local_bill_no" "text" NOT NULL,
+    "server_bill_no" "text",
+    "idempotency_key" "text",
+    "sync_status" "public"."sync_status" DEFAULT 'pending'::"public"."sync_status" NOT NULL,
+    "record_status" "public"."record_status" DEFAULT 'active'::"public"."record_status" NOT NULL,
+    "location_id" "uuid" NOT NULL,
+    "bill_no" "text" NOT NULL,
+    "bill_date" "date" NOT NULL,
+    "customer_id" "uuid",
+    "customer_name" "text",
+    "bill_type" "text" NOT NULL,
+    "deduct_weight" numeric(12,2) DEFAULT 0 NOT NULL,
+    "weight" numeric(12,2) DEFAULT 0 NOT NULL,
+    "rubber_value" numeric(14,4) DEFAULT 0 NOT NULL,
+    "average_price" numeric(12,2) DEFAULT 0 NOT NULL,
+    "deduction_total" numeric(12,2) DEFAULT 0 NOT NULL,
+    "net_total" numeric(12,2) DEFAULT 0 NOT NULL,
+    "acid_pack_count" numeric(12,2) DEFAULT 0 NOT NULL,
+    "locked_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "client_recorded_at" timestamp with time zone,
+    "client_created_at" timestamp with time zone,
+    "server_received_at" timestamp with time zone,
+    "revision_no" integer DEFAULT 0 NOT NULL,
+    "deleted_at" timestamp with time zone,
+    "deleted_by_name" "text",
+    "deleted_by_phone" "text",
+    "created_by_user_id" "uuid" NOT NULL,
+    "created_by_name" "text" NOT NULL,
+    "created_by_phone" "text" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "configured_price_snapshot" numeric(12,2),
+    "approval_state" "text" DEFAULT 'not_required'::"text" NOT NULL,
+    "approved_by_name" "text",
+    "approval_revision_no" integer,
+    "net_weight" numeric(12,2) GENERATED ALWAYS AS ("trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) STORED,
+    "net_rubber_value" numeric(14,2) GENERATED ALWAYS AS (
+CASE
+    WHEN ("weight" > (0)::numeric) THEN
+    CASE
+        WHEN ("formula_version" >= 2) THEN "floor"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"))
+        ELSE "round"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"), 2)
+    END
+    ELSE (0)::numeric
+END) STORED,
+    "payable_before_rounding" numeric(14,2) GENERATED ALWAYS AS (GREATEST((
+CASE
+    WHEN ("weight" > (0)::numeric) THEN
+    CASE
+        WHEN ("formula_version" >= 2) THEN "floor"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"))
+        ELSE "round"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"), 2)
+    END
+    ELSE (0)::numeric
+END - "deduction_total"), (0)::numeric)) STORED,
+    "source_rubber_export_id" "uuid",
+    "source_export_no" "text",
+    "received_at" timestamp with time zone,
+    "received_age_hours" numeric(14,6),
+    "received_age_is_estimated" boolean,
+    "evidence_completion_id" "uuid",
+    "evidence_manual_correction_count" integer DEFAULT 0 NOT NULL,
+    "formula_version" smallint DEFAULT 1 NOT NULL,
+    "input_method" "text" DEFAULT 'manual'::"text" NOT NULL,
+    "ocr_source_id" "uuid",
+    "ocr_image_sha256" "text",
+    "has_ocr_source_image" boolean GENERATED ALWAYS AS (("ocr_source_id" IS NOT NULL)) STORED,
+    "central_price_snapshot" numeric(12,2),
+    "price_allowance_snapshot" numeric(12,2),
+    "effective_price_cap_snapshot" numeric(12,2),
+    "price_rule_revision_snapshot" bigint,
+    "rubber_price_rule_source" "text",
+    "last_submission_fingerprint" "text",
+    "price_adjustment_target" numeric(14,2) DEFAULT 0 NOT NULL,
+    "numbering_metadata" "jsonb",
+    "product_type" "text" DEFAULT "private"."purchase_product"() NOT NULL,
+    "currency_payment" "jsonb",
+    CONSTRAINT "rubber_bills_allowance_snapshot_check" CHECK ((("price_allowance_snapshot" IS NULL) OR ("price_allowance_snapshot" >= (0)::numeric))),
+    CONSTRAINT "rubber_bills_approval_revision_shape_check" CHECK (((("approval_state" = 'not_required'::"text") AND ("approved_by_name" IS NULL) AND ("approval_revision_no" IS NULL)) OR (("approval_state" = 'approved'::"text") AND ("approved_by_name" IS NOT NULL) AND ("approval_revision_no" = "revision_no")))),
+    CONSTRAINT "rubber_bills_approval_state_check" CHECK (("approval_state" = ANY (ARRAY['not_required'::"text", 'approved'::"text"]))),
+    CONSTRAINT "rubber_bills_branch_price_adjustment_target_check" CHECK ((("source_export_no" IS NULL) OR ("price_adjustment_target" = (0)::numeric))),
+    CONSTRAINT "rubber_bills_branch_receipt_shape_check" CHECK (((("source_rubber_export_id" IS NULL) AND ("source_export_no" IS NULL) AND ("received_at" IS NULL) AND ("received_age_hours" IS NULL) AND ("received_age_is_estimated" IS NULL)) OR ((NULLIF("btrim"("source_export_no"), ''::"text") IS NOT NULL) AND ("received_at" IS NOT NULL) AND ("received_age_hours" IS NOT NULL) AND ("received_age_hours" >= (0)::numeric) AND ("received_age_is_estimated" IS NOT NULL) AND ("net_total" = (0)::numeric) AND ("rubber_value" > (0)::numeric) AND ("deduction_total" = "net_rubber_value") AND (("source_rubber_export_id" IS NOT NULL) OR ("record_status" = 'deleted'::"public"."record_status"))))),
+    CONSTRAINT "rubber_bills_cap_snapshot_check" CHECK ((("effective_price_cap_snapshot" IS NULL) OR ("effective_price_cap_snapshot" > (0)::numeric))),
+    CONSTRAINT "rubber_bills_central_snapshot_check" CHECK ((("central_price_snapshot" IS NULL) OR ("central_price_snapshot" > (0)::numeric))),
+    CONSTRAINT "rubber_bills_configured_price_snapshot_check" CHECK ((("configured_price_snapshot" IS NULL) OR ("configured_price_snapshot" >= (0)::numeric))),
+    CONSTRAINT "rubber_bills_deduct_weight_range_check" CHECK ((("deduct_weight" >= (0)::numeric) AND ("deduct_weight" < "weight"))),
+    CONSTRAINT "rubber_bills_evidence_manual_correction_count_nonnegative" CHECK (("evidence_manual_correction_count" >= 0)),
+    CONSTRAINT "rubber_bills_formula_version_check" CHECK (("formula_version" = ANY (ARRAY[1, 2]))),
+    CONSTRAINT "rubber_bills_input_method_check" CHECK (("input_method" = ANY (ARRAY['manual'::"text", 'ocr'::"text"]))),
+    CONSTRAINT "rubber_bills_last_submission_fingerprint_check" CHECK ((("last_submission_fingerprint" IS NULL) OR ("last_submission_fingerprint" ~ '^[0-9a-f]{64}$'::"text"))),
+    CONSTRAINT "rubber_bills_money_values_nonnegative_check" CHECK ((("rubber_value" >= (0)::numeric) AND ("average_price" >= (0)::numeric) AND ("deduction_total" >= (0)::numeric) AND ("net_total" >= (0)::numeric))),
+    CONSTRAINT "rubber_bills_net_total_formula_check" CHECK (("net_total" = "floor"("payable_before_rounding"))),
+    CONSTRAINT "rubber_bills_net_total_whole_baht_check" CHECK (("net_total" = "trunc"("net_total"))),
+    CONSTRAINT "rubber_bills_ocr_hash_check" CHECK ((("ocr_image_sha256" IS NULL) OR (("ocr_image_sha256" = "lower"("ocr_image_sha256")) AND ("ocr_image_sha256" ~ '^[0-9a-f]{64}$'::"text")))),
+    CONSTRAINT "rubber_bills_ocr_shape_check" CHECK (((("input_method" = 'manual'::"text") AND ("ocr_source_id" IS NULL) AND ("ocr_image_sha256" IS NULL)) OR (("input_method" = 'ocr'::"text") AND ("ocr_source_id" IS NOT NULL) AND ("ocr_image_sha256" IS NOT NULL)))),
+    CONSTRAINT "rubber_bills_price_adjustment_target_nonnegative_check" CHECK (("price_adjustment_target" >= (0)::numeric)),
+    CONSTRAINT "rubber_bills_product_type_check" CHECK (("product_type" = ANY (ARRAY['rubber'::"text", 'cassava'::"text", 'dried_cassava'::"text"]))),
+    CONSTRAINT "rubber_bills_rule_source_check" CHECK ((("rubber_price_rule_source" IS NULL) OR ("rubber_price_rule_source" = ANY (ARRAY['group'::"text", 'ungrouped'::"text"])))),
+    CONSTRAINT "rubber_bills_weight_positive_check" CHECK (("weight" > (0)::numeric))
+);
+
+
+ALTER TABLE "public"."rubber_bills" OWNER TO "postgres";
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."deduct_weight" IS 'Single bill-level weight deduction entered by the user.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."weight" IS 'Sum of weigh-row net weights before the single bill-level weight deduction.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."rubber_value" IS 'Exact weigh-row value total before applying the bill-level weight proportion.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."deduction_total" IS 'Money deductions only (stock and debt); excludes the bill-level weight deduction.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."net_total" IS 'Actual customer payable amount floored to whole baht.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."net_weight" IS 'Bill net weight: total weigh-row weight minus the bill-level weight deduction.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."net_rubber_value" IS 'Rubber value after the bill net-weight proportion: v1 rounds half-up to 2 decimals; v2 floors to whole baht.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."payable_before_rounding" IS 'Versioned rubber value minus money deductions before final whole-baht flooring.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."received_age_hours" IS 'Weighted average age at received_at, including verified-to-received transit time.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."evidence_completion_id" IS 'Opaque owner UUID for first-completer-wins device-local weight evidence; no image or OCR data.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."formula_version" IS '1 preserves the historical two-decimal formula; 2 floors calculated line values and rubber value to whole baht.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."input_method" IS 'How the Rubber Bill draft was initiated: manual or OCR.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."has_ocr_source_image" IS 'Safe browser projection; private OCR provenance is never returned.';
+
+
+
+COMMENT ON COLUMN "public"."rubber_bills"."price_adjustment_target" IS 'Latest user-entered target converted into item prices; receipt metadata only and never added to bill totals.';
+
+
+
+CREATE OR REPLACE FUNCTION "private"."apply_purchase_cash_difference"("request" "uuid", "bill" "public"."rubber_bills") RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare settlement_currency text; target numeric; paid numeric; difference numeric; entry uuid;
+  actor public.profiles; payment jsonb; base numeric; rate numeric;
+  previous_payment_context text:=current_setting('app.currency_payment_payload',true);
+begin
+  select * into actor from public.profiles where id=private.rubber_execution_actor();
+  foreach settlement_currency in array array['baht','kip'] loop
+    target := case when settlement_currency='baht' then coalesce((bill.currency_payment->>'baht')::numeric,bill.net_total)
+      else coalesce((bill.currency_payment->>'kip')::numeric,0) end;
+    select case when settlement_currency='baht' then b.baht else b.kip end
+      + coalesce((select sum(s.amount) from private.purchase_correction_settlements s
+          where s.bill_id=b.bill_id and s.currency=settlement_currency),0)
+    into paid from private.purchase_cash_baselines b where b.bill_id=bill.id;
+    difference := target-paid;
+    if difference=0 then continue; end if;
+    payment := null;
+    base := abs(difference);
+    if settlement_currency='kip' then
+      rate := (bill.currency_payment->>'rate')::numeric;
+      base := round(abs(difference)/rate,2);
+      payment := jsonb_build_object('kind','direct','mode','kip','baht',0,'kip',abs(difference),
+        'rate',rate,'rateRevision',bill.currency_payment->'rateRevision',
+        'kipBeforeRounding',abs(difference),'roundingDifference',0);
+    end if;
+    perform set_config('app.currency_payment_payload',(jsonb_build_object(
+      'clientTempId','purchase-correction:'||request||':'||settlement_currency,
+      'operation','create') || case when payment is null then '{}'::jsonb
+        else jsonb_build_object('currencyPayment',payment) end)::text,true);
+    insert into public.income_expense(client_temp_id,local_bill_no,server_bill_no,idempotency_key,
+      sync_status,record_status,location_id,type,number,tx_date,title,cost,bill_option,
+      created_by_user_id,created_by_name,created_by_phone,server_received_at,revision_no,currency_payment)
+    values('purchase-correction:'||request||':'||settlement_currency,'ADJ-'||request||'-'||settlement_currency,
+      'ADJ-'||request||'-'||settlement_currency,'purchase-correction:'||request||':'||settlement_currency,
+      'synced','active',bill.location_id,
+      case when difference>0 then 'expense'::public.transaction_type else 'income'::public.transaction_type end,
+      'ADJ-'||left(request::text,8),(clock_timestamp() at time zone 'Asia/Bangkok')::date,
+      case when difference>0 then 'จ่ายเพิ่มจากแก้บิล ' else 'รับคืนจากแก้บิล ' end
+        ||coalesce(bill.server_bill_no,bill.local_bill_no),base,
+      case when difference>0 then 'ค่าใช้จ่าย' else 'รายรับ' end,
+      actor.id,actor.name,actor.phone,clock_timestamp(),1,payment) returning id into entry;
+    insert into private.purchase_correction_settlements values(request,settlement_currency,bill.id,difference,entry);
+    perform set_config('app.currency_payment_payload',coalesce(previous_payment_context,''),true);
+  end loop;
+exception when others then
+  perform set_config('app.currency_payment_payload',coalesce(previous_payment_context,''),true);
+  raise;
+end $$;
+
+
+ALTER FUNCTION "private"."apply_purchase_cash_difference"("request" "uuid", "bill" "public"."rubber_bills") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean DEFAULT false, "p_audit_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -1862,7 +2108,8 @@ CREATE OR REPLACE FUNCTION "private"."calculate_dashboard_summary_before_currenc
       ie.type::text as direction,
       ie.cost as amount,
       true as affects_balance,
-      ie.type = 'expense' as operating_expense,
+      (ie.type = 'expense' and not exists(select 1 from private.purchase_correction_settlements settlement
+        where settlement.income_expense_id=ie.id)) as operating_expense,
       ie.tx_date as business_date
     from public.income_expense ie
     where ie.location_id = p_location_id
@@ -1900,7 +2147,11 @@ CREATE OR REPLACE FUNCTION "private"."calculate_dashboard_summary_before_currenc
       (mt.created_at at time zone 'Asia/Bangkok')::date
     from public.money_transfers mt
     where mt.transfer_type = 'customer'
-      and mt.transfer_status = 'branch_and_transfer'
+      and (mt.transfer_status = 'branch_and_transfer' or exists(select 1 from private.purchase_transfer_report_evidence ev where ev.transfer_id=mt.id)
+        or exists(select 1 from public.money_transfer_items affected
+          join private.purchase_correction_results corrected on corrected.bill_id=affected.source_id
+          where affected.source_type='rubber_bill' and (affected.transfer_id=mt.id or affected.transfer_id in
+            (select child.id from public.money_transfers child where child.bundle_parent_id=mt.id))))
       and mt.location_id = p_location_id
       and mt.record_status <> 'deleted'
       and mt.branch_paid_amount > 0
@@ -2770,6 +3021,28 @@ end $$;
 ALTER FUNCTION "private"."capture_income_create_approval_outcome"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."capture_locked_purchase_request"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  if tg_op='INSERT' then
+    new.locked_correction := new.operation='update' and private.purchase_bill_locked(new.bill_id);
+    if new.locked_correction then
+      new.original_payload := new.original_payload||jsonb_build_object('netWeight',
+        (select b.net_weight from public.rubber_bills b where b.id=new.bill_id));
+    end if;
+  end if;
+  if new.locked_correction and not private.rubber_actor_manager() then
+    raise exception 'PURCHASE_CORRECTION_FORBIDDEN: ต้องเป็น Super Admin หรือ System Manager';
+  end if;
+  return new;
+end $$;
+
+
+ALTER FUNCTION "private"."capture_locked_purchase_request"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."capture_money_history_creator"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -3282,6 +3555,8 @@ declare
   cutoff_at timestamptz;
   after_at timestamptz;
   after_id uuid;
+  last_at timestamptz;
+  last_id uuid;
   candidate record;
   locked public.rubber_export_payment_cancel_requests;
   deleted bigint := 0;
@@ -3308,8 +3583,8 @@ begin
       decided_at,id limit p_batch_size
   loop
     -- Advance even if contested, so a later tick can reach another branch.
-    insert into private.rex_payment_cancel_retention_scan values(true,candidate.decided_at,candidate.id)
-      on conflict(singleton) do update set after_decided_at=excluded.after_decided_at,after_id=excluded.after_id;
+    last_at:=candidate.decided_at;
+    last_id:=candidate.id;
     if not pg_try_advisory_xact_lock(hashtextextended(candidate.location_id::text,0)) then continue; end if;
     select * into locked from public.rubber_export_payment_cancel_requests
       where id=candidate.id for update skip locked;
@@ -3323,6 +3598,10 @@ begin
     deleted := deleted+affected;
     perform set_config('app.rex_cancel_history_cleanup',coalesce(previous,''),true);
   end loop;
+  if last_id is not null then
+    insert into private.rex_payment_cancel_retention_scan values(true,last_at,last_id)
+      on conflict(singleton) do update set after_decided_at=excluded.after_decided_at,after_id=excluded.after_id;
+  end if;
   return deleted;
 end $$;
 
@@ -4716,7 +4995,11 @@ begin
       from public.money_transfers mt
       where mt.id = p_source_id
         and mt.transfer_type = 'customer'
-        and mt.transfer_status = 'branch_and_transfer'
+        and (mt.transfer_status = 'branch_and_transfer' or exists(select 1 from private.purchase_transfer_report_evidence ev where ev.transfer_id=mt.id)
+        or exists(select 1 from public.money_transfer_items affected
+          join private.purchase_correction_results corrected on corrected.bill_id=affected.source_id
+          where affected.source_type='rubber_bill' and (affected.transfer_id=mt.id or affected.transfer_id in
+            (select child.id from public.money_transfers child where child.bundle_parent_id=mt.id))))
         and mt.record_status <> 'deleted'
         and mt.branch_paid_amount > 0
     ) candidates;
@@ -5654,7 +5937,7 @@ CREATE OR REPLACE FUNCTION "private"."guard_branch_receipt_bill"() RETURNS "trig
     SET "search_path" TO ''
     AS $$
 begin
-  if old.source_rubber_export_id is null then
+  if private.purchase_correction_allowed('rubber_bill',old.id) then if tg_op='DELETE' then return old; end if; return new; end if;  if old.source_rubber_export_id is null then
     return new;
   end if;
 
@@ -5813,7 +6096,7 @@ declare
   v_transfer_id uuid := case when tg_op = 'DELETE' then old.transfer_id else new.transfer_id end;
   v_transfer public.money_transfers;
 begin
-  select * into v_transfer from public.money_transfers where id = v_transfer_id;
+ if tg_op='INSERT' and private.purchase_correction_allowed('money_transfer',new.transfer_id) then return new; end if;  select * into v_transfer from public.money_transfers where id = v_transfer_id;
   if v_transfer.id is not null
     and (v_transfer.is_payment_bundle or v_transfer.bundle_parent_id is not null)
     and not private.payment_bundle_mutation_enabled() then
@@ -5835,7 +6118,7 @@ declare
   v_parent public.money_transfers;
   v_report_no text;
 begin
-  if tg_op = 'DELETE' then
+ if tg_op='UPDATE' and private.purchase_correction_allowed('money_transfer',old.id) then return new; end if;  if tg_op = 'DELETE' then
     if (old.is_payment_bundle or old.bundle_parent_id is not null)
       and not private.payment_bundle_mutation_enabled() then
       v_report_no := private.active_transfer_report_no(coalesce(old.bundle_parent_id, old.id));
@@ -5925,7 +6208,12 @@ CREATE OR REPLACE FUNCTION "private"."guard_pending_rubber_bill_relation"() RETU
 declare
   v_bill_id uuid;
 begin
-  if tg_table_name = 'report_items' then
+ if tg_table_name='money_transfer_items' and tg_op='UPDATE' then
+       if old.id=new.id and old.transfer_id=new.transfer_id and old.source_id=new.source_id
+       and old.source_type=new.source_type and new.source_type='rubber_bill'
+       and private.purchase_correction_allowed('rubber_bill',new.source_id)
+       and private.purchase_correction_allowed('money_transfer',new.transfer_id) then return new; end if;
+     end if;  if tg_table_name = 'report_items' then
     if new.entity_type <> 'rubber_bill' or new.active <> true then return new; end if;
     v_bill_id := new.entity_id;
   else
@@ -6053,6 +6341,22 @@ end $$;
 
 
 ALTER FUNCTION "private"."guard_purchase_product"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."guard_purchase_settlement"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  if exists(select 1 from private.purchase_correction_settlements where income_expense_id=old.id) then
+    raise exception 'PURCHASE_SETTLEMENT_LOCKED: แก้ส่วนต่างผ่านบิลรับซื้อต้นทาง';
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end $$;
+
+
+ALTER FUNCTION "private"."guard_purchase_settlement"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."guard_purchase_ui_fields"() RETURNS "trigger"
@@ -6197,7 +6501,7 @@ declare
   v_report_no text;
   v_remaining_cap numeric;
 begin
-  if tg_table_name = 'rubber_exports' and tg_op = 'UPDATE'
+  if private.purchase_correction_allowed(tg_argv[0],old.id) and tg_op='UPDATE' then if tg_op='DELETE' then return old; end if; return new; end if;  if tg_table_name = 'rubber_exports' and tg_op = 'UPDATE'
      and (to_jsonb(new) - 'sold_out_at' - 'sold_out_by_user_id' - 'sold_out_by_name')
        = (to_jsonb(old) - 'sold_out_at' - 'sold_out_by_user_id' - 'sold_out_by_name') then
     return new;
@@ -6256,7 +6560,7 @@ CREATE OR REPLACE FUNCTION "private"."guard_reported_money_transfer"() RETURNS "
 declare
   v_report_no text;
 begin
-  v_report_no := private.active_transfer_report_no(
+  if private.purchase_correction_allowed('money_transfer',old.id) and tg_op='UPDATE' then if tg_op='DELETE' then return old; end if; return new; end if;  v_report_no := private.active_transfer_report_no(
     case when tg_op = 'DELETE' then old.id else new.id end
   );
 
@@ -6287,7 +6591,7 @@ declare
   v_bill_id uuid := case when tg_op = 'DELETE' then old.bill_id else new.bill_id end;
   v_report_no text;
 begin
-  v_report_no := private.active_report_no('rubber_bill', v_bill_id);
+  if private.purchase_correction_allowed('rubber_bill',v_bill_id) then if tg_op='DELETE' then return old; end if; return new; end if;  v_report_no := private.active_report_no('rubber_bill', v_bill_id);
   if v_report_no is not null then
     perform private.raise_report_lock(v_report_no);
   end if;
@@ -6310,7 +6614,7 @@ declare
 begin
   v_transfer_id := case when tg_op = 'DELETE' then old.transfer_id else new.transfer_id end;
   v_report_no := private.active_transfer_report_no(v_transfer_id);
-  if v_report_no is not null then
+  if v_report_no is not null and not (tg_op='INSERT' and private.purchase_correction_allowed('money_transfer',v_transfer_id)) then
     perform private.raise_report_lock(v_report_no);
   end if;
   if tg_op = 'DELETE' then return old; end if;
@@ -6337,12 +6641,12 @@ begin
   v_source_id := case when tg_op = 'DELETE' then old.source_id else new.source_id end;
 
   v_report_no := private.active_transfer_report_no(v_transfer_id);
-  if v_report_no is not null then
+  if v_report_no is not null and not private.purchase_correction_allowed('money_transfer',v_transfer_id) then
     perform private.raise_report_lock(v_report_no);
   end if;
 
   v_report_no := private.active_report_no(v_source_type, v_source_id);
-  if v_report_no is not null then
+  if v_report_no is not null and not private.purchase_correction_allowed('money_transfer',v_transfer_id) then
     perform private.raise_report_lock(v_report_no);
   end if;
 
@@ -6382,7 +6686,7 @@ declare
   v_reverting boolean;
   v_receipt_no text;
 begin
-  if old.status = 'verified' and new.status = 'verified'
+  if private.purchase_correction_allowed('rubber_export',old.id) then if tg_op='DELETE' then return old; end if; return new; end if;  if old.status = 'verified' and new.status = 'verified'
     and (to_jsonb(new) - array['current_weight', 'weight_loss_percent'])
       is not distinct from (to_jsonb(old) - array['current_weight', 'weight_loss_percent'])
     and exists (select 1 from private.rubber_export_weight_context c
@@ -6487,7 +6791,7 @@ CREATE OR REPLACE FUNCTION "private"."guard_rubber_export_work_transfer"() RETUR
 declare
   v_export public.rubber_exports;
 begin
-  if tg_op = 'UPDATE' and old.transfer_type = 'rubber_export_work' and not old.is_payment_bundle then
+ if tg_op='UPDATE' and old.transfer_type='customer' and private.purchase_correction_allowed('money_transfer',old.id) then return new; end if;  if tg_op = 'UPDATE' and old.transfer_type = 'rubber_export_work' and not old.is_payment_bundle then
     if new.record_status <> 'active'
       or (to_jsonb(new) - array['transfer_status', 'revision_no', 'updated_at', 'bundle_parent_id'])
          is distinct from
@@ -6969,11 +7273,11 @@ begin
     select currency_payment into p from public.income_expense where id=p_source_id and location_id=p_location_id;
     if p is not null then result:=result||jsonb_build_object('currencyPayment',p,'cashEffects',private.currency_effects(p,(result->>'cost')::numeric,result->>'type')); end if;
   elsif p_source_kind in ('rubber_daily','cassava_daily','dried_cassava_daily') then
-    select jsonb_build_object('incomeBaht',0,'incomeKip',0,'expenseBaht',coalesce(sum(coalesce((b.currency_payment->>'baht')::numeric,b.net_total)),0),
-      'expenseKip',coalesce(sum((b.currency_payment->>'kip')::numeric),0)) into effects
+    select jsonb_build_object('incomeBaht',0,'incomeKip',0,'expenseBaht',coalesce(sum(coalesce((select p.baht from private.purchase_cash_baselines p where p.bill_id=b.id),(b.currency_payment->>'baht')::numeric,b.net_total)),0),
+      'expenseKip',coalesce(sum(coalesce((select p.kip from private.purchase_cash_baselines p where p.bill_id=b.id),(b.currency_payment->>'kip')::numeric)),0)) into effects
     from public.rubber_bills b where b.location_id=p_location_id and b.bill_date=p_source_date and b.record_status='active'
       and b.product_type=case when p_source_kind='cassava_daily' then 'cassava' when p_source_kind='dried_cassava_daily' then 'dried_cassava' else 'rubber' end
-      and private.rubber_bill_is_payable(b.id) and not exists(select 1 from public.money_transfer_items i where i.source_type='rubber_bill' and i.source_id=b.id);
+      and ((private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id)) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id)) and not exists(select 1 from public.money_transfer_items i where i.source_type='rubber_bill' and i.source_id=b.id);
     result:=result||jsonb_build_object('cashEffects',effects);
   end if;
   return result;
@@ -7215,8 +7519,8 @@ begin
     )) into v_result
     from public.rubber_bills b
     where b.product_type=case when p_source_kind='dried_cassava_daily' then 'dried_cassava' when p_source_kind='cassava_daily' then 'cassava' else 'rubber' end and b.location_id = p_location_id and b.bill_date = p_source_date
-      and b.record_status = 'active' and b.net_total > 0
-      and private.rubber_bill_is_payable(b.id)
+      and b.record_status = 'active' and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
+      and (private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
       and not exists (select 1 from public.money_transfer_items i
         where i.source_type = 'rubber_bill' and i.source_id = b.id);
   end if;
@@ -7899,10 +8203,6 @@ $$;
 
 ALTER FUNCTION "private"."lock_report_locations"("p_location_ids" "uuid"[]) OWNER TO "postgres";
 
-SET default_tablespace = '';
-
-SET default_table_access_method = "heap";
-
 
 CREATE TABLE IF NOT EXISTS "public"."rubber_export_payments" (
     "export_id" "uuid" NOT NULL,
@@ -8548,24 +8848,28 @@ begin
   if v_bundle.id is null then return null; end if;
 
   with children as (
-    select child.id, child.created_at, child.net_amount_to_pay,
+    select child.id, child.created_at, child.net_amount_to_pay, child.branch_paid_amount,
       coalesce((select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id), 0) child_paid
     from public.money_transfers child
     where child.bundle_parent_id = p_bundle_id and child.record_status = 'active'
   )
   select count(*)::integer, coalesce(sum(net_amount_to_pay), 0),
     coalesce(sum(child_paid), 0),
-    coalesce(sum(greatest(net_amount_to_pay - child_paid, 0)), 0)
+    coalesce(sum(greatest(net_amount_to_pay - child_paid - coalesce(branch_paid_amount,0), 0)), 0)
   into v_child_count, v_original, v_child_paid, v_due
   from children;
 
   select coalesce(sum(amount), 0) into v_bundle_paid
   from public.money_transfer_slips where transfer_id = p_bundle_id;
   v_allocated := least(v_bundle_paid, v_due);
-  v_overpayment := greatest(v_bundle_paid - v_due, 0);
+  v_overpayment := greatest(v_bundle_paid + coalesce(v_bundle.branch_paid_amount,0) - v_due, 0);
   v_remaining := greatest(v_due - v_bundle_paid - coalesce(v_bundle.branch_paid_amount, 0), 0);
   v_status := case
-    when v_bundle_paid <= 0 then 'pending'
+ when v_bundle_paid + coalesce(v_bundle.branch_paid_amount,0) > v_due then 'overpaid'
+        when v_bundle_paid + coalesce(v_bundle.branch_paid_amount,0) = v_due
+          and coalesce(v_bundle.branch_paid_amount,0)>0 then 'branch_and_transfer'
+        when v_bundle_paid + coalesce(v_bundle.branch_paid_amount,0)>0 and v_bundle_paid=0 then 'partial'
+           when v_bundle_paid <= 0 then 'pending'
     when v_bundle_paid < v_due and v_bundle.transfer_type = 'customer'
       and coalesce(v_bundle.branch_paid_amount, 0) >= v_due - v_bundle_paid then 'branch_and_transfer'
     when v_bundle_paid < v_due then 'partial'
@@ -8575,7 +8879,7 @@ begin
 
   with children as (
     select child.id, child.created_at,
-      greatest(child.net_amount_to_pay - coalesce((
+      greatest(child.net_amount_to_pay - coalesce(child.branch_paid_amount,0) - coalesce((
         select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id
       ), 0), 0) outstanding
     from public.money_transfers child
@@ -9352,8 +9656,8 @@ begin
             code:='BILL_ALREADY_DELETED'; terminal:=true;
           elsif j.action in ('update','delete') and bill.id is not null and
             (bill.revision_no is distinct from (j.payload->>'expectedRevisionNo')::integer
-              or private.active_report_no('rubber_bill',bill.id) is not null
-              or private.rubber_bill_has_active_transfer(bill.id)) then
+              or (private.active_report_no('rubber_bill',bill.id) is not null and (j.action<>'update' or not private.rubber_actor_manager()))
+              or (private.rubber_bill_has_active_transfer(bill.id) and (j.action<>'update' or not private.rubber_actor_manager()))) then
             code:='BILL_CHANGED_OR_LOCKED'; terminal:=true;
           else
             r:=public.sync_rubber_bill(j.payload);
@@ -9398,12 +9702,17 @@ begin
           where location_id=j.location_id and client_temp_id=j.client_temp_id)
           and coalesce(r->>'errorMessage',message) ~ '^(ข้อมูลตัวเลขในบิลยางไม่ถูกต้อง|วันที่บิลไม่ถูกต้อง|ราคายางต้อง|Invalid bill|Invalid item|น้ำหนัก|ราคา|Customer not found|deductWeight must|รายการหักสินค้า|ไม่พบสินค้าในสต็อก|สต็อกสินค้าไม่พอ)' then
           next_state:='correction_required'; code:='CORRECTION_REQUIRED';
-        elsif message like 'APPROVAL_PRICE_LIMIT_EXCEEDED:%' then terminal:=true; code:='APPROVAL_PRICE_LIMIT_EXCEEDED';
+        elsif j.action='approve' and message like 'PURCHASE_CORRECTION_WEIGHT:%' then
+       terminal:=true; code:='PURCHASE_CORRECTION_WEIGHT';
+     elsif message like 'PURCHASE_CORRECTION_FORBIDDEN%' then
+       next_state:='paused'; code:='ACTOR_PERMISSION_PAUSED';
+     elsif message like 'APPROVAL_PRICE_LIMIT_EXCEEDED:%' then terminal:=true; code:='APPROVAL_PRICE_LIMIT_EXCEEDED';
      else code:='RETRY_REQUIRED'; end if;
     end;
     if terminal then
       if not coalesce(successful,false) then
-        r:=jsonb_build_object('status','discarded','operation',j.action,'clientTempId',j.client_temp_id,'errorCode',code);
+        r:=jsonb_build_object('status','discarded','operation',j.action,'clientTempId',j.client_temp_id,'errorCode',code) || case when code='PURCHASE_CORRECTION_WEIGHT'
+      then jsonb_build_object('errorMessage',message) else '{}'::jsonb end;
       end if;
       r:=r||jsonb_build_object('commandId',j.command_id);
     else r:=null; end if;
@@ -9441,6 +9750,32 @@ end $$;
 
 
 ALTER FUNCTION "private"."propagate_purchase_global_controls"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."purchase_bill_locked"("bill" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select private.active_report_no('rubber_bill',bill) is not null
+    or private.rubber_bill_has_active_transfer(bill)
+    or exists(select 1 from public.rubber_export_items where source_bill_id=bill and active)
+$$;
+
+
+ALTER FUNCTION "private"."purchase_bill_locked"("bill" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."purchase_correction_allowed"("kind" "text", "entity" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select exists(select 1 from private.purchase_correction_context
+    where backend_pid=pg_backend_pid() and transaction_id=txid_current()
+      and entity_type=kind and entity_id=entity)
+$$;
+
+
+ALTER FUNCTION "private"."purchase_correction_allowed"("kind" "text", "entity" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."purchase_daily_source_id"("p_product" "text", "p_date" "date") RETURNS "text"
@@ -9723,30 +10058,6 @@ $$;
 
 
 ALTER FUNCTION "private"."purchase_dashboard_metrics"("p_location_id" "uuid", "p_product" "text") OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "private"."purchase_product"() RETURNS "text"
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare p text; j private.rubber_queue_jobs;
-begin
-  j:=private.rubber_execution_job();
-  if j.command_id is not null then
-    if j.action in ('approve','cancel') then
-      select product_type into p from public.rubber_bill_approval_requests where id=j.target_request_id;
-    else p:=j.product_type; end if;
-  else
-    p:=nullif(current_setting('lanflow.purchase_product',true),'');
-    if p is null then p:=nullif(current_setting('request.headers',true),'')::jsonb->>'x-lanflow-product'; end if;
-  end if;
-  p:=coalesce(p,'rubber');
-  if p not in ('rubber','cassava','dried_cassava') then raise exception 'PURCHASE_PRODUCT_INVALID'; end if;
-  return p;
-end $$;
-
-
-ALTER FUNCTION "private"."purchase_product"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."raise_report_lock"("p_report_no" "text") RETURNS "void"
@@ -10777,7 +11088,7 @@ CREATE OR REPLACE FUNCTION "private"."report_income_expense_period_rows_before_w
   join public.rubber_bills b on b.id = i.entity_id
   where i.report_id = p_report_id
     and i.entity_type = 'rubber_bill'
-    and b.net_total > 0
+    and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
     and not exists (
       select 1
       from public.money_transfer_items mi
@@ -10814,11 +11125,20 @@ CREATE OR REPLACE FUNCTION "private"."report_income_expense_period_rows_before_w
     m.branch_paid_amount,
     '41-' || m.id::text
   from public.report_items i
-  join public.money_transfers m on m.id = i.entity_id
+  join public.money_transfers owner on owner.id = i.entity_id
+  join public.money_transfers m on m.id=owner.id or (owner.is_payment_bundle
+    and m.bundle_parent_id=owner.id and m.record_status='active'
+    and not exists(select 1 from public.report_items own_report where own_report.active
+      and own_report.entity_type='bank_transfer_source' and own_report.entity_id=m.id))
   where i.report_id = p_report_id
     and i.entity_type = 'bank_transfer_source'
     and m.transfer_type = 'customer'
-    and m.transfer_status = 'branch_and_transfer'
+    and (m.transfer_status = 'branch_and_transfer' or exists(select 1 from private.purchase_transfer_report_evidence ev
+       where ev.transfer_id=m.id and ev.report_id=p_report_id)
+     or exists(select 1 from public.money_transfer_items affected
+       join private.purchase_correction_results corrected on corrected.bill_id=affected.source_id
+       where affected.source_type='rubber_bill' and (affected.transfer_id=m.id or affected.transfer_id in
+         (select child.id from public.money_transfers child where child.bundle_parent_id=m.id))))
     and m.branch_paid_amount > 0
 
   union all
@@ -10937,9 +11257,9 @@ select r.tx_date,r.number,r.entry_type,r.title,
 from private.report_income_expense_period_rows_before_currency(p_report_id) r
 left join public.income_expense ie on r.sort_key='10-'||ie.id::text
 left join lateral (
- select sum(coalesce((rb.currency_payment->>'baht')::numeric,rb.net_total)) as baht,sum(coalesce((rb.currency_payment->>'kip')::numeric,0)) as kip
+ select sum(coalesce((select p.baht from private.purchase_cash_baselines p where p.bill_id=rb.id),(rb.currency_payment->>'baht')::numeric,rb.net_total)) as baht,sum(coalesce((select p.kip from private.purchase_cash_baselines p where p.bill_id=rb.id),(rb.currency_payment->>'kip')::numeric,0)) as kip
  from public.report_items i join public.rubber_bills rb on rb.id=i.entity_id
- where i.report_id=p_report_id and i.entity_type='rubber_bill' and rb.net_total>0
+ where i.report_id=p_report_id and i.entity_type='rubber_bill' and (rb.net_total>0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=rb.id))
  and r.sort_key=(case when rb.product_type='dried_cassava' then '22-' when rb.product_type='cassava' then '21-' else '20-' end)||rb.bill_date::text
  and not exists(select 1 from public.money_transfer_items mt where mt.source_type='rubber_bill' and mt.source_id=rb.id)
 ) b on true;
@@ -10953,19 +11273,16 @@ CREATE OR REPLACE FUNCTION "private"."reportable_items"("p_location_id" "uuid", 
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  -- The predecessor retains private.reportable_items_before_time_payroll_payment.
-  select candidate.entity_type, candidate.entity_id, candidate.eligibility_at
-  from private.reportable_items_before_payment_bundles(p_location_id, p_cutoff_at) candidate
-  left join public.money_transfers transfer
-    on transfer.id = candidate.entity_id
-    and candidate.entity_type in ('bank_transfer_source', 'bank_transfer_target')
-  where transfer.id is null
-    or (
-      transfer.bundle_parent_id is null
-      and (not transfer.is_payment_bundle or transfer.transfer_status in ('paid', 'overpaid', 'branch_and_transfer'))
-      and not (transfer.is_payment_bundle and transfer.transfer_type = 'rubber_export_work'
-        and transfer.transfer_status = 'branch_and_transfer')
-    );
+ select * from private.reportable_items_before_purchase_corrections(p_location_id,p_cutoff_at)
+ union all
+ select 'purchase_transfer_supplement',s.slip_id,s.created_at
+ from private.purchase_transfer_supplements s join public.money_transfers t on t.id=s.transfer_id
+ where t.location_id=p_location_id and t.record_status='active' and s.created_at<=p_cutoff_at
+ and exists(select 1 from public.report_items original join public.report_batches batch on batch.id=original.report_id
+   where original.active and batch.status='active' and original.entity_type='bank_transfer_source'
+     and original.entity_id=t.id and s.created_at>batch.cutoff_at)
+ and not exists
+ (select 1 from public.report_items r where r.active and r.entity_type='purchase_transfer_supplement' and r.entity_id=s.slip_id)
 $$;
 
 
@@ -11003,6 +11320,29 @@ $$;
 
 
 ALTER FUNCTION "private"."reportable_items_before_payment_bundles"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."reportable_items_before_purchase_corrections"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) RETURNS TABLE("entity_type" "text", "entity_id" "uuid", "eligibility_at" timestamp with time zone)
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  -- The predecessor retains private.reportable_items_before_time_payroll_payment.
+  select candidate.entity_type, candidate.entity_id, candidate.eligibility_at
+  from private.reportable_items_before_payment_bundles(p_location_id, p_cutoff_at) candidate
+  left join public.money_transfers transfer
+    on transfer.id = candidate.entity_id
+    and candidate.entity_type in ('bank_transfer_source', 'bank_transfer_target')
+  where transfer.id is null
+    or (
+      transfer.bundle_parent_id is null
+      and (not transfer.is_payment_bundle or transfer.transfer_status in ('paid', 'overpaid', 'branch_and_transfer'))
+      and not (transfer.is_payment_bundle and transfer.transfer_type = 'rubber_export_work'
+        and transfer.transfer_status = 'branch_and_transfer')
+    );
+$$;
+
+
+ALTER FUNCTION "private"."reportable_items_before_purchase_corrections"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."reportable_items_before_time_payroll_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) RETURNS TABLE("entity_type" "text", "entity_id" "uuid", "eligibility_at" timestamp with time zone)
@@ -11345,6 +11685,150 @@ end $$;
 ALTER FUNCTION "private"."resolve_rubber_bill_price_policy_without_quota"("p_location_id" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."restate_purchase_exports"("source_bill" "uuid") RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare affected record; export public.rubber_exports; receipt public.rubber_bills;
+  weight numeric; value numeric; payable numeric; carried numeric; receipt_age numeric; ages record;
+  processed_exports uuid[] := '{}';
+begin
+  for affected in
+    with recursive chain(bill_id,depth,path) as (
+      select source_bill,0,array[source_bill]
+      union all
+      select next_bill.id,chain.depth+1,chain.path||next_bill.id
+      from chain join public.rubber_export_items item on item.source_bill_id=chain.bill_id and item.active
+      join public.rubber_bills next_bill on next_bill.source_rubber_export_id=item.export_id and next_bill.record_status='active'
+      where not next_bill.id=any(chain.path)
+    )
+    select item.export_id,max(chain.depth) depth
+    from chain join public.rubber_export_items item on item.source_bill_id=chain.bill_id and item.active
+    group by item.export_id order by max(chain.depth),item.export_id
+  loop
+    select * into export from public.rubber_exports where id=affected.export_id for update nowait;
+    processed_exports := array_append(processed_exports,export.id);
+    if not pg_try_advisory_xact_lock(hashtextextended(export.location_id::text,0)) then
+      raise exception using errcode='55P03',message='PURCHASE_CORRECTION_BUSY: สาขากำลังทำงาน กรุณาลองใหม่';
+    end if;
+    insert into private.purchase_correction_context values(pg_backend_pid(),txid_current(),'rubber_export',export.id)
+      on conflict do nothing;
+    update public.rubber_export_items item set net_weight=b.net_weight,
+      rubber_value_amount=case when b.source_rubber_export_id is not null then b.rubber_value else b.net_rubber_value end,
+      paid_amount=case when b.source_rubber_export_id is not null then b.rubber_value else b.net_total end,
+      bill_date=b.bill_date,customer_name=b.customer_name,
+      age_source_at=case when b.source_rubber_export_id is not null then b.received_at else coalesce(b.client_created_at,b.created_at) end,
+      carried_age_hours=case when b.source_rubber_export_id is not null then b.received_age_hours end,
+      age_is_estimated=case when b.source_rubber_export_id is not null then b.received_age_is_estimated
+        else b.client_created_at is null end
+    from public.rubber_bills b where item.export_id=export.id and item.source_bill_id=b.id and item.active;
+    select sum(net_weight),sum(rubber_value_amount),sum(paid_amount) into weight,value,payable
+    from public.rubber_export_items where export_id=export.id and active;
+    if weight<=0 or value<=0 or export.current_weight>weight then
+      raise exception 'PURCHASE_CORRECTION_WEIGHT: % ต้นทาง % กก. ชั่งจริง % กก.',export.export_no,weight,export.current_weight;
+    end if;
+    if export.age_cutoff_at is not null then
+      select * into ages from private.rubber_export_age_summary(export.id,export.age_cutoff_at);
+    end if;
+    update public.rubber_exports set original_weight_total=weight,rubber_value_total=value,paid_total=payable,
+      average_price=round(value/weight,2),
+      weight_loss_percent=case when current_weight is not null then round((weight-current_weight)/weight*100,2) end,
+      average_age_hours=case when age_cutoff_at is not null then ages.average_age_hours end,
+      oldest_age_hours=case when age_cutoff_at is not null then ages.oldest_age_hours end,
+      estimated_age_item_count=case when age_cutoff_at is not null then ages.estimated_age_item_count end
+    where id=export.id;
+    for receipt in select * from public.rubber_bills
+      where source_rubber_export_id=export.id and record_status='active' for update nowait
+    loop
+      if not pg_try_advisory_xact_lock(hashtextextended(receipt.location_id::text,0)) then
+        raise exception using errcode='55P03',message='PURCHASE_CORRECTION_BUSY: สาขาปลายทางกำลังทำงาน';
+      end if;
+      insert into private.purchase_correction_context values(pg_backend_pid(),txid_current(),'rubber_bill',receipt.id)
+        on conflict do nothing;
+      carried := round((value+export.work_total)*case when receipt.location_id=export.location_id
+        then receipt.net_weight/export.current_weight else 1 end,2);
+      select average_age_hours into receipt_age from private.rubber_export_raw_age_summary(export.id,receipt.received_at);
+      update public.rubber_bills set rubber_value=carried,deduction_total=carried,
+        average_price=round(carried/net_weight,2),revision_no=revision_no+1,received_age_hours=receipt_age
+      where id=receipt.id;
+      update public.rubber_bill_items set price=round(carried/receipt.net_weight,2),total=carried
+      where bill_id=receipt.id and item_type='weigh';
+      update public.rubber_bill_items set total=carried
+      where bill_id=receipt.id and item_type='debt';
+    end loop;
+  end loop;
+  -- A destination could publish a new onward export before its branch lock was acquired.
+  -- Re-read after acquiring the affected branch locks; retry the whole transaction if the graph grew.
+  if exists (
+    with recursive chain(bill_id,path) as (
+      select source_bill,array[source_bill]
+      union all
+      select b.id,c.path||b.id from chain c
+      join public.rubber_export_items i on i.source_bill_id=c.bill_id and i.active
+      join public.rubber_bills b on b.source_rubber_export_id=i.export_id and b.record_status='active'
+      where not b.id=any(c.path)
+    )
+    select 1 from chain c join public.rubber_export_items i on i.source_bill_id=c.bill_id and i.active
+    where not i.export_id=any(processed_exports)
+  ) then
+    raise exception using errcode='55P03',message='PURCHASE_CORRECTION_BUSY: เอกสารปลายทางเปลี่ยน กรุณาลองใหม่';
+  end if;
+end $$;
+
+
+ALTER FUNCTION "private"."restate_purchase_exports"("source_bill" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."restate_purchase_transfer"("source_bill" "uuid") RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare transfer public.money_transfers; parent public.money_transfers; paid numeric; due numeric; summary jsonb;
+begin
+  for transfer in select t.* from public.money_transfers t join public.money_transfer_items item on item.transfer_id=t.id
+    where item.source_id=source_bill and t.record_status='active' for update of t nowait
+  loop
+    insert into private.purchase_correction_context values(pg_backend_pid(),txid_current(),'money_transfer',transfer.id) on conflict do nothing;
+    if transfer.bundle_parent_id is not null then
+      select * into parent from public.money_transfers where id=transfer.bundle_parent_id for update nowait;
+      summary := private.payment_bundle_summary(parent.id);
+      insert into private.purchase_transfer_report_evidence
+      select r.report_id,parent.id,to_jsonb(parent)||jsonb_build_object('money_transfer_slips',
+        coalesce((select jsonb_agg(to_jsonb(s)) from public.money_transfer_slips s where s.transfer_id=parent.id),'[]'),
+        'purchase_bundle_children',coalesce((select jsonb_agg(to_jsonb(c)||jsonb_build_object(
+          'bundle_allocated_amount',a->'allocated','money_transfer_slips',
+          coalesce((select jsonb_agg(to_jsonb(s)) from public.money_transfer_slips s where s.transfer_id=c.id),'[]')))
+        from public.money_transfers c left join lateral jsonb_array_elements(summary->'allocations') a
+          on a->>'childId'=c.id::text where c.bundle_parent_id=parent.id and c.record_status='active'),'[]'))
+      from public.report_items r where r.active and r.entity_type='bank_transfer_source' and r.entity_id=parent.id on conflict do nothing;
+    end if;
+    insert into private.purchase_transfer_report_evidence
+    select r.report_id,transfer.id,to_jsonb(transfer)||jsonb_build_object('money_transfer_slips',
+      coalesce((select jsonb_agg(to_jsonb(s)) from public.money_transfer_slips s where s.transfer_id=transfer.id),'[]'))
+    from public.report_items r where r.active and r.entity_type='bank_transfer_source' and r.entity_id=transfer.id
+    on conflict do nothing;
+    update public.money_transfer_items item set amount=b.net_total,customer_name=b.customer_name
+    from public.rubber_bills b where b.id=source_bill and item.source_id=b.id and item.transfer_id=transfer.id;
+    select sum(amount) into due from public.money_transfer_items where transfer_id=transfer.id;
+    select coalesce(sum(amount),0) into paid from public.money_transfer_slips where transfer_id=transfer.id;
+    update public.money_transfers set net_amount_to_pay=due,revision_no=revision_no+1,
+      transfer_status=case when paid+coalesce(branch_paid_amount,0)>due then 'overpaid' when paid+coalesce(branch_paid_amount,0)>=due then
+        case when branch_paid_amount>0 then 'branch_and_transfer' else 'paid' end
+        when paid+coalesce(branch_paid_amount,0)=0 then 'pending' else 'partial' end
+    where id=transfer.id;
+    if transfer.bundle_parent_id is not null then
+      insert into private.purchase_correction_context values(pg_backend_pid(),txid_current(),'money_transfer',parent.id) on conflict do nothing;
+      summary := private.payment_bundle_summary(parent.id);
+      update public.money_transfers set net_amount_to_pay=(summary->>'amountDue')::numeric,
+        transfer_status=summary->>'status',revision_no=revision_no+1 where id=parent.id;
+    end if;
+  end loop;
+end $$;
+
+
+ALTER FUNCTION "private"."restate_purchase_transfer"("source_bill" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."revoke_browser_on_manager_promotion"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -11398,8 +11882,9 @@ CREATE OR REPLACE FUNCTION "private"."rubber_actor_approves_request"("p_request"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  select exists(select 1 from public.rubber_bill_approval_requests
-    where id=p_request and private.rubber_actor_can_approve(location_id))
+ select exists(select 1 from public.rubber_bill_approval_requests
+   where id=p_request and private.rubber_actor_can_approve(location_id)
+     and (not locked_correction or private.rubber_actor_manager()))
 $$;
 
 
@@ -11630,7 +12115,11 @@ CREATE OR REPLACE FUNCTION "private"."rubber_bill_report_blockers"("p_location_i
   select * from private.rubber_bill_report_blockers_before_queue(p_location_id,p_cutoff_at)
   union all
   select 'central_queue',j.command_id from private.rubber_queue_jobs j
-  where j.location_id=p_location_id and j.state<>'done' and j.accepted_at<=p_cutoff_at
+  where j.location_id=p_location_id and j.state<>'done' and j.accepted_at<=p_cutoff_at and not (
+      (j.action='update' and exists(select 1 from public.rubber_bills b where b.client_temp_id=j.client_temp_id
+        and b.location_id=j.location_id and private.active_report_no('rubber_bill',b.id) is not null))
+      or (j.action in ('approve','cancel') and exists(select 1 from public.rubber_bill_approval_requests r
+        where r.id=j.target_request_id and r.locked_correction and private.active_report_no('rubber_bill',r.bill_id) is not null)))
     and not exists(select 1 from public.rubber_bill_approval_requests a
       where a.location_id=j.location_id and a.request_status='pending'
         and (a.client_temp_id=j.client_temp_id or a.id=j.target_request_id) and a.requested_at<=p_cutoff_at)
@@ -11667,7 +12156,7 @@ CREATE OR REPLACE FUNCTION "private"."rubber_bill_report_blockers_before_queue"(
     r.id
   from public.rubber_bill_approval_requests r
   where r.location_id = p_location_id
-    and r.request_status = 'pending'
+    and r.request_status = 'pending' and not (r.locked_correction and private.active_report_no('rubber_bill',r.bill_id) is not null)
     and r.requested_at <= p_cutoff_at
 $$;
 
@@ -11758,10 +12247,10 @@ begin
   end if;
 
   if v_bill.id is not null then
-    if private.active_report_no('rubber_bill', v_bill.id) is not null then
+    if private.active_report_no('rubber_bill', v_bill.id) is not null and (payload->>'operation'<>'update' or not private.rubber_actor_manager()) then
       return jsonb_build_object('disposition', 'failed', 'errorMessage', 'บิลอยู่ในรายงานแล้ว จึงดำเนินการไม่ได้');
     end if;
-    if private.rubber_bill_has_active_transfer(v_bill.id) then
+    if private.rubber_bill_has_active_transfer(v_bill.id) and (payload->>'operation'<>'update' or not private.rubber_actor_manager()) then
       return jsonb_build_object('disposition', 'failed', 'errorMessage', 'บิลอยู่ในรายการโอนเงินแล้ว จึงดำเนินการไม่ได้');
     end if;
     if private.rubber_evaluation_time() >= v_bill.created_at
@@ -12132,13 +12621,14 @@ CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_requests" (
     "price_rule_revision_snapshot" bigint,
     "rubber_price_rule_source" "text",
     "product_type" "text" DEFAULT "private"."purchase_product"() NOT NULL,
+    "locked_correction" boolean DEFAULT false NOT NULL,
     CONSTRAINT "rubber_bill_approval_decision_shape" CHECK (((("request_status" = 'pending'::"text") AND ("approved_by_user_id" IS NULL) AND ("approved_at" IS NULL)) OR (("request_status" = 'approved'::"text") AND ("approved_by_user_id" IS NOT NULL) AND ("approved_at" IS NOT NULL)))),
     CONSTRAINT "rubber_bill_approval_request_shape" CHECK (((("operation" = 'create'::"text") AND ("bill_id" IS NULL) AND ("original_payload" IS NULL)) OR (("operation" = ANY (ARRAY['update'::"text", 'delete'::"text"])) AND ("bill_id" IS NOT NULL) AND ("original_payload" IS NOT NULL)))),
     CONSTRAINT "rubber_bill_approval_requests_allowance_snapshot_check" CHECK ((("price_allowance_snapshot" IS NULL) OR ("price_allowance_snapshot" >= (0)::numeric))),
     CONSTRAINT "rubber_bill_approval_requests_cap_snapshot_check" CHECK ((("effective_price_cap_snapshot" IS NULL) OR ("effective_price_cap_snapshot" > (0)::numeric))),
     CONSTRAINT "rubber_bill_approval_requests_central_snapshot_check" CHECK ((("central_price_snapshot" IS NULL) OR ("central_price_snapshot" > (0)::numeric))),
     CONSTRAINT "rubber_bill_approval_requests_edit_window_snapshot_check" CHECK ((("edit_window_minutes_snapshot" IS NULL) OR ("edit_window_minutes_snapshot" >= 0))),
-    CONSTRAINT "rubber_bill_approval_requests_matched_reasons_check" CHECK ((("cardinality"("matched_reasons") > 0) AND ("matched_reasons" <@ ARRAY['price'::"text", 'time'::"text", 'non_current_date'::"text", 'currency_correction'::"text"]))),
+    CONSTRAINT "rubber_bill_approval_requests_matched_reasons_check" CHECK ((("cardinality"("matched_reasons") > 0) AND ("matched_reasons" <@ ARRAY['price'::"text", 'time'::"text", 'non_current_date'::"text", 'currency_correction'::"text", 'locked_correction'::"text"]))),
     CONSTRAINT "rubber_bill_approval_requests_operation_check" CHECK (("operation" = ANY (ARRAY['create'::"text", 'update'::"text", 'delete'::"text"]))),
     CONSTRAINT "rubber_bill_approval_requests_product_type_check" CHECK (("product_type" = ANY (ARRAY['rubber'::"text", 'cassava'::"text", 'dried_cassava'::"text"]))),
     CONSTRAINT "rubber_bill_approval_requests_request_status_check" CHECK (("request_status" = ANY (ARRAY['pending'::"text", 'approved'::"text"]))),
@@ -13629,7 +14119,11 @@ begin
       v_reasons := array_append(v_reasons, 'price');
     end if;
 
-    if private.currency_correction_requires_approval(payload,true) then v_reasons:=array_append(v_reasons,'currency_correction'); end if; if cardinality(v_reasons) = 0 then
+    if private.currency_correction_requires_approval(payload,true) then v_reasons:=array_append(v_reasons,'currency_correction'); end if; if v_operation = 'update' and private.purchase_bill_locked(v_bill.id) then
+       if not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+       if not ('locked_correction' = any(v_reasons)) then v_reasons := array_append(v_reasons, 'locked_correction'); end if;
+     end if;
+     if cardinality(v_reasons) = 0 then
       return public.sync_rubber_bill_core_20260725010000(payload);
     end if;
   else
@@ -13707,14 +14201,14 @@ begin
     end if;
 
     v_report_no := private.active_report_no('rubber_bill', v_bill.id);
-    if v_report_no is not null then
+    if v_report_no is not null and (v_operation <> 'update' or not private.rubber_actor_manager()) then
       return jsonb_build_object(
         'status', 'failed',
         'errorMessage', 'บิลอยู่ในรายงาน ' || v_report_no || ' แล้ว จึงสร้างคำขอไม่ได้'
       );
     end if;
 
-    if private.rubber_bill_has_active_transfer(v_bill.id) then
+    if private.rubber_bill_has_active_transfer(v_bill.id) and (v_operation <> 'update' or not private.rubber_actor_manager()) then
       return jsonb_build_object(
         'status', 'failed',
         'errorMessage', 'บิลอยู่ในรายการโอนเงินแล้ว จึงสร้างคำขอไม่ได้'
@@ -13737,7 +14231,11 @@ begin
       end if;
     end if;
 
-    if private.currency_correction_requires_approval(payload,true) then v_reasons:=array_append(v_reasons,'currency_correction'); end if; if cardinality(v_reasons) = 0 then
+    if private.currency_correction_requires_approval(payload,true) then v_reasons:=array_append(v_reasons,'currency_correction'); end if; if v_operation = 'update' and private.purchase_bill_locked(v_bill.id) then
+       if not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+       if not ('locked_correction' = any(v_reasons)) then v_reasons := array_append(v_reasons, 'locked_correction'); end if;
+     end if;
+     if cardinality(v_reasons) = 0 then
       return public.sync_rubber_bill_core_20260725010000(payload);
     end if;
 
@@ -14848,18 +15346,124 @@ $$;
 ALTER FUNCTION "public"."adjust_rubber_export_weight"("p_export_id" "uuid", "p_current_weight" numeric, "p_expected_current_weight" numeric, "p_note" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slip" "jsonb") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare transfer public.money_transfers; new_slip_id uuid; paid numeric; amount numeric; summary jsonb;
+begin
+  if not private.is_active_user() or not private.can_access_money_transfer_module() then raise exception 'FORBIDDEN'; end if;
+  select * into transfer from public.money_transfers where id=p_transfer_id;
+  if transfer.id is null or not private.can_access_location(transfer.location_id) then raise exception 'FORBIDDEN'; end if;
+  perform private.lock_report_locations(array[transfer.location_id]);
+  select * into transfer from public.money_transfers where id=p_transfer_id for update;
+  new_slip_id := (p_slip->>'id')::uuid;
+  if exists(select 1 from private.purchase_transfer_supplements saved where saved.slip_id=new_slip_id
+    and saved.transfer_id=p_transfer_id) then
+    if exists(select 1 from public.money_transfer_slips saved where saved.id=new_slip_id
+      and saved.amount=(p_slip->>'amount')::numeric and saved.fee=coalesce((p_slip->>'fee')::numeric,0)
+      and saved.transaction_date=(p_slip->>'transactionDate')::timestamptz) then
+      return jsonb_build_object('slipId',new_slip_id,'transferId',p_transfer_id);
+    end if;
+    raise exception 'MT_SLIP_CONFLICT';
+  end if;
+  if transfer.record_status<>'active' or transfer.transfer_type<>'customer' or transfer.bundle_parent_id is not null
+    or transfer.revision_no is distinct from p_expected_revision or transfer.transfer_status<>'partial' then raise exception 'MT_REVISION_CONFLICT'; end if;
+  if not exists(select 1 from private.purchase_correction_results r join public.money_transfer_items i on i.source_id=r.bill_id
+    join public.money_transfers t on t.id=i.transfer_id where t.id=p_transfer_id or t.bundle_parent_id=p_transfer_id) then
+    raise exception 'PURCHASE_CORRECTION_REQUIRED';
+  end if;
+  amount := (p_slip->>'amount')::numeric;
+  if amount is null or amount<=0 or amount<>round(amount,2) or amount>999999999.99
+    or (p_slip->>'transactionDate')::timestamptz>clock_timestamp()
+    or not isfinite((p_slip->>'transactionDate')::timestamptz)
+    or nullif(p_slip->>'transactionDate','') is null or coalesce((p_slip->>'fee')::numeric,0)<0
+    or coalesce((p_slip->>'fee')::numeric,0)>999999999.99
+    or coalesce((p_slip->>'fee')::numeric,0)<>round(coalesce((p_slip->>'fee')::numeric,0),2)
+    or new_slip_id is null then raise exception 'MT_INVALID_SLIP'; end if;
+  insert into private.purchase_correction_context values(pg_backend_pid(),txid_current(),'money_transfer',transfer.id);
+  insert into public.money_transfer_slips(id,transfer_id,amount,fee,transaction_date,input_method,sort_order)
+  values(new_slip_id,p_transfer_id,amount,coalesce((p_slip->>'fee')::numeric,0),(p_slip->>'transactionDate')::timestamptz,'manual',
+    coalesce((select max(sort_order)+1 from public.money_transfer_slips where transfer_id=p_transfer_id),0));
+  insert into private.purchase_transfer_supplements values(new_slip_id,p_transfer_id,clock_timestamp());
+  select coalesce(sum(s.amount),0) into paid from public.money_transfer_slips s where s.transfer_id=p_transfer_id;
+  if transfer.is_payment_bundle then
+    summary := private.payment_bundle_summary(p_transfer_id);
+    update public.money_transfers set transfer_status=summary->>'status',revision_no=revision_no+1 where id=p_transfer_id;
+  else
+    update public.money_transfers set transfer_status=case when paid+coalesce(branch_paid_amount,0)>net_amount_to_pay then 'overpaid'
+      when paid+coalesce(branch_paid_amount,0)>=net_amount_to_pay then
+        case when branch_paid_amount>0 then 'branch_and_transfer' else 'paid' end else 'partial' end,
+      revision_no=revision_no+1 where id=p_transfer_id;
+  end if;
+  delete from private.purchase_correction_context where backend_pid=pg_backend_pid() and transaction_id=txid_current();
+  return jsonb_build_object('slipId',new_slip_id,'transferId',p_transfer_id);
+end $$;
+
+
+ALTER FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slip" "jsonb") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."approve_rubber_bill_approval_request"("p_request_id" "uuid") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-declare payload jsonb; result jsonb; previous text:=current_setting('app.currency_payment_payload',true);
+declare request public.rubber_bill_approval_requests; before_bill public.rubber_bills;
+  after_bill public.rubber_bills; result jsonb;
 begin
- if not private.rubber_actor_active() or not private.rubber_actor_approves_request(p_request_id) then raise exception 'ไม่มีสิทธิ์อนุมัติคำขอบิลยาง'; end if;
- select proposed_payload into payload from public.rubber_bill_approval_requests where id=p_request_id;
- perform set_config('app.currency_payment_payload',payload::text,true);
- result:=public.approve_rubber_bill_before_currency(p_request_id);
- perform set_config('app.currency_payment_payload',coalesce(previous,''),true); return result;
-exception when others then perform set_config('app.currency_payment_payload',coalesce(previous,''),true); raise;
+  select r.result into result from private.purchase_correction_results r
+  where r.request_id=p_request_id;
+  if result is not null then
+    if not private.rubber_actor_active() or not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+    if not private.can_access_location((select (r.before_bill->>'location_id')::uuid
+      from private.purchase_correction_results r where r.request_id=p_request_id)) then raise exception 'FORBIDDEN'; end if;
+    return result;
+  end if;
+  select * into request from public.rubber_bill_approval_requests where id=p_request_id;
+  if request.id is null or not request.locked_correction then
+    return public.approve_rubber_bill_before_locked_correction(p_request_id);
+  end if;
+  if not private.rubber_actor_active() or not private.rubber_actor_manager() then
+    raise exception 'PURCHASE_CORRECTION_FORBIDDEN: ต้องเป็น Super Admin หรือ System Manager';
+  end if;
+  perform private.set_purchase_approval_context(p_request_id);
+  perform private.lock_report_locations(array[request.location_id]);
+  select * into request from public.rubber_bill_approval_requests where id=p_request_id for update;
+  select r.result into result from private.purchase_correction_results r where r.request_id=p_request_id;
+  if result is not null then return result; end if;
+  if request.id is null or request.request_status<>'pending' then
+    raise exception 'ไม่พบคำขอที่รออนุมัติ';
+  end if;
+  select * into before_bill from public.rubber_bills where id=request.bill_id for update;
+  if before_bill.revision_no is distinct from request.base_revision_no then raise exception 'Revision mismatch'; end if;
+  insert into private.purchase_correction_context values(pg_backend_pid(),txid_current(),'rubber_bill',before_bill.id);
+  if not private.rubber_bill_has_active_transfer(before_bill.id) then
+    insert into private.purchase_cash_baselines(bill_id,baht,kip)
+    values(before_bill.id,coalesce((before_bill.currency_payment->>'baht')::numeric,before_bill.net_total),
+      coalesce((before_bill.currency_payment->>'kip')::numeric,0)) on conflict do nothing;
+  end if;
+  result := public.approve_rubber_bill_before_locked_correction(p_request_id);
+  select * into after_bill from public.rubber_bills where id=before_bill.id;
+  if not private.rubber_bill_has_active_transfer(after_bill.id) then
+    perform private.apply_purchase_cash_difference(p_request_id,after_bill);
+  end if;
+  perform private.restate_purchase_transfer(after_bill.id); perform private.restate_purchase_exports(after_bill.id);
+     result := result||jsonb_build_object('affectedLocationIds',(
+       select jsonb_agg(distinct b.location_id order by b.location_id)
+       from private.purchase_correction_context c join public.rubber_bills b on b.id=c.entity_id
+       where c.backend_pid=pg_backend_pid() and c.transaction_id=txid_current()
+         and c.entity_type='rubber_bill'));
+     insert into private.purchase_correction_results values(p_request_id,after_bill.id,
+    private.rubber_execution_actor(),to_jsonb(before_bill),to_jsonb(after_bill),result,clock_timestamp(),
+    jsonb_build_object('request',(select to_jsonb(r) from public.rubber_bill_approval_requests r where r.id=p_request_id),
+      'reportNumber',private.active_report_no('rubber_bill',after_bill.id),
+      'documents',(select jsonb_agg(jsonb_build_object('type',c.entity_type,'id',c.entity_id,
+        'number',case when c.entity_type='rubber_export' then (select export_no from public.rubber_exports where id=c.entity_id)
+          when c.entity_type='rubber_bill' then (select coalesce(server_bill_no,local_bill_no) from public.rubber_bills where id=c.entity_id)
+          else c.entity_id::text end)) from private.purchase_correction_context c
+        where c.backend_pid=pg_backend_pid() and c.transaction_id=txid_current())));
+  delete from private.purchase_correction_context where backend_pid=pg_backend_pid() and transaction_id=txid_current();
+  return result;
 end $$;
 
 
@@ -14890,8 +15494,8 @@ begin
   if v_request.bill_id is not null then
     perform pg_advisory_xact_lock(hashtext('rubber-bill-approval:' || v_request.bill_id::text));
     v_report_no := private.active_report_no('rubber_bill', v_request.bill_id);
-    if v_report_no is not null then raise exception 'บิลอยู่ในรายงาน % แล้ว จึงอนุมัติไม่ได้', v_report_no; end if;
-    if private.rubber_bill_has_active_transfer(v_request.bill_id) then
+    if v_report_no is not null and not private.purchase_correction_allowed('rubber_bill',v_request.bill_id) then raise exception 'บิลอยู่ในรายงาน % แล้ว จึงอนุมัติไม่ได้', v_report_no; end if;
+    if private.rubber_bill_has_active_transfer(v_request.bill_id) and not private.purchase_correction_allowed('rubber_bill',v_request.bill_id) then
       raise exception 'บิลอยู่ในรายการโอนเงินแล้ว จึงอนุมัติไม่ได้';
     end if;
   else
@@ -14986,6 +15590,24 @@ end $$;
 
 
 ALTER FUNCTION "public"."approve_rubber_bill_before_currency"("p_request_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."approve_rubber_bill_before_locked_correction"("p_request_id" "uuid") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare payload jsonb; result jsonb; previous text:=current_setting('app.currency_payment_payload',true);
+begin
+ if not private.rubber_actor_active() or not private.rubber_actor_approves_request(p_request_id) then raise exception 'ไม่มีสิทธิ์อนุมัติคำขอบิลยาง'; end if;
+ select proposed_payload into payload from public.rubber_bill_approval_requests where id=p_request_id;
+ perform set_config('app.currency_payment_payload',payload::text,true);
+ result:=public.approve_rubber_bill_before_currency(p_request_id);
+ perform set_config('app.currency_payment_payload',coalesce(previous,''),true); return result;
+exception when others then perform set_config('app.currency_payment_payload',coalesce(previous,''),true); raise;
+end $$;
+
+
+ALTER FUNCTION "public"."approve_rubber_bill_before_locked_correction"("p_request_id" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."begin_admin_password_reset"("p_target_user_id" "uuid", "p_request_id" "uuid") RETURNS "jsonb"
@@ -16833,7 +17455,7 @@ begin
       and child.record_status = 'active' and child.sync_status = 'synced'
       and child.transfer_method = 'bank' and child.transfer_status in ('pending', 'partial')
       and private.active_transfer_report_no(child.id) is null
-      and child.net_amount_to_pay > coalesce((select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id), 0)
+      and child.net_amount_to_pay - coalesce(child.branch_paid_amount,0) > coalesce((select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id), 0)
       and (p_bundle_type = 'rubber_export_work'
         or child.customer_id = p_customer_id)
     order by child.created_at, child.id limit 1 for update;
@@ -16869,7 +17491,7 @@ begin
       and child.record_status = 'active' and child.sync_status = 'synced'
       and child.transfer_method = 'bank' and child.transfer_status in ('pending', 'partial')
       and private.active_transfer_report_no(child.id) is null
-      and child.net_amount_to_pay > coalesce((select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id), 0)
+      and child.net_amount_to_pay - coalesce(child.branch_paid_amount,0) > coalesce((select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id), 0)
       and (p_bundle_type = 'rubber_export_work'
         or child.customer_id = p_customer_id)
     order by child.created_at, child.id
@@ -16880,7 +17502,7 @@ begin
     v_linked := v_linked + 1;
   end loop;
 
-  select coalesce(sum(greatest(child.net_amount_to_pay - coalesce((
+  select coalesce(sum(greatest(child.net_amount_to_pay - coalesce(child.branch_paid_amount,0) - coalesce((
     select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id
   ), 0), 0)), 0) into v_due
   from public.money_transfers child where child.bundle_parent_id = v_bundle.id and child.record_status = 'active';
@@ -21588,7 +22210,8 @@ begin
         ie.cost as amount,
         ie.created_by_name,
         true as affects_balance,
-        ie.type = 'expense' as operating_expense
+        (ie.type = 'expense' and not exists(select 1 from private.purchase_correction_settlements settlement
+        where settlement.income_expense_id=ie.id)) as operating_expense
       from public.income_expense ie
       where ie.location_id = p_location_id
         and ie.record_status = 'active'
@@ -22598,8 +23221,8 @@ begin
           max(coalesce(client_recorded_at, updated_at, created_at)) as recorded_at,
           max(updated_at) as updated_at, max(revision_no) as revision_no
         from public.rubber_bills rb
-        where rb.location_id = p_location_id and rb.record_status = 'active' and rb.net_total > 0
-          and private.rubber_bill_is_payable(rb.id)
+        where rb.location_id = p_location_id and rb.record_status = 'active' and (rb.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=rb.id))
+          and (private.rubber_bill_is_payable(rb.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=rb.id))
           and rb.bill_date between p_from_date and p_to_date
           and not exists (select 1 from public.money_transfer_items i where i.source_type = 'rubber_bill' and i.source_id = rb.id)
         group by bill_date, product_type
@@ -22807,8 +23430,8 @@ begin
       select * from (
         select case when b.product_type='dried_cassava' then 'dried_cassava_daily' when b.product_type='cassava' then 'cassava_daily' else 'rubber_daily' end, null::uuid, b.bill_date, b.bill_date d, 'rubber:' || private.purchase_daily_source_id(b.product_type,b.bill_date) k
         from public.rubber_bills b
-        where b.location_id = p_location_id and b.record_status = 'active' and b.net_total > 0
-          and private.rubber_bill_is_payable(b.id)
+        where b.location_id = p_location_id and b.record_status = 'active' and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
+          and (private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
           and not exists (select 1 from public.money_transfer_items i
             where i.source_type = 'rubber_bill' and i.source_id = b.id)
           and (v_cursor_date is null or (b.bill_date, 'rubber:' || private.purchase_daily_source_id(b.product_type,b.bill_date)) < (v_cursor_date, v_cursor_key))
@@ -23636,8 +24259,8 @@ begin
           max(b.updated_at) as updated_at, max(b.revision_no) as revision_no,
           max(public.report_lock_no(b)) as report_lock_no
         from public.rubber_bills b
-        where b.location_id = p_location_id and b.record_status = 'active' and b.net_total > 0
-          and private.rubber_bill_is_payable(b.id)
+        where b.location_id = p_location_id and b.record_status = 'active' and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
+          and (private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
           and not exists (
             select 1 from public.money_transfer_items i
             where i.source_type = 'rubber_bill' and i.source_id = b.id
@@ -24430,7 +25053,7 @@ begin
     where transfer_status in ('pending', 'partial')
       and bundle_parent_id is null
       and report_lock_no is null
-      and net_amount_to_pay - paid_amount > 0
+      and net_amount_to_pay - paid_amount - coalesce(branch_paid_amount,0) > 0
       and (p_cursor_created_at is null or (created_at, id) > (p_cursor_created_at, p_cursor_id))
     order by created_at, id
     limit p_page_size + 1
@@ -24439,13 +25062,13 @@ begin
   )
   select jsonb_build_object(
     'rows', coalesce((select jsonb_agg(to_jsonb(row_value) || jsonb_build_object(
-      'outstanding_amount', row_value.net_amount_to_pay - row_value.paid_amount
+      'outstanding_amount', row_value.net_amount_to_pay - row_value.paid_amount - coalesce(row_value.branch_paid_amount,0)
     ) order by row_value.created_at, row_value.id) from visible row_value), '[]'::jsonb),
     'eligibleCount', (select count(*) from target where transfer_status in ('pending', 'partial')
-      and bundle_parent_id is null and report_lock_no is null and net_amount_to_pay - paid_amount > 0),
-    'eligibleAmount', (select coalesce(sum(net_amount_to_pay - paid_amount), 0) from target
+      and bundle_parent_id is null and report_lock_no is null and net_amount_to_pay - paid_amount - coalesce(branch_paid_amount,0) > 0),
+    'eligibleAmount', (select coalesce(sum(net_amount_to_pay - paid_amount - coalesce(branch_paid_amount,0)), 0) from target
       where transfer_status in ('pending', 'partial') and bundle_parent_id is null
-        and report_lock_no is null and net_amount_to_pay - paid_amount > 0),
+        and report_lock_no is null and net_amount_to_pay - paid_amount - coalesce(branch_paid_amount,0) > 0),
     'alreadyBundledCount', (select count(*) from target where bundle_parent_id is not null),
     'reportLockedCount', (select count(*) from target where report_lock_no is not null),
     'ineligibleStatusCount', (select count(*) from target where transfer_status not in ('pending', 'partial')),
@@ -24530,8 +25153,8 @@ begin
     left join public.rubber_exports export on export.id = child.rubber_export_id
     where child.bundle_parent_id = p_bundle_id and child.record_status = 'active'
   ), ordered as (
-    select *, greatest(net_amount_to_pay - paid_amount, 0) outstanding_amount,
-      coalesce(sum(greatest(net_amount_to_pay - paid_amount, 0)) over (
+    select *, greatest(net_amount_to_pay - paid_amount - coalesce(branch_paid_amount,0), 0) outstanding_amount,
+      coalesce(sum(greatest(net_amount_to_pay - paid_amount - coalesce(branch_paid_amount,0), 0)) over (
         order by created_at, id rows between unbounded preceding and 1 preceding
       ), 0) prior_due
     from child_base
@@ -24635,6 +25258,33 @@ $$;
 ALTER FUNCTION "public"."get_pending_branch_money_transfers"("p_location_id" "uuid", "p_limit" integer) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare request public.rubber_bill_approval_requests; exports jsonb;
+begin
+ if not private.rubber_actor_active() or not private.rubber_actor_manager() then raise exception 'FORBIDDEN'; end if;
+ select * into request from public.rubber_bill_approval_requests where id=p_request_id;
+ if request.id is null or not request.locked_correction then return null; end if;
+ with recursive chain(bill_id,path) as (
+   select request.bill_id,array[request.bill_id]
+   union all
+   select b.id,c.path||b.id from chain c join public.rubber_export_items i on i.source_bill_id=c.bill_id and i.active
+   join public.rubber_bills b on b.source_rubber_export_id=i.export_id and b.record_status='active'
+   where not b.id=any(c.path)
+ ) select coalesce(jsonb_agg(distinct jsonb_build_object('number',e.export_no,'locationId',e.location_id)),'[]')
+ into exports from chain c join public.rubber_export_items i on i.source_bill_id=c.bill_id and i.active
+ join public.rubber_exports e on e.id=i.export_id;
+ return jsonb_build_object('before',request.original_payload,'after',request.proposed_payload,'exports',exports,
+   'reportNumber',private.active_report_no('rubber_bill',request.bill_id),
+   'inTransfer',private.rubber_bill_has_active_transfer(request.bill_id));
+end $$;
+
+
+ALTER FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."get_purchase_pending_approval_counts"("p_location_ids" "uuid"[]) RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -24673,6 +25323,26 @@ end $$;
 
 
 ALTER FUNCTION "public"."get_purchase_product_capabilities"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report_id" "uuid") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare snapshots jsonb; supplements jsonb;
+begin
+ if not exists(select 1 from public.report_batches where id=p_report_id and private.can_manage_reports(location_id)) then raise exception 'FORBIDDEN'; end if;
+ select coalesce(jsonb_agg(snapshot),'[]') into snapshots from private.purchase_transfer_report_evidence where report_id=p_report_id;
+ select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('is_payment_bundle',false,'server_received_at',s.transaction_date,
+   'branch_paid_amount',0,'net_amount_to_pay',s.amount,'money_transfer_slips',jsonb_build_array(to_jsonb(s)))),'[]')
+ into supplements from public.report_items r join public.money_transfer_slips s on s.id=r.entity_id
+ join public.money_transfers t on t.id=s.transfer_id
+ where r.report_id=p_report_id and r.entity_type='purchase_transfer_supplement';
+ return jsonb_build_object('snapshots',snapshots,'supplements',supplements);
+end $$;
+
+
+ALTER FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report_id" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_receivable_rubber_exports"("p_destination_location_id" "uuid") RETURNS TABLE("source_rubber_export_id" "uuid", "source_export_no" "text", "source_location_id" "uuid", "source_location_name" "text", "verified_at" timestamp with time zone, "current_weight" numeric, "rubber_value" numeric, "source_average_age_hours" numeric, "received_age_hours" numeric, "age_is_estimated" boolean)
@@ -28073,169 +28743,6 @@ CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "public"."payr
 ALTER FUNCTION "public"."report_lock_no"("source_row" "public"."payroll_slips") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS "public"."rubber_bills" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "client_temp_id" "text",
-    "local_bill_no" "text" NOT NULL,
-    "server_bill_no" "text",
-    "idempotency_key" "text",
-    "sync_status" "public"."sync_status" DEFAULT 'pending'::"public"."sync_status" NOT NULL,
-    "record_status" "public"."record_status" DEFAULT 'active'::"public"."record_status" NOT NULL,
-    "location_id" "uuid" NOT NULL,
-    "bill_no" "text" NOT NULL,
-    "bill_date" "date" NOT NULL,
-    "customer_id" "uuid",
-    "customer_name" "text",
-    "bill_type" "text" NOT NULL,
-    "deduct_weight" numeric(12,2) DEFAULT 0 NOT NULL,
-    "weight" numeric(12,2) DEFAULT 0 NOT NULL,
-    "rubber_value" numeric(14,4) DEFAULT 0 NOT NULL,
-    "average_price" numeric(12,2) DEFAULT 0 NOT NULL,
-    "deduction_total" numeric(12,2) DEFAULT 0 NOT NULL,
-    "net_total" numeric(12,2) DEFAULT 0 NOT NULL,
-    "acid_pack_count" numeric(12,2) DEFAULT 0 NOT NULL,
-    "locked_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "client_recorded_at" timestamp with time zone,
-    "client_created_at" timestamp with time zone,
-    "server_received_at" timestamp with time zone,
-    "revision_no" integer DEFAULT 0 NOT NULL,
-    "deleted_at" timestamp with time zone,
-    "deleted_by_name" "text",
-    "deleted_by_phone" "text",
-    "created_by_user_id" "uuid" NOT NULL,
-    "created_by_name" "text" NOT NULL,
-    "created_by_phone" "text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "configured_price_snapshot" numeric(12,2),
-    "approval_state" "text" DEFAULT 'not_required'::"text" NOT NULL,
-    "approved_by_name" "text",
-    "approval_revision_no" integer,
-    "net_weight" numeric(12,2) GENERATED ALWAYS AS ("trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) STORED,
-    "net_rubber_value" numeric(14,2) GENERATED ALWAYS AS (
-CASE
-    WHEN ("weight" > (0)::numeric) THEN
-    CASE
-        WHEN ("formula_version" >= 2) THEN "floor"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"))
-        ELSE "round"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"), 2)
-    END
-    ELSE (0)::numeric
-END) STORED,
-    "payable_before_rounding" numeric(14,2) GENERATED ALWAYS AS (GREATEST((
-CASE
-    WHEN ("weight" > (0)::numeric) THEN
-    CASE
-        WHEN ("formula_version" >= 2) THEN "floor"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"))
-        ELSE "round"((("rubber_value" * "trunc"(GREATEST(("weight" - "deduct_weight"), (0)::numeric), 2)) / "weight"), 2)
-    END
-    ELSE (0)::numeric
-END - "deduction_total"), (0)::numeric)) STORED,
-    "source_rubber_export_id" "uuid",
-    "source_export_no" "text",
-    "received_at" timestamp with time zone,
-    "received_age_hours" numeric(14,6),
-    "received_age_is_estimated" boolean,
-    "evidence_completion_id" "uuid",
-    "evidence_manual_correction_count" integer DEFAULT 0 NOT NULL,
-    "formula_version" smallint DEFAULT 1 NOT NULL,
-    "input_method" "text" DEFAULT 'manual'::"text" NOT NULL,
-    "ocr_source_id" "uuid",
-    "ocr_image_sha256" "text",
-    "has_ocr_source_image" boolean GENERATED ALWAYS AS (("ocr_source_id" IS NOT NULL)) STORED,
-    "central_price_snapshot" numeric(12,2),
-    "price_allowance_snapshot" numeric(12,2),
-    "effective_price_cap_snapshot" numeric(12,2),
-    "price_rule_revision_snapshot" bigint,
-    "rubber_price_rule_source" "text",
-    "last_submission_fingerprint" "text",
-    "price_adjustment_target" numeric(14,2) DEFAULT 0 NOT NULL,
-    "numbering_metadata" "jsonb",
-    "product_type" "text" DEFAULT "private"."purchase_product"() NOT NULL,
-    "currency_payment" "jsonb",
-    CONSTRAINT "rubber_bills_allowance_snapshot_check" CHECK ((("price_allowance_snapshot" IS NULL) OR ("price_allowance_snapshot" >= (0)::numeric))),
-    CONSTRAINT "rubber_bills_approval_revision_shape_check" CHECK (((("approval_state" = 'not_required'::"text") AND ("approved_by_name" IS NULL) AND ("approval_revision_no" IS NULL)) OR (("approval_state" = 'approved'::"text") AND ("approved_by_name" IS NOT NULL) AND ("approval_revision_no" = "revision_no")))),
-    CONSTRAINT "rubber_bills_approval_state_check" CHECK (("approval_state" = ANY (ARRAY['not_required'::"text", 'approved'::"text"]))),
-    CONSTRAINT "rubber_bills_branch_price_adjustment_target_check" CHECK ((("source_export_no" IS NULL) OR ("price_adjustment_target" = (0)::numeric))),
-    CONSTRAINT "rubber_bills_branch_receipt_shape_check" CHECK (((("source_rubber_export_id" IS NULL) AND ("source_export_no" IS NULL) AND ("received_at" IS NULL) AND ("received_age_hours" IS NULL) AND ("received_age_is_estimated" IS NULL)) OR ((NULLIF("btrim"("source_export_no"), ''::"text") IS NOT NULL) AND ("received_at" IS NOT NULL) AND ("received_age_hours" IS NOT NULL) AND ("received_age_hours" >= (0)::numeric) AND ("received_age_is_estimated" IS NOT NULL) AND ("net_total" = (0)::numeric) AND ("rubber_value" > (0)::numeric) AND ("deduction_total" = "net_rubber_value") AND (("source_rubber_export_id" IS NOT NULL) OR ("record_status" = 'deleted'::"public"."record_status"))))),
-    CONSTRAINT "rubber_bills_cap_snapshot_check" CHECK ((("effective_price_cap_snapshot" IS NULL) OR ("effective_price_cap_snapshot" > (0)::numeric))),
-    CONSTRAINT "rubber_bills_central_snapshot_check" CHECK ((("central_price_snapshot" IS NULL) OR ("central_price_snapshot" > (0)::numeric))),
-    CONSTRAINT "rubber_bills_configured_price_snapshot_check" CHECK ((("configured_price_snapshot" IS NULL) OR ("configured_price_snapshot" >= (0)::numeric))),
-    CONSTRAINT "rubber_bills_deduct_weight_range_check" CHECK ((("deduct_weight" >= (0)::numeric) AND ("deduct_weight" < "weight"))),
-    CONSTRAINT "rubber_bills_evidence_manual_correction_count_nonnegative" CHECK (("evidence_manual_correction_count" >= 0)),
-    CONSTRAINT "rubber_bills_formula_version_check" CHECK (("formula_version" = ANY (ARRAY[1, 2]))),
-    CONSTRAINT "rubber_bills_input_method_check" CHECK (("input_method" = ANY (ARRAY['manual'::"text", 'ocr'::"text"]))),
-    CONSTRAINT "rubber_bills_last_submission_fingerprint_check" CHECK ((("last_submission_fingerprint" IS NULL) OR ("last_submission_fingerprint" ~ '^[0-9a-f]{64}$'::"text"))),
-    CONSTRAINT "rubber_bills_money_values_nonnegative_check" CHECK ((("rubber_value" >= (0)::numeric) AND ("average_price" >= (0)::numeric) AND ("deduction_total" >= (0)::numeric) AND ("net_total" >= (0)::numeric))),
-    CONSTRAINT "rubber_bills_net_total_formula_check" CHECK (("net_total" = "floor"("payable_before_rounding"))),
-    CONSTRAINT "rubber_bills_net_total_whole_baht_check" CHECK (("net_total" = "trunc"("net_total"))),
-    CONSTRAINT "rubber_bills_ocr_hash_check" CHECK ((("ocr_image_sha256" IS NULL) OR (("ocr_image_sha256" = "lower"("ocr_image_sha256")) AND ("ocr_image_sha256" ~ '^[0-9a-f]{64}$'::"text")))),
-    CONSTRAINT "rubber_bills_ocr_shape_check" CHECK (((("input_method" = 'manual'::"text") AND ("ocr_source_id" IS NULL) AND ("ocr_image_sha256" IS NULL)) OR (("input_method" = 'ocr'::"text") AND ("ocr_source_id" IS NOT NULL) AND ("ocr_image_sha256" IS NOT NULL)))),
-    CONSTRAINT "rubber_bills_price_adjustment_target_nonnegative_check" CHECK (("price_adjustment_target" >= (0)::numeric)),
-    CONSTRAINT "rubber_bills_product_type_check" CHECK (("product_type" = ANY (ARRAY['rubber'::"text", 'cassava'::"text", 'dried_cassava'::"text"]))),
-    CONSTRAINT "rubber_bills_rule_source_check" CHECK ((("rubber_price_rule_source" IS NULL) OR ("rubber_price_rule_source" = ANY (ARRAY['group'::"text", 'ungrouped'::"text"])))),
-    CONSTRAINT "rubber_bills_weight_positive_check" CHECK (("weight" > (0)::numeric))
-);
-
-
-ALTER TABLE "public"."rubber_bills" OWNER TO "postgres";
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."deduct_weight" IS 'Single bill-level weight deduction entered by the user.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."weight" IS 'Sum of weigh-row net weights before the single bill-level weight deduction.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."rubber_value" IS 'Exact weigh-row value total before applying the bill-level weight proportion.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."deduction_total" IS 'Money deductions only (stock and debt); excludes the bill-level weight deduction.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."net_total" IS 'Actual customer payable amount floored to whole baht.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."net_weight" IS 'Bill net weight: total weigh-row weight minus the bill-level weight deduction.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."net_rubber_value" IS 'Rubber value after the bill net-weight proportion: v1 rounds half-up to 2 decimals; v2 floors to whole baht.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."payable_before_rounding" IS 'Versioned rubber value minus money deductions before final whole-baht flooring.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."received_age_hours" IS 'Weighted average age at received_at, including verified-to-received transit time.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."evidence_completion_id" IS 'Opaque owner UUID for first-completer-wins device-local weight evidence; no image or OCR data.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."formula_version" IS '1 preserves the historical two-decimal formula; 2 floors calculated line values and rubber value to whole baht.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."input_method" IS 'How the Rubber Bill draft was initiated: manual or OCR.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."has_ocr_source_image" IS 'Safe browser projection; private OCR provenance is never returned.';
-
-
-
-COMMENT ON COLUMN "public"."rubber_bills"."price_adjustment_target" IS 'Latest user-entered target converted into item prices; receipt metadata only and never added to bill totals.';
-
-
-
 CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") RETURNS "text"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public', 'private'
@@ -30239,7 +30746,7 @@ begin
     receiver_name = null, slip_image_url = null, updated_at = now()
   where money_transfer_slips.transfer_id = p_bundle_id;
 
-  select coalesce(sum(greatest(child.net_amount_to_pay - coalesce((
+  select coalesce(sum(greatest(child.net_amount_to_pay - coalesce(child.branch_paid_amount,0) - coalesce((
     select sum(s.amount) from public.money_transfer_slips s where s.transfer_id = child.id
   ), 0), 0)), 0) into v_due
   from public.money_transfers child where child.bundle_parent_id = p_bundle_id and child.record_status = 'active';
@@ -31690,6 +32197,27 @@ CREATE OR REPLACE FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") RET
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
+declare bill uuid; request public.rubber_bill_approval_requests;
+begin
+  if payload->>'operation'='update' and payload->>'queueAction' is null then
+    select id into bill from public.rubber_bills where client_temp_id=payload->>'clientTempId'
+      and location_id=(payload->>'locationId')::uuid;
+    if private.purchase_bill_locked(bill) and not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+  elsif payload->>'queueAction' in ('approve','cancel') then
+    select * into request from public.rubber_bill_approval_requests where id=(payload->>'targetRequestId')::uuid;
+    if request.locked_correction and not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+  end if;
+  return public.submit_rubber_queue_before_purchase_correction(payload);
+end $$;
+
+
+ALTER FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."submit_rubber_queue_before_purchase_correction"("payload" "jsonb") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
 declare
   j private.rubber_queue_jobs; loc uuid; cmd uuid; target uuid; client text; action text;
   fp text; policy jsonb; normalized jsonb; req public.rubber_bill_approval_requests%rowtype;
@@ -31766,7 +32294,7 @@ begin
 end $$;
 
 
-ALTER FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") OWNER TO "postgres";
+ALTER FUNCTION "public"."submit_rubber_queue_before_purchase_correction"("payload" "jsonb") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."sync_acid_stock_entry"("payload" "jsonb") RETURNS "jsonb"
@@ -33129,7 +33657,7 @@ begin
         and t.record_status <> 'deleted'
     ) into v_transfer_locked;
 
-    if coalesce(v_transfer_locked, false) then
+    if coalesce(v_transfer_locked, false) and not private.purchase_correction_allowed('rubber_bill',v_bill_id) then
       return jsonb_build_object(
         'status', 'failed',
         'errorMessage', 'รายการนี้ถูกล็อก ต้องลบ item ออกจากรายการโอนก่อน'
@@ -35157,6 +35685,17 @@ CREATE TABLE IF NOT EXISTS "private"."cash_count_retention_scan" (
 ALTER TABLE "private"."cash_count_retention_scan" OWNER TO "postgres";
 
 
+CREATE TABLE IF NOT EXISTS "private"."purchase_cash_baselines" (
+    "bill_id" "uuid" NOT NULL,
+    "baht" numeric NOT NULL,
+    "kip" numeric NOT NULL,
+    "captured_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL
+);
+
+
+ALTER TABLE "private"."purchase_cash_baselines" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "public"."money_transfer_items" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "transfer_id" "uuid" NOT NULL,
@@ -35210,10 +35749,16 @@ UNION ALL
     'expense'::"text" AS "direction",
     "b"."net_total" AS "source_value",
     "b"."currency_payment" AS "payment",
-    ("b"."net_total" - COALESCE((("b"."currency_payment" ->> 'baht'::"text"))::numeric, "b"."net_total")) AS "baht_delta",
-    (- COALESCE((("b"."currency_payment" ->> 'kip'::"text"))::numeric, (0)::numeric)) AS "kip_delta"
+    ("b"."net_total" - COALESCE(( SELECT "base"."baht"
+           FROM "private"."purchase_cash_baselines" "base"
+          WHERE ("base"."bill_id" = "b"."id")), (("b"."currency_payment" ->> 'baht'::"text"))::numeric, "b"."net_total")) AS "baht_delta",
+    (- COALESCE(( SELECT "base"."kip"
+           FROM "private"."purchase_cash_baselines" "base"
+          WHERE ("base"."bill_id" = "b"."id")), (("b"."currency_payment" ->> 'kip'::"text"))::numeric, (0)::numeric)) AS "kip_delta"
    FROM "public"."rubber_bills" "b"
-  WHERE (("b"."record_status" = 'active'::"public"."record_status") AND "private"."rubber_bill_is_payable"("b"."id") AND (NOT (EXISTS ( SELECT 1
+  WHERE (("b"."record_status" = 'active'::"public"."record_status") AND ("private"."rubber_bill_is_payable"("b"."id") OR (EXISTS ( SELECT 1
+           FROM "private"."purchase_cash_baselines" "frozen"
+          WHERE ("frozen"."bill_id" = "b"."id")))) AND (NOT (EXISTS ( SELECT 1
            FROM "public"."money_transfer_items" "i"
           WHERE (("i"."source_type" = 'rubber_bill'::"text") AND ("i"."source_id" = "b"."id"))))));
 
@@ -35599,6 +36144,65 @@ CREATE OR REPLACE VIEW "private"."purchase_approval_settings" AS
 
 
 ALTER VIEW "private"."purchase_approval_settings" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."purchase_correction_context" (
+    "backend_pid" integer NOT NULL,
+    "transaction_id" bigint NOT NULL,
+    "entity_type" "text" NOT NULL,
+    "entity_id" "uuid" NOT NULL
+);
+
+
+ALTER TABLE "private"."purchase_correction_context" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."purchase_correction_results" (
+    "request_id" "uuid" NOT NULL,
+    "bill_id" "uuid" NOT NULL,
+    "actor_id" "uuid" NOT NULL,
+    "before_bill" "jsonb" NOT NULL,
+    "after_bill" "jsonb" NOT NULL,
+    "result" "jsonb" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL,
+    "audit" "jsonb" NOT NULL
+);
+
+
+ALTER TABLE "private"."purchase_correction_results" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."purchase_correction_settlements" (
+    "request_id" "uuid" NOT NULL,
+    "currency" "text" NOT NULL,
+    "bill_id" "uuid" NOT NULL,
+    "amount" numeric NOT NULL,
+    "income_expense_id" "uuid" NOT NULL,
+    CONSTRAINT "purchase_correction_settlements_currency_check" CHECK (("currency" = ANY (ARRAY['baht'::"text", 'kip'::"text"])))
+);
+
+
+ALTER TABLE "private"."purchase_correction_settlements" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."purchase_transfer_report_evidence" (
+    "report_id" "uuid" NOT NULL,
+    "transfer_id" "uuid" NOT NULL,
+    "snapshot" "jsonb" NOT NULL
+);
+
+
+ALTER TABLE "private"."purchase_transfer_report_evidence" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."purchase_transfer_supplements" (
+    "slip_id" "uuid" NOT NULL,
+    "transfer_id" "uuid" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL
+);
+
+
+ALTER TABLE "private"."purchase_transfer_supplements" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."rubber_weight_alert_group_locations" (
@@ -36882,7 +37486,7 @@ CREATE TABLE IF NOT EXISTS "public"."report_items" (
     "eligibility_at" timestamp with time zone NOT NULL,
     "active" boolean DEFAULT true NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    CONSTRAINT "report_items_entity_type_check" CHECK (("entity_type" = ANY (ARRAY['rubber_bill'::"text", 'rubber_export'::"text", 'income_expense'::"text", 'acid_stock_entry'::"text", 'time_segment'::"text", 'leave_request'::"text", 'financial_transaction'::"text", 'payroll_slip'::"text", 'bank_transfer_source'::"text", 'bank_transfer_target'::"text", 'cash_transfer_sent'::"text", 'cash_transfer_received'::"text"])))
+    CONSTRAINT "report_items_entity_type_check" CHECK (("entity_type" = ANY (ARRAY['rubber_bill'::"text", 'rubber_export'::"text", 'income_expense'::"text", 'acid_stock_entry'::"text", 'time_segment'::"text", 'leave_request'::"text", 'financial_transaction'::"text", 'payroll_slip'::"text", 'bank_transfer_source'::"text", 'bank_transfer_target'::"text", 'cash_transfer_sent'::"text", 'cash_transfer_received'::"text", 'purchase_transfer_supplement'::"text"])))
 );
 
 
@@ -37459,6 +38063,41 @@ ALTER TABLE ONLY "private"."master_data_sequences"
 
 ALTER TABLE ONLY "private"."money_transfer_delete_context"
     ADD CONSTRAINT "money_transfer_delete_context_pkey" PRIMARY KEY ("backend_pid", "transaction_id", "transfer_id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_cash_baselines"
+    ADD CONSTRAINT "purchase_cash_baselines_pkey" PRIMARY KEY ("bill_id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_context"
+    ADD CONSTRAINT "purchase_correction_context_pkey" PRIMARY KEY ("backend_pid", "transaction_id", "entity_type", "entity_id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_results"
+    ADD CONSTRAINT "purchase_correction_results_pkey" PRIMARY KEY ("request_id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_settlements"
+    ADD CONSTRAINT "purchase_correction_settlements_income_expense_id_key" UNIQUE ("income_expense_id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_settlements"
+    ADD CONSTRAINT "purchase_correction_settlements_pkey" PRIMARY KEY ("request_id", "currency");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
+    ADD CONSTRAINT "purchase_transfer_report_evidence_pkey" PRIMARY KEY ("report_id", "transfer_id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_supplements"
+    ADD CONSTRAINT "purchase_transfer_supplements_pkey" PRIMARY KEY ("slip_id");
 
 
 
@@ -38259,6 +38898,10 @@ CREATE INDEX "individual_bonus_exports_source" ON "private"."individual_bonus_ex
 
 
 
+CREATE INDEX "purchase_correction_results_bill" ON "private"."purchase_correction_results" USING "btree" ("bill_id");
+
+
+
 CREATE UNIQUE INDEX "rubber_bill_issuer_device_branch_unique" ON "private"."rubber_bill_issuers" USING "btree" ("device_id", "location_id") WHERE ("device_id" IS NOT NULL);
 
 
@@ -38883,6 +39526,10 @@ CREATE OR REPLACE TRIGGER "capture_currency" BEFORE INSERT ON "public"."cash_cou
 
 
 
+CREATE OR REPLACE TRIGGER "capture_locked_purchase_request" BEFORE INSERT OR UPDATE ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."capture_locked_purchase_request"();
+
+
+
 CREATE OR REPLACE TRIGGER "capture_time_payroll_employment_boundary" AFTER INSERT ON "public"."time_tracking_audit_logs" FOR EACH ROW EXECUTE FUNCTION "private"."capture_time_payroll_employment_boundary"();
 
 
@@ -39136,6 +39783,10 @@ CREATE OR REPLACE TRIGGER "guard_pending_income_expense_request" BEFORE INSERT O
 
 
 CREATE OR REPLACE TRIGGER "guard_pending_stock_entry_delete_request" BEFORE INSERT OR UPDATE OF "request_status" ON "public"."stock_entry_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_pending_work_request"();
+
+
+
+CREATE OR REPLACE TRIGGER "guard_purchase_settlement" BEFORE DELETE OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_settlement"();
 
 
 
@@ -39557,6 +40208,46 @@ ALTER TABLE ONLY "private"."kip_rate_history"
 
 ALTER TABLE ONLY "private"."kip_rate_history"
     ADD CONSTRAINT "kip_rate_history_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_cash_baselines"
+    ADD CONSTRAINT "purchase_cash_baselines_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_results"
+    ADD CONSTRAINT "purchase_correction_results_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_settlements"
+    ADD CONSTRAINT "purchase_correction_settlements_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_settlements"
+    ADD CONSTRAINT "purchase_correction_settlements_income_expense_id_fkey" FOREIGN KEY ("income_expense_id") REFERENCES "public"."income_expense"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
+    ADD CONSTRAINT "purchase_transfer_report_evidence_report_id_fkey" FOREIGN KEY ("report_id") REFERENCES "public"."report_batches"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
+    ADD CONSTRAINT "purchase_transfer_report_evidence_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_supplements"
+    ADD CONSTRAINT "purchase_transfer_supplements_slip_id_fkey" FOREIGN KEY ("slip_id") REFERENCES "public"."money_transfer_slips"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_supplements"
+    ADD CONSTRAINT "purchase_transfer_supplements_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
 
 
 
@@ -41615,6 +42306,226 @@ REVOKE ALL ON FUNCTION "private"."apply_currency_payment"() FROM PUBLIC;
 
 
 
+REVOKE ALL ON FUNCTION "private"."purchase_product"() FROM PUBLIC;
+
+
+
+GRANT ALL ON TABLE "public"."rubber_bills" TO "service_role";
+
+
+
+GRANT SELECT("id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("client_temp_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("local_bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("server_bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("idempotency_key") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("sync_status") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("record_status") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("location_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("bill_date") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("customer_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("customer_name") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("bill_type") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("deduct_weight") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("weight") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("rubber_value") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("average_price") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("deduction_total") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("net_total") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("acid_pack_count") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("locked_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("client_recorded_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("client_created_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("server_received_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("revision_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("deleted_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("deleted_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("deleted_by_phone") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("created_by_user_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("created_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("created_by_phone") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("created_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("updated_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("configured_price_snapshot") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("approval_state") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("approved_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("approval_revision_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("net_weight") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("net_rubber_value") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("payable_before_rounding") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("source_rubber_export_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("source_export_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("received_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("received_age_hours") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("received_age_is_estimated") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("evidence_completion_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("evidence_manual_correction_count") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("formula_version") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("input_method") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("has_ocr_source_image") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("product_type") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+GRANT SELECT("currency_payment") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "private"."apply_purchase_cash_difference"("request" "uuid", "bill" "public"."rubber_bills") FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean, "p_audit_comment" "text") FROM PUBLIC;
 
 
@@ -41845,6 +42756,10 @@ REVOKE ALL ON FUNCTION "private"."capture_income_background_approval_outcome"() 
 
 
 REVOKE ALL ON FUNCTION "private"."capture_income_create_approval_outcome"() FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."capture_locked_purchase_request"() FROM PUBLIC;
 
 
 
@@ -42091,6 +43006,10 @@ REVOKE ALL ON FUNCTION "private"."guard_payment_bundle_transfer"() FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."guard_pending_work_request"() FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."guard_purchase_settlement"() FROM PUBLIC;
 
 
 
@@ -42372,15 +43291,19 @@ REVOKE ALL ON FUNCTION "private"."process_rubber_queue_batch"("p_limit" integer,
 
 
 
+REVOKE ALL ON FUNCTION "private"."purchase_bill_locked"("bill" "uuid") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."purchase_correction_allowed"("kind" "text", "entity" "uuid") FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."purchase_daily_source_id"("p_product" "text", "p_date" "date") FROM PUBLIC;
 
 
 
 REVOKE ALL ON FUNCTION "private"."purchase_dashboard_metrics"("p_location_id" "uuid", "p_product" "text") FROM PUBLIC;
-
-
-
-REVOKE ALL ON FUNCTION "private"."purchase_product"() FROM PUBLIC;
 
 
 
@@ -42460,7 +43383,15 @@ REVOKE ALL ON FUNCTION "private"."report_native_currency_rows"("p_report_id" "uu
 
 
 
+REVOKE ALL ON FUNCTION "private"."reportable_items"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."reportable_items_before_payment_bundles"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."reportable_items_before_purchase_corrections"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
 
@@ -42493,6 +43424,14 @@ REVOKE ALL ON FUNCTION "private"."resolve_rubber_bill_price_policy_before_queue"
 
 
 REVOKE ALL ON FUNCTION "private"."resolve_rubber_bill_price_policy_without_quota"("p_location_id" "uuid") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."restate_purchase_exports"("source_bill" "uuid") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."restate_purchase_transfer"("source_bill" "uuid") FROM PUBLIC;
 
 
 
@@ -42769,6 +43708,12 @@ GRANT ALL ON FUNCTION "public"."adjust_rubber_export_weight"("p_export_id" "uuid
 
 
 
+REVOKE ALL ON FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slip" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slip" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slip" "jsonb") TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_approval_request"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_approval_request"("p_request_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_approval_request"("p_request_id" "uuid") TO "service_role";
@@ -42782,6 +43727,11 @@ GRANT ALL ON FUNCTION "public"."approve_rubber_bill_before_commands_202610280100
 
 REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_before_currency"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_before_currency"("p_request_id" "uuid") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_before_locked_correction"("p_request_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."approve_rubber_bill_before_locked_correction"("p_request_id" "uuid") TO "service_role";
 
 
 
@@ -43616,6 +44566,12 @@ GRANT ALL ON FUNCTION "public"."get_pending_branch_money_transfers"("p_location_
 
 
 
+REVOKE ALL ON FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."get_purchase_pending_approval_counts"("p_location_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_purchase_pending_approval_counts"("p_location_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_purchase_pending_approval_counts"("p_location_ids" "uuid"[]) TO "service_role";
@@ -43625,6 +44581,12 @@ GRANT ALL ON FUNCTION "public"."get_purchase_pending_approval_counts"("p_locatio
 REVOKE ALL ON FUNCTION "public"."get_purchase_product_capabilities"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_purchase_product_capabilities"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_purchase_product_capabilities"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report_id" "uuid") TO "service_role";
 
 
 
@@ -44134,218 +45096,6 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."payroll_s
 
 
 
-GRANT ALL ON TABLE "public"."rubber_bills" TO "service_role";
-
-
-
-GRANT SELECT("id") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("client_temp_id") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("local_bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("server_bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("idempotency_key") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("sync_status") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("record_status") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("location_id") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("bill_date") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("customer_id") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("customer_name") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("bill_type") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("deduct_weight") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("weight") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("rubber_value") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("average_price") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("deduction_total") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("net_total") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("acid_pack_count") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("locked_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("client_recorded_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("client_created_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("server_received_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("revision_no") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("deleted_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("deleted_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("deleted_by_phone") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("created_by_user_id") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("created_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("created_by_phone") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("created_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("updated_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("configured_price_snapshot") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("approval_state") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("approved_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("approval_revision_no") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("net_weight") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("net_rubber_value") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("payable_before_rounding") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("source_rubber_export_id") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("source_export_no") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("received_at") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("received_age_hours") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("received_age_is_estimated") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("evidence_completion_id") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("evidence_manual_correction_count") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("formula_version") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("input_method") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("has_ocr_source_image") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("product_type") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
-GRANT SELECT("currency_payment") ON TABLE "public"."rubber_bills" TO "authenticated";
-
-
-
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") TO "service_role";
@@ -44416,8 +45166,8 @@ GRANT ALL ON FUNCTION "public"."reserve_sms_challenge"("p_user" "uuid", "p_sessi
 
 
 REVOKE ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text") TO "authenticated";
 
 
 
@@ -44748,6 +45498,11 @@ GRANT ALL ON FUNCTION "public"."submit_numbered_rubber_queue"("payload" "jsonb")
 REVOKE ALL ON FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."submit_rubber_queue_before_purchase_correction"("payload" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."submit_rubber_queue_before_purchase_correction"("payload" "jsonb") TO "service_role";
 
 
 

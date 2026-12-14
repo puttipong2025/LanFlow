@@ -821,7 +821,12 @@ export function RubberBillModal({
           onPriceAdjustmentApply={(items, target) => { setWeighItems(items); setPriceAdjustmentTarget(target); }}
         />
 
-        <RubberBillSaveActions policyStatus={policyStatus} onRetryPolicy={onRetryPolicy} isSubmitting={isSubmitting} requiresApproval={requiresNonCurrentDateApproval || exceedsEffectivePriceCap} />
+        {bill && (bill.reportLockNo || bill.transferLockId) && (
+          <p role="status" className="px-4 text-pretty text-sm text-ink/70">
+            การแก้บิลนี้ต้องได้รับอนุมัติ ยอดเงิน รายงาน และต้นทุนที่เกี่ยวข้องจะปรับเมื่ออนุมัติสำเร็จ
+          </p>
+        )}
+        <RubberBillSaveActions policyStatus={policyStatus} onRetryPolicy={onRetryPolicy} isSubmitting={isSubmitting} requiresApproval={Boolean(bill?.reportLockNo || bill?.transferLockId) || requiresNonCurrentDateApproval || exceedsEffectivePriceCap} />
       </form>
     </ModalShell>
   );

@@ -19,7 +19,7 @@ import { usePerRecordSyncRetry } from "@/hooks/usePerRecordSyncRetry";
 import { useRubberBillApprovals } from "@/hooks/useRubberBillApprovals";
 import { useRubberBillPolicyGate } from "@/hooks/useRubberBillPolicyGate";
 import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
-import { canApproveRubberBills } from "@/lib/permissions";
+import { canApproveRubberBills, canManageSystemFeatures } from "@/lib/permissions";
 import {
   getOfflineSyncedActionBlockReason,
   canDeleteUnsubmittedRubberBill,
@@ -202,10 +202,12 @@ export function RubberBillsModule({
 
   const filteredBills = displayedBills.filter(bill => matchesRubberBillSearch(bill, search));
   function getActionBlockReason(bill: RubberBill, action: "edit" | "delete" | "payment" = "edit") {
+    const canCorrectLockedBill = action === "edit" && canManageSystemFeatures(profile)
+      && !bill.sourceRubberExportId;
     if (action === "payment" && (bill.syncStatus === "failed" || bill.syncStatus === "conflict")) return "แก้ไขรายการซิงก์ที่มีปัญหาก่อนเลือกวิธีจ่าย";
-    return (bill.clientTempId === pendingBillClientId ? "กำลังดำเนินการ..." : null) ?? (bill.approvalPending ? "รายการนี้รออนุมัติ จึงยังแก้ไขหรือลบไม่ได้" : null) ?? (bill.reportLockNo ? `ล็อกโดยรายงาน ${bill.reportLockNo} — ต้องลบรายงานล่าสุดตามลำดับก่อน` : null)
+    return (bill.clientTempId === pendingBillClientId ? "กำลังดำเนินการ..." : null) ?? (bill.approvalPending ? "รายการนี้รออนุมัติ จึงยังแก้ไขหรือลบไม่ได้" : null) ?? (bill.reportLockNo && !canCorrectLockedBill ? `ล็อกโดยรายงาน ${bill.reportLockNo} — ต้องลบรายงานล่าสุดตามลำดับก่อน` : null)
       ?? getOfflineSyncedActionBlockReason(bill, isOnline)
-      ?? (bill.transferLockId ? RUBBER_BILL_TRANSFER_LOCK_MESSAGE : null)
+      ?? (bill.transferLockId && !canCorrectLockedBill ? RUBBER_BILL_TRANSFER_LOCK_MESSAGE : null)
       ?? (action === "payment" && canDeleteUnsubmittedRubberBill(bill) ? null : getRubberBillSyncActionBlockReason(bill, action === "payment" ? "edit" : action));
   }
 

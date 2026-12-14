@@ -3,6 +3,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/locked-purchase-report-route.spec.ts',
     "**/master-data-round2.spec.ts",
     "**/master-data-scrutiny.spec.ts",
     "**/master-data.spec.ts",

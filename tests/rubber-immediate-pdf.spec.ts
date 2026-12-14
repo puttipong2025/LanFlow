@@ -45,6 +45,15 @@ test("local receipt eligibility rejects approval and unknown policy for both cre
   expect(rubberReceiptEligibility({ ...bill(true), serverCreatedAt: "2000-01-01" }, settings)).toBe("approval_required");
 });
 
+test("reported and transfer-linked edits wait for approval before sharing a receipt", () => {
+  const source = bill(true);
+  for (const locked of [{ ...source, reportLockNo: "RPT-1" }, { ...source, transferLockId: "transfer-1" }]) {
+    expect(rubberReceiptEligibility(locked, settings)).toBe("approval_required");
+    expect(immediateRubberReceipt(locked, settings, source)).toBeNull();
+    expect(immediateRubberReceipt(source, settings, locked)).toBeNull();
+  }
+});
+
 test("the edited receipt is immutable, uses local reference and cannot reuse an approved Server snapshot", () => {
   const source = bill(true), snapshot = immediateRubberReceipt(source, settings)!;
   source.customerName = "Later Server response"; source.weighItems![0].price = 99;

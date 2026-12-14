@@ -208,7 +208,8 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
                 : manager === "approve" ? "อนุมัติคำขอแล้ว" : "ลบคำขอแล้ว", !managerRetired);
               const scope = { ownerUserId, locationId: event.locationId };
               try {
-                if (manager && row.result.errorCode !== "APPROVAL_PRICE_LIMIT_EXCEEDED") {
+                if (manager && row.result.errorCode !== "APPROVAL_PRICE_LIMIT_EXCEEDED"
+                    && row.result.errorCode !== "PURCHASE_CORRECTION_WEIGHT") {
                   await removeRubberBillApprovalRequestFromPendingFeedCache(queryClient, scope, event.payload.targetRequestId);
                   if (row.result.status === "approved" && row.result.operation === "delete" && typeof row.result.billId === "string") {
                     await removeRubberBillFromOperationalFeedCacheByBillId(queryClient, scope, row.result.billId);
@@ -218,6 +219,11 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
                 }
               } catch (error) { console.warn("Unable to refresh completed Rubber command cache", error); }
               changed.add(event.locationId);
+              if (manager === "approve" && row.result.status === "approved" && Array.isArray(row.result.affectedLocationIds)) {
+                for (const locationId of row.result.affectedLocationIds) {
+                  if (!sameUuid(locationId, event.locationId)) changed.add(locationId.toLowerCase());
+                }
+              }
             } else if (!confirmed && !managerRetired) {
               deferUnconfirmedAdmission();
               await reconcileSyncEventsIfCurrent([event], { ...event, nextAttemptAt: Date.now() + 15_000 } as CentralEvent);

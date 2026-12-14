@@ -30,21 +30,29 @@ export function deriveMoneyTransferStatus({
 }
 
 export function getMoneyTransferPaymentSummary(
-  transfer: Pick<MoneyTransfer, "netAmountToPay" | "slips" | "transferStatus" | "paidAmount">,
+  transfer: Pick<MoneyTransfer, "netAmountToPay" | "slips" | "transferStatus" | "paidAmount"> & Partial<Pick<MoneyTransfer, "branchPaidAmount">>,
 ) {
   const amountDue = transfer.netAmountToPay;
   const amountPaid = transfer.paidAmount ?? sumMoneyTransferSlips(transfer.slips);
-  const status = deriveMoneyTransferStatus({
+  const branchPaid = transfer.branchPaidAmount ?? 0;
+  const difference = (Math.round(amountPaid * 100) + Math.round(branchPaid * 100) - Math.round(amountDue * 100)) / 100;
+  let status = deriveMoneyTransferStatus({
     amountDue,
-    amountPaid,
-    branchPaysRemaining: transfer.transferStatus === "branch_and_transfer",
+    amountPaid: amountPaid + branchPaid,
+    branchPaysRemaining: branchPaid === 0 && transfer.transferStatus === "branch_and_transfer",
     cancelled: transfer.transferStatus === "cancelled",
   });
+  // The database keeps real cent balances open; legacy draft tolerance must not hide them.
+  if (status === "paid" && ((transfer.transferStatus === "partial" && difference < 0)
+    || (transfer.transferStatus === "overpaid" && difference > 0))) status = transfer.transferStatus;
+  else if (status === "advance_payment" && transfer.transferStatus === "overpaid") status = "overpaid";
+  else if (status === "paid" && branchPaid > 0) status = "branch_and_transfer";
+  else if (amountDue === 0 && amountPaid + branchPaid === 0 && transfer.transferStatus === "paid") status = "paid";
 
   return {
     amountDue,
     amountPaid,
-    difference: amountPaid - amountDue,
+    difference,
     status,
   };
 }

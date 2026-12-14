@@ -1,36 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { requireRubberApprover } from "@/lib/server/auth";
+import { purchaseCorrectionWeightMessage } from "@/lib/rubber-bills/purchase-correction-error";
+import { isConfirmedRubberManagerResult } from "@/lib/rubber-bills/central-queue-contract";
 import {
-  isIsoTimestamp,
-  isJsonObject,
-  isSafePositiveInteger,
   isUuid,
   managementAuthFailure,
   opaqueRpcErrorResponse,
   managementErrorResponse,
 } from "@/lib/server/management-route-error";
-
-function isRubberBillApprovalResult(value: unknown, expectedRequestId: string) {
-  if (!isJsonObject(value)
-      || value.status !== "approved"
-      || !isUuid(value.requestId)
-      || value.requestId.toLowerCase() !== expectedRequestId
-      || (value.operation !== "create" && value.operation !== "update" && value.operation !== "delete")
-      || !isUuid(value.billId)
-      || !isJsonObject(value.syncResult)) {
-    return false;
-  }
-
-  return value.syncResult.status === "synced"
-    && isUuid(value.syncResult.id)
-    && value.syncResult.id.toLowerCase() === value.billId.toLowerCase()
-    && typeof value.syncResult.serverBillNo === "string"
-    && value.syncResult.serverBillNo.trim().length > 0
-    && isSafePositiveInteger(value.syncResult.revisionNo)
-    && (value.operation !== "create" || value.syncResult.revisionNo === 1)
-    && isIsoTimestamp(value.syncResult.serverReceivedAt);
-}
 
 export async function POST(
   request: NextRequest,
@@ -50,11 +28,17 @@ export async function POST(
       { p_request_id: requestId }
     );
 
+    if (error?.code === "55P03") return NextResponse.json({ errorMessage: "ข้อมูลกำลังใช้งาน กรุณาลองใหม่" }, { status: 409 });
+    if (error?.message.startsWith("PURCHASE_CORRECTION_FORBIDDEN")) return NextResponse.json({
+      errorMessage: "การแก้บิลที่ผูกเอกสารต้องใช้สิทธิ์ Super Admin หรือ System Manager",
+    }, { status: 403 });
+    const weightMessage = purchaseCorrectionWeightMessage(error?.message);
+    if (weightMessage) return NextResponse.json({ errorMessage: weightMessage }, { status: 400 });
     if (error?.message.startsWith("APPROVAL_PRICE_LIMIT_EXCEEDED:")) return managementErrorResponse(error, "ราคาเกินเพดาน");
     if (error) {
       return opaqueRpcErrorResponse(error, "อนุมัติคำขอไม่สำเร็จ", ["P0001"]);
     }
-    if (!isRubberBillApprovalResult(data, requestId)) {
+    if (!isConfirmedRubberManagerResult(data, "approve", requestId)) {
       return NextResponse.json(
         { errorMessage: "ระบบไม่ตอบกลับผลการอนุมัติตามรูปแบบที่กำหนด" },
         { status: 500 },

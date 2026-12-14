@@ -8,6 +8,7 @@ import { chunkUniqueIds } from "@/lib/server/chunk-ids";
 import { isUuid } from "@/lib/server/rubber-export-response";
 import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { parsePaymentBundleDetailPage } from "@/lib/payment-bundle-detail";
+import { parsePurchaseTransferEvidence } from "@/lib/reports/purchase-transfer-evidence";
 
 export const dynamic = "force-dynamic";
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
@@ -163,11 +164,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     if (ledgerResult.error) throw new Error(ledgerResult.error.message);
     if (stockBalanceResult.error) throw new Error(stockBalanceResult.error.message);
+    // Read evidence after bank rows: an approval may commit while those rows are loading.
+    const transferEvidenceResult = await client.rpc("get_purchase_report_transfer_evidence", { p_report_id: reportId });
+    if (transferEvidenceResult.error) throw new Error(transferEvidenceResult.error.message);
+    const transferEvidence = parsePurchaseTransferEvidence(transferEvidenceResult.data, {
+      transferIds: ids(items, "bank_transfer_source"), supplementIds: ids(items, "purchase_transfer_supplement"),
+    });
+    const frozenBankById = new Map(transferEvidence.snapshots.map(row => [row.id, row]));
+    const reportBank = bank.map(row => frozenBankById.get(row.id) ?? row).concat(transferEvidence.supplements);
 
     const bundleChildrenById = await paymentBundleChildren(
-      client, bank.filter((row) => row.is_payment_bundle).map((row) => row.id),
+      client, reportBank.filter((row) => row.is_payment_bundle && !Array.isArray(row.purchase_bundle_children)).map((row) => row.id),
     );
-    const bundleChildren = [...bundleChildrenById.values()].flat();
+    const bundleChildren = reportBank.flatMap(row => row.purchase_bundle_children ?? bundleChildrenById.get(row.id) ?? []);
     const profileIds = [...new Set([
       ...segments.map((row) => row.profile_id),
       ...financial.map((row) => row.profile_id),
@@ -300,12 +309,13 @@ export async function GET(request: NextRequest, context: RouteContext) {
           amount: number(row.net_pay),
         })),
       ],
-      bankTransfers: bank.map((row) => {
+      bankTransfers: reportBank.map((row) => {
         const slips = (Array.isArray(row.money_transfer_slips) ? row.money_transfer_slips : []) as Array<Record<string, any>>;
-        const children = (bundleChildrenById.get(row.id) ?? [])
+        const children = ((row.purchase_bundle_children as Record<string, any>[] | undefined) ?? bundleChildrenById.get(row.id) ?? [])
           .map((child) => {
             const childSlips = Array.isArray(child.money_transfer_slips) ? child.money_transfer_slips : [];
-            const previousPaid = childSlips.reduce((sum: number, slip: Record<string, any>) => sum + number(slip.amount), 0);
+            const previousPaid = number(child.branch_paid_amount)
+              + childSlips.reduce((sum: number, slip: Record<string, any>) => sum + number(slip.amount), 0);
             const outstanding = Math.max(0, number(child.net_amount_to_pay) - previousPaid);
             const allocated = number(child.bundle_allocated_amount);
             return {

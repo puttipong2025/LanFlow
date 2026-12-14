@@ -1,5 +1,6 @@
 import { isIsoTimestamp, isJsonObject, isPostgresText, isSafePositiveInteger, isUuid, sameUuid } from "@/lib/validation/primitives";
 import { isRubberBillNumbering } from "./numbering-contract";
+import { purchaseCorrectionWeightMessage } from "./purchase-correction-error";
 
 function isBoundedQueueText(value: unknown, maxCharacters: number): value is string {
   return typeof value === "string" && value.length <= maxCharacters * 2 && isPostgresText(value)
@@ -9,10 +10,12 @@ function isBoundedQueueText(value: unknown, maxCharacters: number): value is str
 export function isConfirmedRubberManagerResult(value: unknown, action: "approve" | "cancel", target: string) {
   if (!isJsonObject(value) || !sameUuid(value.requestId, target)) return false;
   if (action === "cancel") return value.status === "cancelled";
+  if (value.affectedLocationIds !== undefined && (!Array.isArray(value.affectedLocationIds)
+    || value.affectedLocationIds.length === 0 || !value.affectedLocationIds.every(isUuid))) return false;
   const sync = value.syncResult;
   return value.status === "approved" && isUuid(value.billId) && typeof value.operation === "string"
     && ["create", "update", "delete"].includes(value.operation)
-    && isJsonObject(sync) && sync.status === "synced" && sync.id === value.billId
+    && isJsonObject(sync) && sync.status === "synced" && sameUuid(sync.id, value.billId)
     && isSafePositiveInteger(sync.revisionNo)
     && (value.operation !== "create" || sync.revisionNo === 1)
     && typeof sync.serverBillNo === "string" && sync.serverBillNo.trim().length > 0 && isIsoTimestamp(sync.serverReceivedAt);
@@ -106,7 +109,9 @@ export function isRubberQueueSubmission(value: unknown): value is Record<string,
     && (value.operation === "create" ? value.expectedRevisionNo === 0 : Number(value.expectedRevisionNo) > 0);
 }
 
-export function rubberQueueMessage(row: Pick<RubberQueueRow, "state" | "errorCode">) {
+export function rubberQueueMessage(row: Pick<RubberQueueRow, "state" | "errorCode"> & Partial<Pick<RubberQueueRow, "result">>) {
+  if (row.errorCode === "PURCHASE_CORRECTION_WEIGHT") return purchaseCorrectionWeightMessage(row.result?.errorMessage)
+    ?? "น้ำหนักต้นทางน้อยกว่าน้ำหนักส่งออกจริง กรุณาตรวจสอบบิลก่อนอนุมัติใหม่";
   if (row.errorCode === "APPROVAL_PRICE_LIMIT_EXCEEDED") return "ราคาเกินเพดานอนุมัติ ต้องให้ System Manager หรือ Super Admin อนุมัติ";
   if (row.errorCode === "BILL_ALREADY_DELETED") return "บิลนี้ถูกลบแล้ว";
   if (row.errorCode === "COMMAND_SUPERSEDED" || row.errorCode === "STALE_COMMAND_CONTEXT"

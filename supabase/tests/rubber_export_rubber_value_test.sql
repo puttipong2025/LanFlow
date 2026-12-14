@@ -77,7 +77,7 @@ select extensions.ok(
 select extensions.ok(
   pg_get_functiondef('private.reportable_items_before_time_payroll_payment(uuid,timestamptz)'::regprocedure)
     like '%private.rubber_bill_is_export_reportable(b.id)%'
-  and pg_get_functiondef('private.reportable_items(uuid,timestamptz)'::regprocedure)
+  and pg_get_functiondef('private.reportable_items_before_purchase_corrections(uuid,timestamptz)'::regprocedure)
     like '%private.reportable_items_before_time_payroll_payment%',
   'Report Batch includes positive-value zero-payable rubber bills'
 );

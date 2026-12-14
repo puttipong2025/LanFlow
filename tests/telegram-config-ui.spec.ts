@@ -79,6 +79,7 @@ for (const width of [375, 1280]) {
     await dialog.getByRole("button", { name: "ทดสอบการส่ง" }).click();
     await expect.poll(() => calls.map((call) => call.method)).toEqual(["GET", "PUT", "PUT", "POST"]);
     expect(calls.every((call) => call.path.startsWith("/api/lanflow/telegram-badge/"))).toBe(true);
+    await expect(dialog.getByRole("button", { name: "ทดสอบการส่ง" })).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("button", { name: "เปิด Telegram" })).toBeFocused();

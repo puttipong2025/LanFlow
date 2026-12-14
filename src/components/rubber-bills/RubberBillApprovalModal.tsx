@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { RubberApprovalPolicyPanel } from "@/components/rubber-bills/RubberApprovalPolicyPanel";
+import { PurchaseCorrectionReview } from "@/components/rubber-bills/PurchaseCorrectionReview";
 import { useLocations } from "@/hooks/useLocations";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useRubberBillApprovals } from "@/hooks/useRubberBillApprovals";
@@ -33,6 +34,7 @@ const reasonLabels: Record<RubberBillApprovalReason, string> = {
   time: "พ้นเวลาที่กำหนด",
   non_current_date: "วันที่ไม่ใช่วันปัจจุบัน",
   currency_correction: "แก้สกุลเงินที่ยืนยันแล้ว",
+  locked_correction: "แก้บิลที่ผูกเอกสาร",
 };
 
 export function RubberBillApprovalModal({
@@ -119,6 +121,7 @@ export function RubberBillApprovalModal({
   function priceBlock(request: RubberBill) {
     if (!isOnline) return "เชื่อมต่ออินเทอร์เน็ตเพื่ออนุมัติ";
     if (canManageSettings) return null;
+    if (request.approvalReasons?.includes("locked_correction")) return "การแก้บิลที่ติดเอกสารต้องให้ Super Admin หรือ System Manager อนุมัติ";
     if (priceAccess.isError) return "ตรวจเพดานไม่สำเร็จ กรุณาลองใหม่";
     if (priceAccess.isFetching) return "กำลังตรวจเพดานอนุมัติ";
     const access = priceAccess.data?.find(row => row.requestId === request.approvalRequestId);
@@ -355,6 +358,9 @@ export function RubberBillApprovalModal({
                           ["ยอดสุทธิ", `${formatNumber(summary.netTotal)} บาท`],
                         ].map(([label, value]) => <div key={label}><dt className="text-xs text-ink/60">{label}</dt><dd className="mt-1 break-words font-semibold tabular-nums text-ink">{value}</dd></div>)}
                       </dl>
+                      {canManageSettings && request.approvalOperation === "update" && request.approvalRequestId && (
+                        <PurchaseCorrectionReview requestId={request.approvalRequestId} />
+                      )}
                     </div>
                   </div>
                 </article>

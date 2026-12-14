@@ -4,6 +4,7 @@ import { isRubberBillApprovalSettings } from "./approval";
 
 export function rubberReceiptEligibility(bill: RubberBill, settings: EffectiveRubberApprovalSettings | null | undefined, now = Date.now(), previous?: RubberBill) {
   if (bill.approvalPending) return "approval_required";
+  if (bill.reportLockNo || bill.transferLockId || previous?.reportLockNo || previous?.transferLockId) return "approval_required";
   if (!isRubberBillApprovalSettings(settings, bill.locationId)) return "unknown";
   const prices = bill.weighItems?.map(item => item.price) ?? [];
   if (!prices.length || prices.some(price => !Number.isFinite(price) || price < 0)) return "unknown";
