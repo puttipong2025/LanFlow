@@ -1,6 +1,6 @@
 # หลักฐานตรวจการยกเลิกบิลรับซื้อ
 
-พัฒนาและตรวจรับตาม `docs/locked-purchase-cancellation-plan.md` และ Daily วันที่ 14 ธันวาคม 2026 ใน working tree งานฐานข้อมูลใช้ forward migration `20261214010000_purchase_bill_cancellations.sql` ซึ่งรอติดตั้งบน Cloud
+พัฒนาและตรวจรับตาม `docs/locked-purchase-cancellation-plan.md` และ Daily วันที่ 14 ธันวาคม 2026 ติดตั้ง forward migration `20261214010000_purchase_bill_cancellations.sql` บน Cloud LanFlow แล้ว ส่วนบันทึกรอบสแกนด้านล่างเป็นประวัติก่อนการปล่อยงาน ดูผลล่าสุดที่หัวข้อ Release วันที่ 14 ธันวาคม 2026
 
 ## การทดลองเงินสด
 
@@ -162,3 +162,13 @@ Focused contract และ cache regression ผ่าน 36 ข้อหลั�
 ผลตรวจรอบที่เจ็ดผ่าน SQL 134 ข้อพร้อม concurrent advance/approval replay, Route 44 ข้อ, scoped ESLint และ typecheck ไม่พบ Dead Code หรือบั๊ก Business Logic/Route เพิ่ม เปลี่ยนเฉพาะ regression tests และการเตรียม fixture จึงไม่รัน build/UI/full verify ซ้ำ ผล production build/UI 23 ข้อและ full isolated 2,318 ข้อ/2 ข้อข้ามเดิมยังเป็นหลักฐานรอบที่หก
 
 ผลตัดสินผ่านในขอบเขต replay หลัง cleanup และสิทธิ์: manager ที่ยัง active เรียกผลเดิมได้โดยไม่คืนเงินซ้ำ ส่วน delegated/inactive actors ถูกปฏิเสธ migration ยกเลิกยังอยู่ใน working tree และรอติดตั้งบน Cloud
+
+## Release วันที่ 14 ธันวาคม 2026 — main และ Cloud Supabase
+
+- Feature commit `2e1e981a` รวมการยกเลิกบิล การใช้เครดิต รายงาน และผลแก้จากการสแกน พร้อมแก้ fixture ของ correction/cancellation ให้ตั้งราคาทดสอบเองเมื่อมี settings เดิมอยู่แล้ว CI ของ main เดิม `d5520528` เคยล้มเหลวเพราะ cassava/dried_cassava เริ่มต้นเป็น not-ready และ fixture ใช้ `ON CONFLICT DO NOTHING` ทำซ้ำกับ `--fresh-product-defaults` ได้ตรงอาการก่อนแก้ หลังแก้ผ่าน correction 206 และ cancellation 134 assertions พร้อม concurrency
+- Release browser ทั้งชุดผ่าน 67 ข้อ และ `npm run verify` รอบปล่อยงานผ่าน exit 0: isolated 2,319 ข้อ/2 ข้อข้ามเดิม, lint/types/source-size/import direction, auth-outage (first render 11,405 ms / compiled 135 ms / zero upstream requests), production build, offline assets 177, SW และ first load 313.4/320 KiB
+- สำรอง schema และข้อมูล public/private ก่อน migration พร้อม SHA-256 manifest ใน ignored `supabase/cloud-backups/purchase-cancellation-20261214/` ข้อมูล backup ไม่ถูกนำเข้า Git
+- Cloud project `psxwhhwjmolqperxrlzj`: `supabase db push --linked --yes` ติดตั้ง migration ใหม่หนึ่งตัวสำเร็จ ตรวจ history ว่า latest เป็น `20261214010000` และ final dry-run แจ้ง up to date ไม่มีการใช้ seed/reset/include-roles หรือแก้แปด migrations ที่ติดตั้งไปก่อนหน้า
+- CLI มี warning หลังติดตั้งตอน cache pg-delta หา certificate ไม่พบ ตรวจฐานจริงแยกด้วย read-only SQL แล้ว migration/RPC/ACL ถูกต้อง Authenticated เรียก request/advance ได้, anon เรียกไม่ได้, private ledger อ่านตรงไม่ได้, ledger ใหม่ว่าง และยอดคืนเริ่มต้นเป็นศูนย์
+- มีผู้ใช้งานเขียนข้อมูลระหว่าง deployment จึงไม่อ้างว่า whole-table hashes ของข้อมูลสดตรงกัน ตรวจ ID จาก backup ของเจ็ดตารางธุรกิจครบ 62,597 รายการว่ายังอยู่ทั้งหมด บัญชี Auth IDs เดิมยังครบ และ profile/permission hash ตรงเดิม ไม่มีการย้อนข้อมูลที่เพิ่งบันทึก
+- ดึง schema หลังติดตั้งจาก Cloud มาอัปเดต `supabase-schema.sql` และตรวจว่าประกาศ object เดิม 822 รายการยังมีอยู่ ผล CI/Vercel หลัง push และ commit ปลายทางบันทึกใน Daily/vault เมื่อได้รับผลจริง
