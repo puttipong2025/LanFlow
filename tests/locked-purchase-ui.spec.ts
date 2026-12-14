@@ -144,7 +144,7 @@ for (const product of ["rubber", "cassava", "dried_cassava"]) test(`${product} l
   await expect(toggles.nth(1)).toBeVisible();
 });
 
-test("cancellation submission requires a reason and preserves the reviewed fingerprint", async ({ page }) => {
+test("cancellation submission needs no reason input and preserves the reviewed fingerprint", async ({ page }) => {
   const submissions: Array<Record<string, unknown>> = [];
   await page.route("https://purchase-correction.test/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -161,17 +161,17 @@ test("cancellation submission requires a reason and preserves the reviewed finge
   await page.addScriptTag({ content: bundle });
   await page.getByRole("button", { name: "เปิดขอยกเลิก" }).click();
   await expect(page.getByRole("alertdialog")).toContainText("3,000");
-  await expect(page.getByRole("button", { name: "ส่งคำขออนุมัติ" })).toBeDisabled();
-  await page.getByRole("textbox", { name: "เหตุผลยกเลิก" }).fill("บิลซ้ำ");
+  await expect(page.getByRole("textbox", { name: "เหตุผลยกเลิก" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "ส่งคำขออนุมัติ" })).toBeEnabled();
   await page.getByRole("button", { name: "ส่งคำขออนุมัติ" }).click();
   await expect(page.getByRole("alertdialog")).not.toBeVisible();
   expect(submissions).toEqual([{
     p_bill_id: "a1320000-0000-4000-8000-000000000005", p_expected_revision: 2,
-    p_reason: "บิลซ้ำ", p_fingerprint: "reviewed",
+    p_reason: "ขอยกเลิกบิล", p_fingerprint: "reviewed",
   }]);
 });
 
-test("an incomplete cancellation acknowledgement keeps the reason for verification and retry", async ({ page }) => {
+test("an incomplete cancellation acknowledgement keeps the dialog open for verification and retry", async ({ page }) => {
   await page.route("https://purchase-correction.test/**", route => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/cancel") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
@@ -184,11 +184,31 @@ test("an incomplete cancellation acknowledgement keeps the reason for verificati
   await page.goto("https://purchase-correction.test/cancel");
   await page.addScriptTag({ content: bundle });
   await page.getByRole("button", { name: "เปิดขอยกเลิก" }).click();
-  await page.getByRole("textbox", { name: "เหตุผลยกเลิก" }).fill("บิลซ้ำ");
   await page.getByRole("button", { name: "ส่งคำขออนุมัติ" }).click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("ยังยืนยันผลคำขอไม่ได้");
-  await expect(page.getByRole("textbox", { name: "เหตุผลยกเลิก" })).toHaveValue("บิลซ้ำ");
+  await expect(page.getByRole("button", { name: "ส่งคำขออนุมัติ" })).toBeEnabled();
+});
+
+test("a blocked cancellation cannot submit without a reason input", async ({ page }) => {
+  let submissions = 0;
+  await page.route("https://purchase-correction.test/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/cancel") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+    if (path.endsWith("get_purchase_cancellation_review")) return route.fulfill({ json: { error: null, data: {
+      billId: "a1320000-0000-4000-8000-000000000005", revisionNo: 2, fingerprint: "blocked",
+      cashBaht: 1000, cashKip: 0, bankPaid: 3000, blockReason: "ยังมีเที่ยวส่งออกที่เกี่ยวข้อง",
+    } } });
+    submissions += 1;
+    return route.fulfill({ json: { error: null, data: null } });
+  });
+  await page.goto("https://purchase-correction.test/cancel");
+  await page.addScriptTag({ content: bundle });
+  await page.getByRole("button", { name: "เปิดขอยกเลิก" }).click();
+  await expect(page.getByRole("alert")).toContainText("ยังมีเที่ยวส่งออกที่เกี่ยวข้อง");
+  await expect(page.getByRole("textbox", { name: "เหตุผลยกเลิก" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "ส่งคำขออนุมัติ" })).toBeDisabled();
+  expect(submissions).toBe(0);
 });
 
 for (const confirmed of [false, true]) test(`advance acknowledgement closes only after a confirmed result: ${confirmed}`, async ({ page }) => {

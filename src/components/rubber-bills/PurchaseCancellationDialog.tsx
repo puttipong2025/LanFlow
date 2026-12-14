@@ -13,7 +13,6 @@ export function PurchaseCancellationDialog({ bill, ownerUserId, onClose, onOpenE
   bill: RubberBill; ownerUserId: string; onClose: () => void; onOpenExport?: (id: string) => void;
 }) {
   const client = useQueryClient();
-  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submitting = useRef(false);
@@ -41,7 +40,7 @@ export function PurchaseCancellationDialog({ bill, ownerUserId, onClose, onOpenE
     try {
       const result = await createSupabaseBrowserClient().rpc("request_purchase_cancellation", {
         p_bill_id: bill.id, p_expected_revision: review.data.revisionNo,
-        p_reason: reason.trim(), p_fingerprint: review.data.fingerprint,
+        p_reason: "ขอยกเลิกบิล", p_fingerprint: review.data.fingerprint,
       });
       if (result.error) throw new Error(result.error.message);
       if (!isJsonObject(result.data) || result.data.status !== "pending_approval"
@@ -56,7 +55,7 @@ export function PurchaseCancellationDialog({ bill, ownerUserId, onClose, onOpenE
     }
   }
   return <AlertDialog open title="ขอยกเลิกบิล" description={`บิล ${bill.serverBillNo ?? bill.localBillNo} ของ ${bill.customerName}`}
-    confirmLabel="ส่งคำขออนุมัติ" busy={busy} confirmDisabled={!review.data || !!review.data.blockReason || !reason.trim()}
+    confirmLabel="ส่งคำขออนุมัติ" busy={busy} confirmDisabled={!review.data || !!review.data.blockReason}
     onCancel={() => { if (!submitting.current) onClose(); }} onConfirm={() => void submit()}>
     <div className="space-y-3 text-pretty text-sm">
       {review.isPending && <p role="status">กำลังตรวจผลกระทบ</p>}
@@ -71,10 +70,6 @@ export function PurchaseCancellationDialog({ bill, ownerUserId, onClose, onOpenE
         <p>ผู้อนุมัติจะตรวจยอดและเอกสารอีกครั้งก่อนยืนยันรับคืน</p>
         {review.data.blockReason && <p role="alert" className="text-danger">{review.data.blockReason}</p>}
       </div>}
-      <label className="block">เหตุผลยกเลิก
-        <textarea value={reason} onChange={event => setReason(event.target.value)} maxLength={1000} disabled={busy}
-          className="focus-ring mt-1 block w-full rounded-md border border-black/20 p-2" rows={3} />
-      </label>
       {error && <p role="alert" className="text-danger">{error}</p>}
     </div>
   </AlertDialog>;
