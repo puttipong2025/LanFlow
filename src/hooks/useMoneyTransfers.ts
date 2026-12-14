@@ -218,6 +218,8 @@ export function mapMoneyTransferRow(row: any): MoneyTransfer {
     sourceCount: row.source_count == null ? undefined : Number(row.source_count),
     slipCount: row.slip_count == null ? undefined : Number(row.slip_count),
     branchPaidAmount: row.branch_paid_amount == null ? undefined : Number(row.branch_paid_amount),
+    purchaseCashReturned: Number(row.purchase_cash_returned ?? 0),
+    hasPurchaseCancellation: row.has_purchase_cancellation === true,
     transferType: row.transfer_type ?? "customer",
     rubberExportId: row.rubber_export_id ?? null,
     rubberExportNo: row.rubber_export_no ?? null,

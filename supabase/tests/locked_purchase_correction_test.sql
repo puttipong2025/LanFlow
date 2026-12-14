@@ -8,7 +8,9 @@ insert into public.locations(id,name,code) values
 insert into public.profiles(id,phone,name,role,is_active,can_access_super_admin_features) values
 ('a1320000-0000-4000-8000-000000000002','0891320002','Correction manager','admin',true,true);
 insert into public.rubber_bill_approval_settings(product_type,max_price_allowance,central_price,configured_price)
-select product,0,100,100 from unnest(array['rubber','cassava','dried_cassava']) product on conflict do nothing;
+select product,0,100,100 from unnest(array['rubber','cassava','dried_cassava']) product
+on conflict (id,product_type) do update set max_price_allowance=excluded.max_price_allowance,
+ central_price=excluded.central_price,configured_price=excluded.configured_price;
 select set_config('request.jwt.claim.sub','a1320000-0000-4000-8000-000000000002',true);
 create function pg_temp.purchase_approve_enqueue(p jsonb,request_id uuid) returns jsonb language plpgsql as $$
 declare command uuid:=gen_random_uuid();

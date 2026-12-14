@@ -124,6 +124,37 @@ test.describe("Money transfer 80mm print", () => {
     expect(html).not.toContain("ยอดรายการต้นทางรวม");
   });
 
+  for (const [purchaseCashReturned, netAmountToPay] of [[0, 2000], [300, 1700], [1000, 1000]] as const) {
+    test(`receipt excludes ${purchaseCashReturned} baht of returned cash while retaining payment evidence`, () => {
+      const model = buildMoneyTransferReceiptModel(makeTransfer({
+        branchPaidAmount: 1000, purchaseCashReturned, netAmountToPay,
+      }), locations);
+      expect(model.branchPaidAmount).toBe(1000);
+      expect(model.difference).toBe(0);
+      const html = renderMoneyTransferReceiptHtml(model);
+      if (purchaseCashReturned > 0) expect(html).toContain("เงินสดรับคืน");
+      else expect(html).not.toContain("เงินสดรับคืน");
+    });
+  }
+
+  for (const transferStatus of ["paid", "advance_payment"] as const) {
+    test(`a ${transferStatus} bundle receipt includes bank credit retained on cancelled children`, () => {
+      const model = buildMoneyTransferReceiptModel(makeTransfer({
+        isPaymentBundle: true, transferStatus,
+        netAmountToPay: transferStatus === "paid" ? 1300 : 0,
+        bundleSummary: { childCount: 2, originalTotal: transferStatus === "paid" ? 1300 : 0,
+          childPaidTotal: 0, amountDue: transferStatus === "paid" ? 1300 : 0,
+          bundlePaidTotal: 1300, allocatedTotal: transferStatus === "paid" ? 1300 : 0,
+          branchPaidAmount: 0, remaining: 0,
+          overpayment: transferStatus === "paid" ? 0 : 1300, status: transferStatus },
+      }), locations);
+      expect(model.slipTotal).toBe(1000);
+      expect(model.difference).toBe(transferStatus === "paid" ? 0 : 1300);
+      expect(model.primaryAmount).toBe(1300);
+      expect(renderMoneyTransferReceiptHtml(model)).toContain("เครดิตโอนจากรายการลูก");
+    });
+  }
+
   test("prints a prominent pending-receipt warning without inventing an accounting date", () => {
     const model = buildMoneyTransferReceiptModel(makeTransfer({
       transferType: "branch",

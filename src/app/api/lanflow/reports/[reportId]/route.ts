@@ -9,6 +9,7 @@ import { isUuid } from "@/lib/server/rubber-export-response";
 import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { parsePaymentBundleDetailPage } from "@/lib/payment-bundle-detail";
 import { parsePurchaseTransferEvidence } from "@/lib/reports/purchase-transfer-evidence";
+import { parsePurchaseCancellationEvidence } from "@/lib/reports/purchase-cancellation-evidence";
 
 export const dynamic = "force-dynamic";
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
@@ -211,17 +212,35 @@ export async function GET(request: NextRequest, context: RouteContext) {
       ...ids(items, "bank_transfer_target").map((id) => [id, "in" as const]),
     ] as Array<[string, "out" | "in"]>);
 
+    const cancellationResult = await client.rpc("get_purchase_cancellation_report", { p_report_id: reportId });
+    if (cancellationResult.error) throw cancellationResult.error;
+    const cancellations = parsePurchaseCancellationEvidence(cancellationResult.data, {
+      originalIds: ids(items, "rubber_bill"), adjustmentIds: ids(items, "purchase_cancellation"),
+    });
+    const originalById = new Map(cancellations.filter(item => !item.adjustment).map(item => [item.bill.id, item]));
+    const purchaseRows: Array<Record<string, any>> = [
+      ...rubber.map(row => {
+        const original = originalById.get(row.id.toLowerCase());
+        return original ? { ...original.bill, customers: row.customers, cancellation_label: "ยกเลิกภายหลัง" } : row;
+      }),
+      ...cancellations.filter(item => item.adjustment).map(item => ({ ...item.bill,
+        bill_date: item.cancelledAt, cancellation_label: "ปรับยอดจากยกเลิกบิล",
+        net_weight: -number(item.bill.net_weight), net_rubber_value: -number(item.bill.net_rubber_value),
+        deduction_total: -number(item.bill.deduction_total), net_total: -number(item.bill.net_total) })),
+    ];
     const details: ReportDetails = {
       report,
-      rubberBills: rubber.map((row) => {
+      rubberBills: purchaseRows.map((row) => {
         const customer = Array.isArray(row.customers) ? row.customers[0] : row.customers;
+        const customerClass = row.cancellation_label && Object.hasOwn(row, "customer_class")
+          ? row.customer_class : customer?.class;
         return {
           date: datePart(row.bill_date),
           number: row.server_bill_no ?? row.local_bill_no ?? "",
-          customer: row.customer_name ?? "",
+          customer: `${row.customer_name ?? ""}${row.cancellation_label ? ` (${row.cancellation_label})` : ""}`,
           customerGroup: row.source_rubber_export_id
             ? "branch_receipt"
-            : customer?.class === "สาขาใหญ่จ่าย" ? "trader" : "farmer",
+            : customerClass === "สาขาใหญ่จ่าย" ? "trader" : "farmer",
           billType: row.bill_type ?? "",
           ...(row.product_type !== undefined && row.product_type !== "rubber" ? { productType: readPurchaseProduct(row.product_type) } : {}),
           netWeight: number(row.net_weight),

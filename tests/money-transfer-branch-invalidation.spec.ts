@@ -3,11 +3,34 @@ import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { readFile } from "node:fs/promises";
 
 import { parsePendingBranchMoneyTransfers } from "../src/hooks/useBranchTransferReceipts";
-import { applySavedMoneyTransferToLists } from "../src/hooks/useMoneyTransfers";
+import { applySavedMoneyTransferToLists, mapMoneyTransferRow } from "../src/hooks/useMoneyTransfers";
 import { loadBranchTransferDeleteRequests, loadPendingApprovalCount } from "../src/lib/income-expense/branch-transfer-delete-approvals";
 import { loadSourceModule } from "./helpers/load-source-module";
+import { moneyFlowQueryKeys } from "../src/lib/money-flow/query-keys";
 
 test.use({ storageState: { cookies: [], origins: [] } });
+
+test("transfer mapping retains bank-only cancellation protection while ordinary transfers stay editable", () => {
+  expect(mapMoneyTransferRow({ id: "bank-advance", has_purchase_cancellation: true, purchase_cash_returned: 0 }))
+    .toMatchObject({ hasPurchaseCancellation: true, purchaseCashReturned: 0 });
+  expect(mapMoneyTransferRow({ id: "ordinary" }).hasPurchaseCancellation).toBe(false);
+});
+
+test("shared refresh invalidates bundle reads after purchase cancellation or advance application", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const keys = [["paymentBundleDetail", "bundle-a"], ["paymentBundleCandidates", "a", "customer"],
+    ["paymentBundleCustomers", "a"]];
+  const otherBranch = ["paymentBundleCandidates", "b", "customer"];
+  for (const key of [...keys, otherBranch]) client.setQueryData(key, { amountDue: 12000 });
+  const helper = loadSourceModule<typeof import("../src/lib/money-flow/invalidation")>("src/lib/money-flow/invalidation.ts", {
+    "@/lib/money-flow/query-keys": { moneyFlowQueryKeys },
+  });
+  try {
+    await helper.invalidateMoneyFlowLocation(client, { locationId: "a", ownerUserId: "u" });
+    for (const key of keys) expect(client.getQueryState(key)?.isInvalidated, key.join(":")).toBe(true);
+    expect(client.getQueryState(otherBranch)?.isInvalidated).toBe(false);
+  } finally { client.clear(); }
+});
 
 test("the combined approval count requires an exact count for every queue", async () => {
   const supabase = (middle: number | null) => {

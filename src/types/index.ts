@@ -125,6 +125,7 @@ export type RubberBill = { currencyPayment?: import("@/lib/currency/payment").Cu
   syncErrorMessage?: string;
   reportLockNo?: string | null;
   transferLockId?: string | null;
+  purchaseLocked?: boolean;
   operationalSortAt?: string;
   sourceRubberExportId?: string | null;
   sourceExportNo?: string | null;
@@ -489,6 +490,8 @@ export interface MoneyTransfer extends MoneyTransferBranchReceiptFields, MoneyTr
   targetLocationName?: string | null;
   transferStatus: 'pending' | 'paid' | 'partial' | 'overpaid' | 'branch_and_transfer' | 'advance_payment' | 'cancelled';
   branchPaidAmount?: number;
+  purchaseCashReturned?: number;
+  hasPurchaseCancellation?: boolean;
   syncStatus?: SyncStatus;
   recordStatus?: RecordStatus;
   revisionNo?: number;

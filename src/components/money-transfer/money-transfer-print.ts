@@ -1,4 +1,5 @@
 import { purchaseProductLabel } from "@/lib/purchase-product";
+import { getMoneyTransferPaymentSummary } from "@/lib/money-transfers/state";
 import type { Location, MoneyTransfer, MoneyTransferItem, MoneyTransferSlip } from "@/types";
 
 const PRINTABLE_STATUSES = new Set<MoneyTransfer["transferStatus"]>([
@@ -73,9 +74,11 @@ export type MoneyTransferReceiptModel = {
   primaryAmount: number;
   primaryAmountLabel: string;
   slipTotal: number;
+  bundleCreditAmount: number;
   feeTotal: number;
   sourceItemTotal: number;
   branchPaidAmount: number;
+  purchaseCashReturned: number;
   difference: number;
   createdByName: string;
   createdByPhone: string | null;
@@ -130,6 +133,9 @@ export function buildMoneyTransferReceiptModel(
   const feeTotal = slips.reduce((sum, slip) => sum + slip.fee, 0);
   const sourceItemTotal = items.reduce((sum, item) => sum + item.amount, 0);
   const branchPaidAmount = transfer.branchPaidAmount ?? 0;
+  const purchaseCashReturned = transfer.purchaseCashReturned ?? 0;
+  const payment = getMoneyTransferPaymentSummary({ ...transfer, paidAmount: slipTotal });
+  const bundleCreditAmount = Math.max(payment.amountPaid - slipTotal, 0);
   const isImplicitHeadOffice = transfer.transferType === "branch"
     && Boolean(transfer.targetLocationId)
     && transfer.locationId === transfer.targetLocationId;
@@ -140,7 +146,7 @@ export function buildMoneyTransferReceiptModel(
     ? transfer.targetLocationName ?? locationName(locations, transfer.targetLocationId)
     : null;
   const primaryAmount = transfer.transferStatus === "advance_payment"
-    ? slipTotal
+    ? payment.amountPaid
     : transfer.netAmountToPay;
 
   const isPendingBranchReceipt = isImplicitHeadOffice
@@ -180,10 +186,12 @@ export function buildMoneyTransferReceiptModel(
       ? "ยอดจ่ายล่วงหน้า"
       : "ยอดที่ต้องจ่าย",
     slipTotal,
+    bundleCreditAmount,
     feeTotal,
     sourceItemTotal,
     branchPaidAmount,
-    difference: slipTotal + branchPaidAmount - transfer.netAmountToPay,
+    purchaseCashReturned,
+    difference: payment.difference,
     createdByName: transfer.createdByName ?? "ไม่ระบุ",
     createdByPhone: transfer.createdByPhone ?? null,
     branchReceivedByName: transfer.branchReceivedByName ?? null,
@@ -295,9 +303,11 @@ ${model.isTimePayroll ? `<div class="row"><span>รายการต้นท�
 </div>
 <div class="amount"><span>${h(model.primaryAmountLabel)}</span><strong>${money(model.primaryAmount)} บาท</strong></div>
 <div class="row"><span>ยอดสลิปรวม</span><strong>${money(model.slipTotal)}</strong></div>
+${model.bundleCreditAmount > 0 ? `<div class="row"><span>เครดิตโอนจากรายการลูก</span><strong>${money(model.bundleCreditAmount)}</strong></div>` : ""}
 <div class="row"><span>ค่าธรรมเนียมรวม</span><strong>${money(model.feeTotal)}</strong></div>
 ${!model.isBranchReceipt && model.items.length > 0 ? `<div class="row"><span>ยอดรายการต้นทางรวม</span><strong>${money(model.sourceItemTotal)}</strong></div>` : ""}
 ${model.branchPaidAmount > 0 ? `<div class="row"><span>สาขาจ่าย</span><strong>${money(model.branchPaidAmount)}</strong></div>` : ""}
+${model.purchaseCashReturned > 0 ? `<div class="row"><span>เงินสดรับคืน</span><strong>${money(model.purchaseCashReturned)}</strong></div>` : ""}
 ${model.isBranchReceipt ? "" : `<div class="row"><span>ส่วนต่าง</span><strong>${money(model.difference)}</strong></div>`}
 ${!model.isBranchReceipt && model.items.length > 0 ? `<div class="section"><div class="section-title">รายการบิลรับซื้อต้นทาง (${model.items.length})</div>${itemRows}</div>` : ""}
 <div class="section"><div class="section-title">สลิปประกอบรายการ (${model.slips.length})</div>${slipRows}</div>

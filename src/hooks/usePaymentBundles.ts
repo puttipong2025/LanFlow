@@ -111,12 +111,7 @@ export function usePaymentBundleDetail(bundleId: string | null) {
 export function usePaymentBundleMutations(locationId: string, ownerUserId: string) {
   const supabase = createSupabaseBrowserClient();
   const queryClient = useQueryClient();
-  const refresh = () => Promise.all([
-    invalidateMoneyFlowLocation(queryClient, { ownerUserId, locationId }),
-    queryClient.invalidateQueries({ queryKey: ["paymentBundleCandidates"] }),
-    queryClient.invalidateQueries({ queryKey: ["paymentBundleDetail"] }),
-    queryClient.invalidateQueries({ queryKey: ["paymentBundleCustomers"] }),
-  ]);
+  const refresh = () => invalidateMoneyFlowLocation(queryClient, { ownerUserId, locationId });
   const createPaymentBundle = useMutation({
     mutationFn: async ({ bundleType, customerId, accountNumber }: {
       bundleType: "customer" | "rubber_export_work"; customerId?: string | null; accountNumber?: string | null;

@@ -696,6 +696,7 @@ function BusinessLanFlowApp() {
             onInitialSearchHandled={() => setPendingRubberBillSource(null)}
             ocrQueue={rubberBillOcrQueue}
             requestBranchCreate={requestBranchCreate}
+            onOpenExport={(id, locationId, product) => openRubberExportSource(id, locationId, product)}
           />
           </PurchaseProductProvider>
         )}

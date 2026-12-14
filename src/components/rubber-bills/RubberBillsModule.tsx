@@ -58,6 +58,7 @@ import { isDeviceOnline } from "@/lib/connectivity";
 import { RubberBillOcrQueueModal } from "./RubberBillOcrQueueModal";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import { RubberBillDeleteDialog } from "./RubberBillDeleteDialog";
+import { PurchaseCancellationDialog } from "./PurchaseCancellationDialog";
 import { RubberBillSyncDraftDialog } from "./RubberBillSyncDraftDialog";
 import { restartRubberDelete } from "@/lib/rubber-bills/restart-delete";
 import { registerRubberQueuePrinter, printAcceptedRubberReceipt } from "@/lib/rubber-bills/central-print";
@@ -70,6 +71,7 @@ export function RubberBillsModule({
   onInitialSearchHandled,
   ocrQueue,
   requestBranchCreate,
+  onOpenExport,
 }: {
   selectedLocation: Location;
   profile: Profile;
@@ -77,6 +79,7 @@ export function RubberBillsModule({
   onInitialSearchHandled?: () => void;
   ocrQueue: ReturnType<typeof useRubberBillOcrQueue>;
   requestBranchCreate: RequestBranchCreate;
+  onOpenExport?: (id: string, locationId: string, product: ReturnType<typeof usePurchaseProduct>) => void;
 }) {
   const copy = usePurchaseCopy();
   const product = usePurchaseProduct();
@@ -134,6 +137,7 @@ export function RubberBillsModule({
   const [viewingBranchReceipt, setViewingBranchReceipt] = useState<RubberBill | null>(null);
   const [editingBill, setEditingBill] = useState<RubberBill | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<RubberBill | null>(null);
+  const [cancellationCandidate, setCancellationCandidate] = useState<{ bill: RubberBill; ownerId: string } | null>(null);
   const [draftCandidate, setDraftCandidate] = useState<RubberBill | null>(null);
   const [discardCandidate, setDiscardCandidate] = useState<RubberBill | null>(null);
   const [deletingBillId, setDeletingBillId] = useState<string | null>(null);
@@ -156,6 +160,7 @@ export function RubberBillsModule({
     setPage(1);
     setPaymentBill(null); setPaymentEvent(undefined); cancelPdfShare();
     setModalOpen(false); setEditingBill(null);
+    setCancellationCandidate(null);
   }, [profile.id, selectedLocation.id, product, cancelPdfShare]);
 
   useEffect(() => {
@@ -204,6 +209,7 @@ export function RubberBillsModule({
   function getActionBlockReason(bill: RubberBill, action: "edit" | "delete" | "payment" = "edit") {
     const canCorrectLockedBill = action === "edit" && canManageSystemFeatures(profile)
       && !bill.sourceRubberExportId;
+    if (action === "edit" && bill.purchaseLocked && !canCorrectLockedBill) return "การขอแก้บิลที่ผูกเอกสารต้องใช้สิทธิ์ Super Admin หรือ System Manager";
     if (action === "payment" && (bill.syncStatus === "failed" || bill.syncStatus === "conflict")) return "แก้ไขรายการซิงก์ที่มีปัญหาก่อนเลือกวิธีจ่าย";
     return (bill.clientTempId === pendingBillClientId ? "กำลังดำเนินการ..." : null) ?? (bill.approvalPending ? "รายการนี้รออนุมัติ จึงยังแก้ไขหรือลบไม่ได้" : null) ?? (bill.reportLockNo && !canCorrectLockedBill ? `ล็อกโดยรายงาน ${bill.reportLockNo} — ต้องลบรายงานล่าสุดตามลำดับก่อน` : null)
       ?? getOfflineSyncedActionBlockReason(bill, isOnline)
@@ -661,6 +667,7 @@ export function RubberBillsModule({
           onView={openView}
           onEdit={openEdit}
           onDelete={confirmDelete}
+          onRequestCancellation={canManageSystemFeatures(profile) && isOnline ? bill => setCancellationCandidate({ bill, ownerId: profile.id }) : undefined}
           deletingBillId={deletingBillId}
           onPrint={handlePrint}
           onPayment={selectedLocation.kipSettings?.visible ? bill => void openPayment(bill) : undefined}
@@ -679,6 +686,10 @@ export function RubberBillsModule({
       </section>
 
       {draftCandidate && <RubberBillSyncDraftDialog bill={draftCandidate} onClose={() => setDraftCandidate(null)} />}
+      {cancellationCandidate && cancellationCandidate.ownerId === profile.id && cancellationCandidate.bill.locationId === selectedLocation.id && <PurchaseCancellationDialog
+        key={`${profile.id}:${cancellationCandidate.bill.id}`} bill={cancellationCandidate.bill} ownerUserId={profile.id}
+        onOpenExport={onOpenExport ? id => { setCancellationCandidate(null); onOpenExport(id, selectedLocation.id, product); } : undefined}
+        onClose={() => setCancellationCandidate(current => current === cancellationCandidate ? null : current)} />}
       {deleteCandidate && <RubberBillDeleteDialog bill={deleteCandidate} onClose={() => setDeleteCandidate(null)}
         onConfirm={async () => {
           try {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { formatNumber } from "@/lib/format";
 import { isJsonObject } from "@/lib/validation/primitives";
@@ -11,6 +12,8 @@ type Review = {
   reportNumber: string | null;
   inTransfer: boolean;
   exports: { number: string; locationId: string }[];
+  cancellationReview?: { cashBaht: number; cashKip: number; bankPaid: number; blockReason: string | null } | null;
+  cancellationReason?: string | null;
 };
 
 function isReview(value: unknown): value is Review {
@@ -19,11 +22,16 @@ function isReview(value: unknown): value is Review {
       .every(amount => typeof amount === "number" && Number.isFinite(amount))
     && (value.reportNumber === null || typeof value.reportNumber === "string")
     && typeof value.inTransfer === "boolean" && Array.isArray(value.exports)
+    && (value.cancellationReview == null || (isJsonObject(value.cancellationReview)
+      && [value.cancellationReview.cashBaht, value.cancellationReview.cashKip, value.cancellationReview.bankPaid]
+        .every(amount => typeof amount === "number" && Number.isFinite(amount) && amount >= 0)
+      && (value.cancellationReview.blockReason === null || typeof value.cancellationReview.blockReason === "string")))
+    && (value.cancellationReason == null || typeof value.cancellationReason === "string")
     && value.exports.every(item => isJsonObject(item)
       && typeof item.number === "string" && typeof item.locationId === "string");
 }
 
-export function PurchaseCorrectionReview({ requestId }: { requestId: string }) {
+export function PurchaseCorrectionReview({ requestId, onReady }: { requestId: string; onReady?: (ready: boolean) => void }) {
   const review = useQuery({
     queryKey: ["purchaseCorrectionReview", requestId],
     queryFn: async (): Promise<Review | null> => {
@@ -34,12 +42,22 @@ export function PurchaseCorrectionReview({ requestId }: { requestId: string }) {
       return data;
     },
   });
+  useEffect(() => {
+    onReady?.(!!review.data?.cancellationReview && !review.isError && !review.isPending);
+    return () => onReady?.(false);
+  }, [onReady, review.data, review.isError, review.isPending]);
   if (review.isPending) return <p role="status" className="text-pretty text-sm text-ink/60">กำลังอ่านผลกระทบต่อเอกสาร</p>;
   if (review.isError) return <p role="alert" className="text-pretty text-sm text-danger">โหลดผลกระทบไม่สำเร็จ <button type="button" onClick={() => void review.refetch()} className="focus-ring rounded border px-2 py-1">ลองใหม่</button></p>;
   if (!review.data) return null;
   const { before, after, reportNumber, inTransfer, exports } = review.data;
   return <div className="space-y-2 rounded-md border border-black/15 p-3 text-sm">
-    <p className="text-pretty font-semibold">แก้บิลที่ผูกเอกสาร</p>
+    <p className="text-pretty font-semibold">{review.data.cancellationReview ? "ขอยกเลิกบิล" : "แก้บิลที่ผูกเอกสาร"}</p>
+    {review.data.cancellationReview && <div className="space-y-1 text-pretty tabular-nums">
+      <p>เหตุผล {review.data.cancellationReason}</p>
+      <p>เงินสดที่ต้องได้รับคืนครบก่อนอนุมัติ {formatNumber(review.data.cancellationReview.cashBaht)} บาท และ {formatNumber(review.data.cancellationReview.cashKip)} กีบ</p>
+      <p>ยอดโอนที่เก็บหลักฐานไว้ {formatNumber(review.data.cancellationReview.bankPaid)} บาท</p>
+      {review.data.cancellationReview.blockReason && <p role="alert" className="text-danger">{review.data.cancellationReview.blockReason}</p>}
+    </div>}
     <p className="text-pretty tabular-nums">น้ำหนัก {formatNumber(before.netWeight)} → {formatNumber(after.netWeight)} กก.</p>
     <p className="text-pretty tabular-nums">ยอดสุทธิ {formatNumber(before.netTotal)} → {formatNumber(after.netTotal)} บาท</p>
     {reportNumber && <p className="text-pretty">รายงาน {reportNumber}</p>}

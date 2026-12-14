@@ -77,6 +77,7 @@ export function RubberBillApprovalModal({
   const [actionErrors, setActionErrors] = useState<Record<string, string | undefined>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [confirmation, setConfirmation] = useState<{ kind: "approve" | "delete"; bill: RubberBill } | null>(null);
+  const [cancellationReviewReady, setCancellationReviewReady] = useState(false);
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
   const settingsSaveRef = useRef(false);
   const requestLocksRef = useRef(new Set<string>());
@@ -311,7 +312,7 @@ export function RubberBillApprovalModal({
                         type="button"
                         disabled={Boolean(blocked) || busyIds.has(request.approvalRequestId ?? "")}
                         aria-describedby={blocked ? `price-block-${request.approvalRequestId}` : undefined}
-                        onClick={() => setConfirmation({ kind: "approve", bill: request })}
+                        onClick={() => { setCancellationReviewReady(false); setConfirmation({ kind: "approve", bill: request }); }}
                         className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-commit px-3 font-bold text-white disabled:opacity-50"
                         title="อนุมัติ"
                         aria-label={busyIds.has(request.approvalRequestId ?? "") ? "รอผลคำสั่ง" : "อนุมัติ"}
@@ -335,7 +336,8 @@ export function RubberBillApprovalModal({
                     <div className="min-w-0 flex-1 space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800">
-                          {operationLabels[request.approvalOperation ?? "update"]}
+                          {request.approvalOperation === "delete" && request.approvalReasons?.includes("locked_correction")
+                            ? "ขอยกเลิกบิล" : operationLabels[request.approvalOperation ?? "update"]}
                         </span>
                         {(request.approvalReasons ?? []).map((reason: RubberBillApprovalReason) => (
                           <span key={reason} className="rounded-full bg-clay/10 px-2 py-0.5 text-xs font-bold text-clay">
@@ -358,7 +360,7 @@ export function RubberBillApprovalModal({
                           ["ยอดสุทธิ", `${formatNumber(summary.netTotal)} บาท`],
                         ].map(([label, value]) => <div key={label}><dt className="text-xs text-ink/60">{label}</dt><dd className="mt-1 break-words font-semibold tabular-nums text-ink">{value}</dd></div>)}
                       </dl>
-                      {canManageSettings && request.approvalOperation === "update" && request.approvalRequestId && (
+                      {canManageSettings && request.approvalOperation !== "create" && request.approvalRequestId && (
                         <PurchaseCorrectionReview requestId={request.approvalRequestId} />
                       )}
                     </div>
@@ -391,6 +393,8 @@ export function RubberBillApprovalModal({
         title={confirmation?.kind === "delete" ? "ลบคำขอถาวร?" : "อนุมัติคำขอนี้?"}
         description={confirmation?.kind === "delete" ? "คำขอจะถูกลบถาวรและกู้คืนไม่ได้ แต่บิลจริงจะไม่ถูกสร้างหรือแก้ไข" : "ระบบจะตรวจ revision และ relation lock ล่าสุดก่อนบันทึก"}
         confirmLabel={confirmation?.kind === "delete" ? "ยืนยันลบคำขอ" : "ยืนยันอนุมัติ"}
+        confirmDisabled={confirmation?.kind === "approve" && confirmation.bill.approvalOperation === "delete"
+          && !!confirmation.bill.approvalReasons?.includes("locked_correction") && !cancellationReviewReady}
         busy={false}
         onCancel={() => setConfirmation(null)}
         onConfirm={() => {
@@ -399,7 +403,11 @@ export function RubberBillApprovalModal({
           setConfirmation(null);
           void action(confirmation.bill);
         }}
-      />
+      >
+        {confirmation?.kind === "approve" && confirmation.bill.approvalOperation === "delete"
+          && confirmation.bill.approvalReasons?.includes("locked_correction") && confirmation.bill.approvalRequestId
+          && <PurchaseCorrectionReview requestId={confirmation.bill.approvalRequestId} onReady={setCancellationReviewReady} />}
+      </AlertDialog>
     </ModalShell>
   );
 }

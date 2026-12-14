@@ -42,6 +42,7 @@ import { MoneyTransferSourceDetailsModal } from "./money-transfer/MoneyTransferS
 import { BranchTransferReceiptModal } from "./money-transfer/BranchTransferReceiptModal";
 import { PaymentBundleDialog } from "./money-transfer/PaymentBundleDialog";
 import { PurchaseSupplementSlipDialog } from "./money-transfer/PurchaseSupplementSlipDialog";
+import { PurchaseAdvanceDialog } from "./money-transfer/PurchaseAdvanceDialog";
 import { MoneyTransferReceiptPreview, type ReceiptPreview } from "./money-transfer/MoneyTransferReceiptPreview";
 import { MoneyTransferHeaderActions } from "./money-transfer/MoneyTransferHeaderActions";
 import {
@@ -119,6 +120,7 @@ export function MoneyTransferModule({
   const [showTypeSelector, setShowTypeSelector] = useState(false);
   const [activeFormType, setActiveFormType] = useState<'customer' | 'transport' | 'branch' | 'rubber_export_work' | 'time_payroll' | null>(null);
   const [editTransfer, setEditTransfer] = useState<MoneyTransfer | null>(null);
+  const [advanceTransfer, setAdvanceTransfer] = useState<{ transfer: MoneyTransfer; ownerId: string } | null>(null);
   const [supplementTransfer, setSupplementTransfer] = useState<{ transfer: MoneyTransfer; ownerUserId: string } | null>(null);
   const [legacyBranchTransfer, setLegacyBranchTransfer] = useState<MoneyTransfer | null>(null);
   const [deleteConfirmTransfer, setDeleteConfirmTransfer] = useState<MoneyTransfer | null>(null);
@@ -162,6 +164,7 @@ export function MoneyTransferModule({
   useEffect(() => {
     setPage(1);
     setReceiptPreview(null);
+    setAdvanceTransfer(null);
     setSupplementTransfer(null);
     return () => receiptPreviewRequest.current?.abort();
   }, [locationId, profile.id]);
@@ -488,6 +491,9 @@ export function MoneyTransferModule({
         online={online} initialBundle={bundleDialog === "create" ? null : bundleDialog}
         onSaved={() => setToastMsg("บันทึกสำเร็จ")}
         onClose={() => setBundleDialog(null)} />}
+      {advanceTransfer && advanceTransfer.ownerId === profile.id && advanceTransfer.transfer.locationId === locationId && <PurchaseAdvanceDialog
+        key={`${profile.id}:${advanceTransfer.transfer.id}`} transfer={advanceTransfer.transfer} ownerUserId={profile.id}
+        onClose={() => setAdvanceTransfer(current => current === advanceTransfer ? null : current)} />}
       {supplementTransfer && supplementTransfer.ownerUserId === profile.id && supplementTransfer.transfer.locationId === locationId
         && <PurchaseSupplementSlipDialog transfer={supplementTransfer.transfer} ownerUserId={profile.id}
           onClose={() => setSupplementTransfer(current => current === supplementTransfer ? null : current)} />}
@@ -587,10 +593,12 @@ export function MoneyTransferModule({
                           <button
                             type="button"
                             onClick={() => t.isPaymentBundle ? setBundleDialog(t) : void handleEdit(t)}
-                            disabled={!online || Boolean(t.reportLockNo)}
+                            disabled={!online || Boolean(t.reportLockNo) || (!t.isPaymentBundle && !!t.hasPurchaseCancellation)}
                             className="focus-ring inline-flex h-10 items-center gap-1.5 rounded-md bg-amber px-3 text-xs font-semibold text-white shadow-sm hover:bg-amber/90 disabled:cursor-not-allowed disabled:opacity-40"
                             title={t.reportLockNo
                               ? `ล็อกโดยรายงาน ${t.reportLockNo} — ต้องลบรายงานล่าสุดตามลำดับก่อน`
+                              : !t.isPaymentBundle && t.hasPurchaseCancellation
+                                ? "เก็บหลักฐานเดิมไว้ กรุณาเลือกบิลใช้จ่ายล่วงหน้าหรือเพิ่มสลิปจ่ายส่วนต่าง"
                               : online
                                 ? "แก้ไข"
                                 : offlineMessage}
@@ -599,7 +607,11 @@ export function MoneyTransferModule({
                             {t.isPaymentBundle ? "ดูชุด" : "แก้"}
                           </button>
                         )}
-                        {t.reportLockNo && summary.status === "partial" && t.transferType === "customer" && (
+                        {summary.status === "advance_payment" && t.transferType === "customer" && (
+                          <button type="button" disabled={!online} onClick={() => setAdvanceTransfer({ transfer: t, ownerId: profile.id })}
+                            className="focus-ring min-h-10 rounded-md border px-3 text-xs font-semibold disabled:opacity-40">เลือกบิลใช้จ่ายล่วงหน้า</button>
+                        )}
+                        {(t.reportLockNo || t.hasPurchaseCancellation || (t.purchaseCashReturned ?? 0) > 0) && summary.status === "partial" && t.transferType === "customer" && (
                           <button type="button" disabled={!online} onClick={() => setSupplementTransfer({ transfer: t, ownerUserId: profile.id })}
                             className="focus-ring inline-flex h-10 items-center rounded-md bg-commit px-3 text-xs font-semibold text-white disabled:opacity-40">
                             เพิ่มสลิปจ่ายส่วนต่าง
@@ -613,12 +625,14 @@ export function MoneyTransferModule({
                               && canManageSystem)) && <button
                           type="button"
                           onClick={() => setDeleteConfirmTransfer(t)}
-                          disabled={!online || Boolean(t.reportLockNo) || isLegacyBranchTransfer}
+                          disabled={!online || Boolean(t.reportLockNo) || isLegacyBranchTransfer || !!t.hasPurchaseCancellation}
                           className="focus-ring inline-flex h-10 items-center gap-1.5 rounded-md bg-clay px-3 text-xs font-semibold text-white hover:bg-clay/90 disabled:cursor-not-allowed disabled:opacity-40"
                           title={isLegacyBranchTransfer
                             ? "รายการโอนระหว่างสาขารุ่นเดิมเป็นข้อมูลอ่านอย่างเดียว"
                             : t.reportLockNo
                               ? `ล็อกโดยรายงาน ${t.reportLockNo} — ต้องลบรายงานล่าสุดตามลำดับก่อน`
+                              : t.hasPurchaseCancellation
+                                ? "เก็บหลักฐานการจ่ายจริงของบิลที่ยกเลิกไว้"
                               : online ? "ลบ" : offlineMessage}
                         >
                           <Trash2 size={14} />

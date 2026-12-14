@@ -30,11 +30,11 @@ export function deriveMoneyTransferStatus({
 }
 
 export function getMoneyTransferPaymentSummary(
-  transfer: Pick<MoneyTransfer, "netAmountToPay" | "slips" | "transferStatus" | "paidAmount"> & Partial<Pick<MoneyTransfer, "branchPaidAmount">>,
+  transfer: Pick<MoneyTransfer, "netAmountToPay" | "slips" | "transferStatus" | "paidAmount"> & Partial<Pick<MoneyTransfer, "branchPaidAmount" | "purchaseCashReturned" | "bundleSummary">>,
 ) {
   const amountDue = transfer.netAmountToPay;
-  const amountPaid = transfer.paidAmount ?? sumMoneyTransferSlips(transfer.slips);
-  const branchPaid = transfer.branchPaidAmount ?? 0;
+  const amountPaid = transfer.bundleSummary?.bundlePaidTotal ?? transfer.paidAmount ?? sumMoneyTransferSlips(transfer.slips);
+  const branchPaid = Math.max((transfer.branchPaidAmount ?? 0) - (transfer.purchaseCashReturned ?? 0), 0);
   const difference = (Math.round(amountPaid * 100) + Math.round(branchPaid * 100) - Math.round(amountDue * 100)) / 100;
   let status = deriveMoneyTransferStatus({
     amountDue,

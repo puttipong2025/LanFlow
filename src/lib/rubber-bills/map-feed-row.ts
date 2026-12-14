@@ -103,6 +103,7 @@ export function mapRubberBillFeedRow(row: any): RubberBill {
     recordStatus: row.record_status,
     reportLockNo: row.report_lock_no ?? null,
     transferLockId: row.transfer_lock_id ?? null,
+    purchaseLocked: row.purchase_locked === true,
     operationalSortAt: row.operational_sort_at ?? row.created_at,
     sourceRubberExportId: row.source_rubber_export_id ?? null,
     sourceExportNo: row.source_export_no ?? null,

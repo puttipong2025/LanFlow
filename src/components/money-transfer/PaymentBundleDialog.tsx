@@ -67,8 +67,10 @@ export function PaymentBundleDialog({
     return () => window.cancelAnimationFrame(frame);
   }, [detail.data, initialBundle?.matchedChildId]);
 
-  const paid = slips.reduce((total, slip) => total + Number(slip.amount || 0), 0);
   const summary = bundle?.bundleSummary;
+  const savedSlipTotal = (bundle?.slips ?? []).reduce((total, slip) => total + slip.amount, 0);
+  const credit = Math.max((summary?.bundlePaidTotal ?? savedSlipTotal) - savedSlipTotal, 0);
+  const paid = slips.reduce((total, slip) => total + Number(slip.amount || 0), credit);
   const remaining = Math.max(0, (summary?.amountDue ?? bundle?.netAmountToPay ?? 0) - paid);
   const busy = mutations.createPaymentBundle.isPending || mutations.savePaymentBundle.isPending
     || mutations.dissolvePaymentBundle.isPending || uploading;
@@ -217,7 +219,8 @@ export function PaymentBundleDialog({
           <div className="grid gap-3 rounded-lg border border-river/20 bg-mint/25 p-4 sm:grid-cols-2 lg:grid-cols-4">
             <div><span className="text-xs text-ink/55">รายการลูก</span><strong className="block tabular-nums">{summary?.childCount ?? 0} รายการ</strong></div>
             <div><span className="text-xs text-ink/55">ยอดคงเหลือลูก</span><strong className="block tabular-nums text-river">{formatCurrency(summary?.amountDue ?? bundle.netAmountToPay)}</strong></div>
-            <div><span className="text-xs text-ink/55">ยอดสลิปชุด</span><strong className="block tabular-nums text-leaf">{formatCurrency(paid)}</strong></div>
+            <div><span className="text-xs text-ink/55">ยอดชำระรวม</span><strong className="block tabular-nums text-leaf">{formatCurrency(paid)}</strong>
+              {credit > 0 && <p className="text-pretty text-xs tabular-nums text-ink/60">รวมเครดิตรายการลูก {formatCurrency(credit)}</p>}</div>
             <div><span className="text-xs text-ink/55">คงเหลือหลังสลิป</span><div className="flex items-center gap-2">
               <strong className="block tabular-nums text-amber">{formatCurrency(remaining)}</strong>
               <button type="button" onClick={() => void copy(remaining.toFixed(2), "คัดลอกยอดคงเหลือแล้ว")}

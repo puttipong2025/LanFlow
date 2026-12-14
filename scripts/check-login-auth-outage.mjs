@@ -91,32 +91,36 @@ try {
     if (next.exitCode !== null || Date.now() >= readyDeadline) throw new Error("Next.js did not become ready for the login outage check");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  const startedAt = performance.now();
-  let response;
-  try {
-    response = await fetch(`http://127.0.0.1:${nextPort}/login`, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch (cause) {
-    throw new Error(
-      `/login waited for unavailable Supabase instead of rendering; upstream requests: ${upstreamRequests}`,
-      {
-        cause,
-      },
+  async function renderLogin(timeoutMs, phase) {
+    const startedAt = performance.now();
+    let response;
+    let body;
+    try {
+      response = await fetch(`http://127.0.0.1:${nextPort}/login`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      body = await response.text();
+    } catch (cause) {
+      throw new Error(
+        `/login ${phase} did not finish rendering; upstream requests: ${upstreamRequests}`,
+        { cause },
+      );
+    }
+    assert.equal(response.status, 200, `/login returned HTTP ${response.status}`);
+    assert.match(body, /LanFlow/, "/login response did not contain the login shell");
+    assert.equal(
+      upstreamRequests,
+      0,
+      `/login made ${upstreamRequests} request(s) to unavailable Supabase`,
     );
+    return Math.round(performance.now() - startedAt);
   }
-  const body = await response.text();
-  const elapsedMs = Math.round(performance.now() - startedAt);
-
-  assert.equal(response.status, 200, `/login returned HTTP ${response.status}`);
-  assert.match(body, /LanFlow/, "/login response did not contain the login shell");
-  assert.equal(
-    upstreamRequests,
-    0,
-    `/login made ${upstreamRequests} request(s) to unavailable Supabase`,
-  );
-  console.log(`PASS /login rendered in ${elapsedMs} ms with zero Supabase requests`);
+  // Dev compiles this route on its first request. Both requests must avoid Auth;
+  // measure the compiled page with the existing 30-second request budget.
+  const firstRenderMs = await renderLogin(90_000, "first render");
+  const elapsedMs = await renderLogin(30_000, "compiled render");
+  console.log(`PASS /login rendered in ${elapsedMs} ms after ${firstRenderMs} ms first render with zero Supabase requests`);
 } catch (error) {
   const recentOutput = output.join("").slice(-4_000);
   if (recentOutput) console.error(recentOutput);

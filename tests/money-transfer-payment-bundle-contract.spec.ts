@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { parsePaymentBundleDetailPage } from "../src/lib/payment-bundle-detail";
+import { loadSourceModule } from "./helpers/load-source-module";
 
 const source = (path: string) => readFileSync(resolve(path), "utf8");
 
@@ -55,10 +56,35 @@ test("bundle mutation gates close and reports expose read-only child detail", ()
   expect(reportRoute).toContain("allocated");
 });
 
-test("bundle mutations refresh the authoritative detail before another write", () => {
-  const hook = source("src/hooks/usePaymentBundles.ts");
-  expect(hook).toContain('["paymentBundleDetail"]');
-  expect(hook).toContain('["paymentBundleCandidates"]');
+test("bundle mutations await shared refresh before another write", async () => {
+  const mutations: Array<{ onSuccess: () => Promise<unknown> }> = [];
+  const scopes: unknown[] = [];
+  const queryClient = {};
+  let release!: () => void;
+  const refreshed = new Promise<void>(resolve => { release = resolve; });
+  const hook = loadSourceModule<typeof import("../src/hooks/usePaymentBundles")>("src/hooks/usePaymentBundles.ts", {
+    "@tanstack/react-query": {
+      useMutation: (options: { onSuccess: () => Promise<unknown> }) => { mutations.push(options); return options; },
+      useQueryClient: () => queryClient,
+    },
+    "@/lib/supabase/client": { createSupabaseBrowserClient: () => ({}) },
+    "./useMoneyTransfers": {},
+    "@/lib/money-flow/invalidation": {
+      invalidateMoneyFlowLocation: (client: unknown, scope: unknown) => {
+        expect(client).toBe(queryClient); scopes.push(scope); return refreshed;
+      },
+    },
+  });
+  hook.usePaymentBundleMutations("branch-a", "owner-a");
+  expect(mutations).toHaveLength(3);
+  let completed = false;
+  const pending = Promise.all(mutations.map(mutation => mutation.onSuccess())).then(() => { completed = true; });
+  await Promise.resolve();
+  expect(completed).toBe(false);
+  expect(scopes).toEqual(Array.from({ length: 3 }, () => ({ ownerUserId: "owner-a", locationId: "branch-a" })));
+  release();
+  await pending;
+  expect(completed).toBe(true);
 });
 
 test("bundle detail pagination rejects malformed or repeated cursors", () => {
