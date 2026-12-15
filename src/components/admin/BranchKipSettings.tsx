@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ModalShell } from "@/components/shared/ModalShell";
+import { BranchSettingButton } from "./BranchSettingButton";
 import { authFetch } from "@/lib/auth-fetch";
 import { cn } from "@/lib/cn";
 import { parseKipSettings } from "@/lib/currency/settings";
@@ -11,6 +12,7 @@ import type { Location } from "@/types";
 
 export function BranchKipSettings({ location, owner }: { location: Location; owner: string }) {
   const [open, setOpen] = useState(false), [value, setValue] = useState<KipSettings | null>(null);
+  const [confirmed, setConfirmed] = useState<KipSettings | null>(null);
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const flight = useRef(false), online = useOnlineStatus(), cache = useQueryClient();
   const endpoint = `/api/lanflow/admin/locations/${location.id}/kip-settings`;
@@ -18,10 +20,10 @@ export function BranchKipSettings({ location, owner }: { location: Location; own
     const response = await authFetch(endpoint, { cache: "no-store", signal: AbortSignal.timeout(15_000) }), data = await response.json().catch(() => null);
     const settings = parseKipSettings(data?.settings);
     if (!response.ok || !settings) throw new Error(data?.error ?? "โหลดค่าตั้งไม่สำเร็จ");
-    rememberKipSettings(owner, location.id, settings); return settings;
+    rememberKipSettings(owner, location.id, settings); setConfirmed(settings); return settings;
   }
   function accept(settings: KipSettings) {
-    rememberKipSettings(owner, location.id, settings); setValue(settings); setOpen(false);
+    rememberKipSettings(owner, location.id, settings); setConfirmed(settings); setValue(settings); setOpen(false);
     void cache.invalidateQueries({ queryKey: ["locations"] }).catch(() => {});
   }
   async function show() { if (flight.current) return; flight.current = true; setBusy(true); setValue(null); setError(null); setOpen(true); try { setValue(await read()); } catch (reason) { setError(reason instanceof Error ? reason.message : "โหลดค่าตั้งไม่สำเร็จ"); } finally { flight.current = false; setBusy(false); } }
@@ -50,7 +52,9 @@ export function BranchKipSettings({ location, owner }: { location: Location; own
     finally { flight.current = false; setBusy(false); }
   }
   const button = "focus-ring min-h-11 rounded-md border border-black/15 px-3 text-sm font-semibold disabled:opacity-50";
-  return <><button type="button" onClick={() => void show()} className={cn(button, "mt-2")}>จัดการ UI เงินกีบและอัตรา</button>
+  const current = confirmed && confirmed.revision >= (location.kipSettings?.revision ?? 0) ? confirmed : location.kipSettings;
+  return <><BranchSettingButton label="จัดการ UI เงินกีบและอัตรา" branchName={location.name}
+    enabled={current?.visible === true} open={open} onClick={() => void show()} />
     {open && <ModalShell nativeModal closeOnEscape closeDisabled={busy} title="ตั้งค่าเงินกีบ" subtitle={location.name} size="compact" onClose={() => setOpen(false)}>
       <form className="space-y-4" aria-busy={busy} onSubmit={event => { event.preventDefault(); void save(); }}>
         {value && <><label className="flex min-h-11 items-center gap-3 text-sm font-semibold"><input type="checkbox" disabled={busy} checked={value.visible} onChange={event => setValue({ ...value, visible: event.target.checked })} className="size-5 accent-leaf" />แสดง UI เงินกีบทั้งหมด</label>

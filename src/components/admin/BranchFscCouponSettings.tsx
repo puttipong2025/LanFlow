@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ModalShell } from "@/components/shared/ModalShell";
+import { BranchSettingButton } from "./BranchSettingButton";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { authFetch } from "@/lib/auth-fetch";
 import { parseFscSettings, rememberFscSettings, type FscSettings } from "@/lib/rubber-bills/fsc-settings";
@@ -9,6 +10,7 @@ import type { Location } from "@/types";
 
 export function BranchFscCouponSettings({ location, owner }: { location: Location; owner: string }) {
   const [open, setOpen] = useState(false), [value, setValue] = useState<FscSettings | null>(null);
+  const [confirmed, setConfirmed] = useState<FscSettings | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const flight = useRef(false), online = useOnlineStatus(), cache = useQueryClient();
   const endpoint = `/api/lanflow/admin/locations/${location.id}/fsc-coupon`;
@@ -16,10 +18,10 @@ export function BranchFscCouponSettings({ location, owner }: { location: Locatio
     const response = await authFetch(endpoint, { cache: "no-store", signal: AbortSignal.timeout(15_000) });
     const data = await response.json().catch(() => null), current = parseFscSettings(data?.settings);
     if (!response.ok || !current) throw new Error(data?.error ?? "โหลดค่าตั้งไม่สำเร็จ");
-    rememberFscSettings(owner, location.id, current); return current;
+    rememberFscSettings(owner, location.id, current); setConfirmed(current); return current;
   }
   function accept(current: FscSettings) {
-    rememberFscSettings(owner, location.id, current); setValue(current); setOpen(false);
+    rememberFscSettings(owner, location.id, current); setConfirmed(current); setValue(current); setOpen(false);
     void cache.invalidateQueries({ queryKey: ["locations"] }).catch(() => {});
   }
   async function show() {
@@ -50,7 +52,9 @@ export function BranchFscCouponSettings({ location, owner }: { location: Locatio
     } finally { flight.current = false; setBusy(false); }
   }
   const button = "focus-ring min-h-11 rounded-md border border-black/15 px-3 text-sm font-semibold disabled:opacity-50";
-  return <><button type="button" disabled={!online} onClick={() => void show()} className={`${button} mt-2`} aria-label={`จัดการคูปอง FSC ${location.name}`}>จัดการคูปอง FSC</button>
+  const current = confirmed && confirmed.revision >= (location.fscSettings?.revision ?? 0) ? confirmed : location.fscSettings;
+  return <><BranchSettingButton label="จัดการคูปอง FSC" branchName={location.name}
+    enabled={current?.enabled === true} open={open} disabled={!online} onClick={() => void show()} />
     {open && <ModalShell nativeModal closeOnEscape closeDisabled={busy} title="คูปองรับเงิน FSC" subtitle={location.name} size="compact" onClose={() => setOpen(false)}>
       <form className="space-y-4" aria-busy={busy} onSubmit={e => { e.preventDefault(); void save(); }}>
         {busy && !value && <p role="status">กำลังโหลดค่าตั้ง...</p>}
