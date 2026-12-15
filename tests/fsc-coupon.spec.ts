@@ -17,7 +17,7 @@ test("both coupon tiers use net kg, current bill reference, and preserve payable
     expect(html.indexOf("เอกสารครบ</h3>")).toBeLessThan(html.indexOf("ยื่นเอกสารข้อ 1–2</h3>"));
     expect(html.match(/คูปองรับเงิน/g)).toHaveLength(2);
     expect(html.match(/รับเงินที่ลานใกล้บ้าน/g)).toHaveLength(2);
-    expect(html.split("สมุดเกษตรกร 1 เล่ม รวมคูปองวันเดียวกันได้ (ชั่งหลายรอบ) • 1 บิลรับสิทธิ์ได้ครั้งเดียว")).toHaveLength(3);
+    expect(html.split("สมุดเกษตรกร 1 เล่ม รวมคูปองวันเดียวกันได้ (ชั่งหลายรอบ) • รับสิทธิ์ได้ครั้งเดียว")).toHaveLength(3);
     expect(html).not.toContain("รับรางวัล / เงินโอน เตรียมเพิ่ม");
     expect(html).not.toContain("รูปบิล / ใบเสร็จขายยาง");
     expect(html).not.toContain("เลขบัญชีธนาคาร + เบอร์โทร");
