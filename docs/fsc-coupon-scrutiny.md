@@ -36,3 +36,7 @@ Experiments: injected each RPC status (conflict, forbidden, missing branch, inva
 Result: 52 targeted tests passed. No additional production bug reproduced and no additional dead code found. Only regression coverage and this ledger were extended in this scan. The previous full verification/build remains the latest production-build evidence because production code is unchanged.
 
 Subsequent release: the user authorized main publication; Cloud migration was installed before the web push. See [release receipt](fsc-coupon-release-20261215.md). Earlier “no Cloud deployment” statements describe the scan boundary before that authorization.
+
+## Hosting failure follow-up
+
+Hosting lacked Chromium; two tests launched it from the isolated build suite. Ranked causes were: missing hosting browser dependency, runtime PDF failure, and branch authorization. With `PLAYWRIGHT_BROWSERS_PATH` set to an empty directory, exactly those two tests fail at launch before application code runs. Their control run with Chromium passes. Moved them intact to the CI UI smoke suite, which already installs Chromium; the entire verify gate is checked with an empty browser path. The UI button itself needs no runtime change.

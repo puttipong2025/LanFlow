@@ -18,7 +18,7 @@ QR ถูกฝังใน chunk ของตัวสร้างคูปอ�
 
 ## หลักฐานตรวจสอบ
 
-- `tests/fsc-coupon.spec.ts`: สูตร สิทธิ์ API ขนาด input การแยก cache บิลสามสินค้า และการสร้างไฟล์ด้วย browser renderer จริง
+- `tests/fsc-coupon.spec.ts`: สูตร สิทธิ์ API ขนาด input การแยก cache และบิลสามสินค้า; `tests/fsc-coupon-browser.spec.ts`: PDF จาก browser renderer จริงและขอบกระดาษ อยู่ใน UI smoke suite ของ CI ที่ติดตั้ง Chromium
 - `supabase/tests/fsc_coupon_settings.sql`: 11 assertions ครอบคลุม default, สิทธิ์, revision, direct write, การแยกสาขา และการถอนสิทธิ์
 - reset migration ทุกไฟล์บนฐานทดสอบแยก `lanflow-fsc-coupon-test` เท่านั้น ไม่ reset Local หลักหรือ Cloud
 - PDF ตัวอย่างสามสินค้าที่ `output/pdf/fsc-coupon-preview-*.pdf` สร้างจาก renderer จริง พร้อมตรวจภาพที่เรนเดอร์กลับจาก PDF

@@ -20,3 +20,13 @@ The migration adds two locations columns, a guarded settings RPC and trigger. If
 - Three production-rendered example PDFs were inspected after the final recipient-name/phone changes.
 
 GitHub Actions and hosting deployment results must be read from the final publication commit checks; local verification alone does not establish their success.
+
+## Hosting build correction
+
+The first publication `fbf733bb` passed GitHub Actions but failed Vercel's `deploy:check`: two new PDF/layout tests in the isolated suite tried to launch Chromium, which is not installed in the hosting build image. The previous website therefore remained live and lacked the new settings button.
+
+Reproduced locally by setting `PLAYWRIGHT_BROWSERS_PATH` to an empty directory: both tests fail with the same missing-browser message. The failure precedes application/PDF execution, ruling out the branch permission guard and PDF calculation as the cause of this deployment failure.
+
+Moved the two tests into `fsc-coupon-browser.spec.ts`, registered in the existing UI smoke suite. GitHub Actions installs Chromium before this suite. The isolated build gate retains the business/route/cache tests and requires no browser installation; browser coverage is retained rather than skipped. No runtime code or Cloud schema changes are needed for this correction.
+
+Correction checks: the full `npm run verify` passed with an empty `PLAYWRIGHT_BROWSERS_PATH` (2,336 passed, two existing skips, build/SW/bundle passed); both moved browser tests passed separately through the UI smoke configuration. Evidence is under `output/fsc-coupon/browserless-verify.log` and `vercel-browser-repro.log`.
