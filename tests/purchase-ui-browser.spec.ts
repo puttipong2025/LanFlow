@@ -68,7 +68,7 @@ async function setUi(page: Page, rubber: boolean, cassava: boolean, id = a) {
 async function manage(page: Page) {
   await page.getByRole("button", { name: "Admin", exact: true }).click();
   await page.getByRole("button", { name: "สาขา", exact: true }).click();
-  const button = page.getByRole("button", { name: "จัดการสินค้า Visibility A", exact: true });
+  const button = page.getByRole("button", { name: /^จัดการสินค้า Visibility A · / });
   await button.click();
   const dialog = page.getByRole("dialog", { name: "จัดการสินค้า", exact: true });
   await expect(dialog.getByLabel("ยางพารา", { exact: true })).toBeVisible();

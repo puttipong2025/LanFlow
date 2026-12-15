@@ -3,10 +3,11 @@ import { purchaseProductLabel } from "@/lib/purchase-product";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ModalShell } from "@/components/shared/ModalShell";
+import { BranchSettingButton } from "./BranchSettingButton";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { authFetch } from "@/lib/auth-fetch";
 import { cn } from "@/lib/cn";
-import { parsePurchaseUi, type PurchaseUi } from "@/lib/lanflow/purchase-ui";
+import { DEFAULT_PURCHASE_UI, parsePurchaseUi, type PurchaseUi } from "@/lib/lanflow/purchase-ui";
 import { rememberPurchaseUi } from "@/lib/lanflow/purchase-ui-cache";
 import type { Location } from "@/types";
 
@@ -14,13 +15,21 @@ export function BranchProductSettings({ location, owner }: { location: Location;
   const online = useOnlineStatus();
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState(false);
-  return <div className="mt-3 space-y-2">
-    <button type="button" disabled={!online} onClick={() => setOpen(true)} aria-label={`จัดการสินค้า ${location.name}`}
+  const [confirmed, setConfirmed] = useState<PurchaseUi | null>(null);
+  const current = confirmed && confirmed.revision >= (location.purchaseUi?.revision ?? 0)
+    ? confirmed : location.purchaseUi ?? DEFAULT_PURCHASE_UI;
+  const segments = (["rubber", "cassava", "dried_cassava"] as const)
+    .map(product => ({ label: purchaseProductLabel(product), enabled: current[product] === true }));
+  const products = segments.filter(segment => segment.enabled).map(segment => segment.label);
+  return <div className="mt-1 space-y-2">
+    <BranchSettingButton label="จัดการสินค้า" branchName={location.name} enabled={products.length > 0}
+      segments={segments} statusText={products.length ? products.join(" · ") : "ซ่อนสินค้าทั้งหมด"}
+      open={open} disabled={!online} onClick={() => setOpen(true)}
       title={online ? `จัดการสินค้า ${location.name}` : "เชื่อมต่ออินเทอร์เน็ตเพื่อจัดการสินค้า"}
-      className="focus-ring min-h-11 rounded-md border border-river/30 px-3 text-sm font-semibold text-river disabled:opacity-50">จัดการสินค้า</button>
+    />
     {saved && <p role="status" className="text-pretty text-sm text-ink/65">บันทึกแล้ว การแสดงผลจะเปลี่ยนเมื่อโหลดหน้าใหม่</p>}
     {open && <ProductSettingsDialog location={location} online={online} onClose={() => setOpen(false)} onSaved={value => {
-      rememberPurchaseUi(owner, location.id, value); setSaved(true); setOpen(false);
+      rememberPurchaseUi(owner, location.id, value); setConfirmed(value); setSaved(true); setOpen(false);
     }} />}
   </div>;
 }
