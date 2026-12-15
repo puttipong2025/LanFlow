@@ -281,7 +281,7 @@ export function RubberBillsModule({
         }
         const receipt = resolveRubberBillReceiptForPrint(bill, snapshot, isOnline);
         return {
-          html: renderRubberBillReceiptHtml(receipt),
+          html: renderRubberBillReceiptHtml(receipt, { fscCouponHtml: selectedLocation.fscSettings?.enabled && !receipt.sourceExportNo && !receipt.hasZeroPrice ? (await import("@/lib/rubber-bills/fsc-coupon")).renderFscCoupon(receipt) : "" }),
           filename: receiptPdfFilename(`LanFlow-${product}-bill`, receipt.referenceNo),
         };
       }, canHandoff);

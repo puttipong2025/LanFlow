@@ -3,6 +3,7 @@ import { parseRubberWeightAlertConfig } from "@/lib/lanflow/rubber-weight-alert"
 import { requireAuth } from "@/lib/server/auth";
 import { locationPurchaseUi } from "@/lib/lanflow/purchase-ui";
 import { locationKipSettings } from "@/lib/currency/settings";
+import { locationFscSettings } from "@/lib/rubber-bills/fsc-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -74,6 +75,7 @@ export async function GET(request: NextRequest) {
       active: row.is_active,
       purchaseUi: locationPurchaseUi(row),
       kipSettings: locationKipSettings(row),
+      fscSettings: locationFscSettings(row),
     }));
 
     return NextResponse.json(

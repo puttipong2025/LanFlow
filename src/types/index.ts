@@ -13,7 +13,7 @@ export type Location = {
   id: string;
   name: string;
   code: string;
-  active: boolean; kipSettings?: import("@/lib/currency/payment").KipSettings; purchaseUi?: import("@/lib/lanflow/purchase-ui").PurchaseUi;
+  active: boolean; fscSettings?: import("@/lib/rubber-bills/fsc-settings").FscSettings; kipSettings?: import("@/lib/currency/payment").KipSettings; purchaseUi?: import("@/lib/lanflow/purchase-ui").PurchaseUi;
 };
 export type { Profile } from "./profile";
 export type AdminUserProfileUpdateRequest = {

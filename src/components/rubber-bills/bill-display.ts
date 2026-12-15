@@ -201,7 +201,7 @@ function formatReceiptWeighPrice(value: number) {
   }).format(value);
 }
 
-export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel) {
+export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, options: { fscCouponHtml?: string } = {}) {
   const productName = model.productType === "dried_cassava" ? "มันแห้ง" : model.productType === "cassava" ? "หัวมัน" : "ยาง";
   const h = escapeReceiptHtml;
   const n = formatReceiptNumber;
@@ -258,6 +258,6 @@ ${model.deductions.length > 0 ? `<div class="totals"><strong>รายการ�
 ${model.currencyPayment && !isBranchReceipt ? renderReceiptPayment(model.currencyPayment, "expense") : `<div class="row payable"><span>${isBranchReceipt ? "ยอดที่ต้องจ่ายลูกค้า" : "ยอดรับสุทธิ"}</span><span>${n(model.netTotal)} บาท</span></div><div class="words">(${h(model.netTotalText)})</div>`}
 <div class="signature"><div>________________<br>ผู้ขาย</div><div>________________<br>ผู้รับซื้อ</div></div>
 <div class="stamp-space" aria-hidden="true"></div>
-<div class="thank-you">ขอบคุณที่ใช้บริการค่ะ</div>
+<div class="thank-you">ขอบคุณที่ใช้บริการค่ะ</div>${options.fscCouponHtml && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}
 </body></html>`;
 }
