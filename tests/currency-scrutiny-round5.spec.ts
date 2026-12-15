@@ -3,10 +3,15 @@ import * as React from "react";
 import type { Location } from "@/types";
 import { loadSourceModule } from "./helpers/load-source-module";
 
+const { BranchSettingButton } = loadSourceModule<typeof import("../src/components/admin/BranchSettingButton")>(
+  "src/components/admin/BranchSettingButton.tsx", {},
+);
 type Element = React.ReactElement<Record<string, unknown>>;
 function nodes(node: unknown): Element[] {
   if (Array.isArray(node)) return node.flatMap(nodes);
-  return React.isValidElement<Record<string, unknown>>(node) ? [node, ...nodes(node.props.children)] : [];
+  if (!React.isValidElement<Record<string, unknown>>(node)) return [];
+  return [node, ...nodes(node.type === BranchSettingButton
+    ? BranchSettingButton(node.props as Parameters<typeof BranchSettingButton>[0]) : node.props.children)];
 }
 function text(node: unknown): string { return Array.isArray(node) ? node.map(text).join("") : React.isValidElement<Record<string, unknown>>(node) ? text(node.props.children) : typeof node === "string" ? node : ""; }
 const flush = async () => { await new Promise<void>(resolve => setImmediate(resolve)); };
@@ -21,6 +26,7 @@ function fixture(responses: Array<Response | Error>, online = true) {
     getItem: (key: string) => entries.get(key) ?? null, setItem: (key: string, value: string) => entries.set(key, value), removeItem: (key: string) => entries.delete(key) };
   const queryInvalidations: unknown[] = [];
   const source = loadSourceModule<typeof import("../src/components/admin/BranchKipSettings")>("src/components/admin/BranchKipSettings.tsx", {
+    "./BranchSettingButton": { BranchSettingButton },
     react: { ...React, useState: (value: unknown) => { const index = cursor++; if (!initialized.has(index)) { initialized.add(index); slots[index] = typeof value === "function" ? value() : value; }
       return [slots[index], (next: unknown) => { slots[index] = typeof next === "function" ? next(slots[index]) : next; }]; },
     useRef: (value: unknown) => { const index = cursor++; if (!initialized.has(index)) { initialized.add(index); slots[index] = { current: value }; } return slots[index]; } },
@@ -40,6 +46,7 @@ function fixture(responses: Array<Response | Error>, online = true) {
   bootstrap.writeBootstrapCache(owner, { locations: [props.location], profile: { id: owner, locationIds: [branch] },
     selectedLocationId: branch, confirmationMinutes: 5 } as Parameters<typeof bootstrap.writeBootstrapCache>[1]);
   return { calls, cache, bootstrap, queryInvalidations, render,
+    status: () => text(find(node => node.type === "button" && text(node).includes("จัดการ UI")).children),
     open: async () => { (find(node => node.type === "button" && text(node).includes("จัดการ UI")).onClick as () => void)(); await flush(); render(); },
     submit: async () => { (find(node => node.type === "form").onSubmit as (event: { preventDefault: () => void }) => void)({ preventDefault() {} }); await flush(); render(); },
     choose: () => { (find(node => node.type === "input" && node.props.type === "checkbox").onChange as (event: unknown) => void)({ target: { checked: false } }); render();
@@ -57,7 +64,9 @@ test("failed initial settings read cannot submit stale bootstrap values", async 
   expect(h.disabled()).toBe(true); await h.submit(); expect(h.calls.map(call => call.method)).toEqual(["GET"]);
 });
 test("valid current settings keep normal editing and one PATCH", async () => {
-  const h = fixture([response(), response(saved)]); await h.open(); expect(h.disabled()).toBe(false); h.choose(); await h.submit();
+  const h = fixture([response(), response(saved)]); expect(h.status()).toContain("เปิดใช้งาน");
+  await h.open(); expect(h.disabled()).toBe(false); h.choose(); expect(h.status()).toContain("เปิดใช้งาน"); await h.submit();
+  expect(h.status()).toContain("ปิดใช้งาน");
   expect(h.isOpen()).toBe(false); expect(h.calls.map(call => call.method)).toEqual(["GET", "PATCH"]);
   expect(h.calls[1].body).toEqual({ ...saved, revision: 1 });
   expect(h.calls.every(call => call.signal instanceof AbortSignal)).toBe(true);
