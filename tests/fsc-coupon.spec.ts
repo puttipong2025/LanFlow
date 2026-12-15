@@ -21,7 +21,7 @@ test("both coupon tiers use net kg, current bill reference, and preserve payable
     expect(html).not.toContain("รับรางวัล / เงินโอน เตรียมเพิ่ม");
     expect(html).not.toContain("รูปบิล / ใบเสร็จขายยาง");
     expect(html).not.toContain("เลขบัญชีธนาคาร + เบอร์โทร");
-    expect(html.match(/ชื่อผู้รับ/g)).toHaveLength(2); expect(html.match(/เบอร์โทร/g)).toHaveLength(2);
+    expect(html.match(/ชื่อ–นามสกุลผู้รับ/g)).toHaveLength(2); expect(html.match(/เบอร์โทร/g)).toHaveLength(2);
     expect(html).toContain("สำเนาสมุดเกษตรกร (1 อย่าง)"); expect(html).toContain("สำเนาเอกสารสิทธิ์ที่ดิน (1 อย่าง)");
     expect(html).toContain("grayscale(1)"); expect(html).toContain("data:image/png;base64,");
     expect(JSON.stringify(bill)).toBe(before);
