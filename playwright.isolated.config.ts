@@ -3,6 +3,12 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/phone-auth.spec.ts',
+    '**/phone-auth-scrutiny.spec.ts',
+    '**/phone-auth-round2.spec.ts',
+    '**/phone-auth-round3.spec.ts',
+    '**/phone-auth-round4.spec.ts',
+    '**/auth-access-failure.spec.ts',
     '**/fsc-coupon.spec.ts',
     '**/locked-purchase-report-route.spec.ts',
     "**/master-data-round2.spec.ts",

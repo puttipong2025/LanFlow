@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getSupabasePublishableKey, getSupabaseUrl } from "@/lib/supabase/config";
 
-import { normalizeThaiPhoneToE164 } from "@/lib/phone";
+import { normalizePhoneToE164 } from "@/lib/phone";
 import { requireAuth } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 import { classifyAuthClaimsFailure } from "@/lib/server/auth-access-failure";
@@ -53,14 +53,16 @@ export async function POST(request: NextRequest) {
   }
 
   let reauthenticationError: unknown;
+  let reauthenticatedUserId: string | undefined;
   let currentUserMetadata: Record<string, unknown> = {};
   try {
     const verifier = createClient(getSupabaseUrl(), getSupabasePublishableKey(), { auth: { persistSession: false, autoRefreshToken: false } });
     const reauthenticated = await verifier.auth.signInWithPassword({
-      phone: normalizeThaiPhoneToE164(authCheck.auth.phone),
+      phone: normalizePhoneToE164(authCheck.auth.phone),
       password: body.currentPassword,
     });
     reauthenticationError = reauthenticated.error;
+    reauthenticatedUserId = reauthenticated.data.user?.id;
     if (classifyAuthClaimsFailure({ claimsError: reauthenticationError, hasUserId: Boolean(reauthenticated.data.user?.id) })?.status === 503) {
       return NextResponse.json(
         { errorMessage: "ระบบยืนยันรหัสผ่านชั่วคราวไม่พร้อมใช้งาน" },
@@ -75,16 +77,17 @@ export async function POST(request: NextRequest) {
       { status: 503, headers: { ...NO_STORE_HEADERS, "Retry-After": "3" } },
     );
   }
-  if (reauthenticationError) {
+  if (reauthenticationError || reauthenticatedUserId !== authCheck.auth.sub) {
     return NextResponse.json(
       { errorMessage: "รหัสผ่านปัจจุบันไม่ถูกต้อง" },
       { status: 400, headers: NO_STORE_HEADERS },
     );
   }
 
-  const admin = createSupabaseAdminClient();
+  let admin: ReturnType<typeof createSupabaseAdminClient> | undefined;
   let readablePasswordCleared = false;
   try {
+    admin = createSupabaseAdminClient();
     const cleared = await admin
       .from("profiles")
       .update({
@@ -98,7 +101,7 @@ export async function POST(request: NextRequest) {
   } catch {
     // The Auth password has not changed yet, so this attempt can fail safely.
   }
-  if (!readablePasswordCleared) {
+  if (!readablePasswordCleared || !admin) {
     return NextResponse.json(
       { errorMessage: "เตรียมเปลี่ยนรหัสผ่านไม่สำเร็จ กรุณาลองใหม่" },
       { status: 500, headers: NO_STORE_HEADERS },
@@ -123,6 +126,12 @@ export async function POST(request: NextRequest) {
     );
   }
   if (changeError) {
+    if (classifyAuthClaimsFailure({ claimsError: changeError, hasUserId: false })?.status === 503) {
+      return NextResponse.json(
+        { errorMessage: "ไม่สามารถยืนยันผลการเปลี่ยนรหัสผ่าน กรุณาลองเข้าสู่ระบบด้วยรหัสใหม่ก่อน" },
+        { status: 503, headers: { ...NO_STORE_HEADERS, "Retry-After": "3" } },
+      );
+    }
     return NextResponse.json(
       { errorMessage: "เปลี่ยนรหัสผ่านไม่สำเร็จ กรุณาลองใหม่" },
       { status: 400, headers: NO_STORE_HEADERS },

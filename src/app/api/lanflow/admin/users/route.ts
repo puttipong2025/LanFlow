@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireRoleOrSystemManager } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
-import { normalizeThaiPhoneToE164 } from "@/lib/phone";
+import { classifyAuthClaimsFailure } from "@/lib/server/auth-access-failure";
+import { formatProfilePhone, normalizePhoneToE164 } from "@/lib/phone";
 import type { AppRole } from "@/types";
 import { deriveEffectiveCapabilities } from "@/lib/permissions";
 import {
@@ -186,7 +187,7 @@ export async function POST(request: NextRequest) {
     const passwordVersion = crypto.randomUUID();
     let phoneE164: string;
     try {
-      phoneE164 = normalizeThaiPhoneToE164(body.phone);
+      phoneE164 = normalizePhoneToE164(body.phone);
     } catch (error) {
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "กรุณากรอกเบอร์โทรศัพท์ให้ถูกต้อง" },
@@ -206,14 +207,27 @@ export async function POST(request: NextRequest) {
       app_metadata: { lanflow_role: role }
     });
 
-    if (authError || !authUser.user) {
-      throw authError ?? new Error("Could not create auth user");
+    if (authError) {
+      if (authError.code === "phone_exists" || authError.code === "user_already_exists") {
+        return NextResponse.json(
+          { errorMessage: "เบอร์โทรนี้มีบัญชีผู้ใช้แล้ว" },
+          { status: 409, headers: { "Cache-Control": "private, no-store, max-age=0" } },
+        );
+      }
+      if (classifyAuthClaimsFailure({ claimsError: authError, hasUserId: false })?.status === 503) {
+        return NextResponse.json(
+          { errorMessage: "ระบบสร้างบัญชีชั่วคราวไม่พร้อมใช้งาน กรุณาลองใหม่" },
+          { status: 503, headers: { "Cache-Control": "private, no-store, max-age=0", "Retry-After": "3" } },
+        );
+      }
+      throw authError;
     }
+    if (!authUser.user) throw new Error("Could not create auth user");
     authUserId = authUser.user.id;
 
     const { error: profileError } = await adminCheck.supabase.rpc("create_admin_user_profile", {
       p_user_id: id,
-      p_phone: body.phone.trim(),
+      p_phone: formatProfilePhone(phoneE164),
       p_name: normalizedName,
       p_role: role,
       p_location_ids: locationIds,
@@ -240,7 +254,7 @@ export async function POST(request: NextRequest) {
       {
         user: {
           id,
-          phone: body.phone.trim(),
+          phone: formatProfilePhone(phoneE164),
           name: normalizedName,
           createdAt: authUser.user.created_at,
           role,

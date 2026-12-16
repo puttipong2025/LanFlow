@@ -4,6 +4,8 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { KeyRound, Plus, Settings, UserPlus } from "lucide-react";
 
 import { ModalShell } from "@/components/shared/ModalShell";
+import { PhoneCountrySelect } from "@/components/shared/PhoneCountrySelect";
+import { formatProfilePhone, normalizePhoneToE164, type PhoneCountry } from "@/lib/phone";
 import { BranchProductSettings } from "./BranchProductSettings";
 import { BranchKipSettings } from "./BranchKipSettings";
 import { BranchFscCouponSettings } from "./BranchFscCouponSettings";
@@ -150,6 +152,8 @@ function ManageUserModal({ user, locations, canManageSystem, canManagePermission
 
 function CreateUserModal({ locations, canCreateAdmin, requireLocation, onClose, onCreate }: { locations: Location[]; canCreateAdmin: boolean; requireLocation: boolean; onClose: () => void; onCreate: (value: NewUser) => Promise<void> }) {
   const [value, setValue] = useState<NewUser>({ name: "", phone: "", password: "", role: "user", locationId: "" });
+  const [country, setCountry] = useState<PhoneCountry>("TH");
+  const [phoneError, setPhoneError] = useState("");
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
 
@@ -159,7 +163,11 @@ function CreateUserModal({ locations, canCreateAdmin, requireLocation, onClose, 
     savingRef.current = true;
     setSaving(true);
     try {
-      await onCreate(value);
+      setPhoneError("");
+      let normalized: string;
+      try { normalized = normalizePhoneToE164(value.phone, country); }
+      catch (error) { setPhoneError(error instanceof Error ? error.message : "เบอร์โทรไม่ถูกต้อง"); return; }
+      await onCreate({ ...value, phone: formatProfilePhone(normalized) });
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -170,7 +178,9 @@ function CreateUserModal({ locations, canCreateAdmin, requireLocation, onClose, 
     <form onSubmit={handleSubmit} aria-busy={saving} className="space-y-3">
       <fieldset disabled={saving} className="space-y-3 disabled:opacity-70">
         <label className="grid gap-1 text-sm font-semibold">ชื่อ<input value={value.name} onChange={(event) => setValue({ ...value, name: event.target.value })} className="focus-ring h-10 rounded-md border border-black/15 px-3" required /></label>
-        <label className="grid gap-1 text-sm font-semibold">เบอร์โทร<input inputMode="tel" value={value.phone} onChange={(event) => setValue({ ...value, phone: event.target.value })} className="focus-ring h-10 rounded-md border border-black/15 px-3" required /></label>
+        <PhoneCountrySelect id="create-user-phone-country" value={country} onChange={setCountry} />
+        <label className="grid gap-1 text-sm font-semibold">เบอร์โทร<input type="tel" inputMode="tel" autoComplete="tel" placeholder={country === "LA" ? "02023123456" : "0812345678"} value={value.phone} onChange={(event) => setValue({ ...value, phone: event.target.value })} aria-invalid={!!phoneError} aria-describedby={phoneError ? "create-user-phone-error" : undefined} className="focus-ring h-10 rounded-md border border-black/15 px-3" required /></label>
+        {phoneError && <p id="create-user-phone-error" role="alert" className="text-sm text-rose-700">{phoneError}</p>}
         <label className="grid gap-1 text-sm font-semibold">รหัสผ่าน<input type="password" minLength={8} value={value.password} onChange={(event) => setValue({ ...value, password: event.target.value })} className="focus-ring h-10 rounded-md border border-black/15 px-3" required /></label>
         <label className="grid gap-1 text-sm font-semibold">บทบาท<select value={value.role} onChange={(event) => setValue({ ...value, role: event.target.value as AppRole as "user" | "admin" })} className="focus-ring h-10 rounded-md border border-black/15 px-3"><option value="user">User</option>{canCreateAdmin && <option value="admin">Admin</option>}</select></label>
         <label className="grid gap-1 text-sm font-semibold">สาขาเริ่มต้น<select value={value.locationId} required={requireLocation} onChange={(event) => setValue({ ...value, locationId: event.target.value })} className="focus-ring h-10 rounded-md border border-black/15 px-3"><option value="" disabled={requireLocation}>{requireLocation ? "เลือกสาขา" : "ยังไม่กำหนด"}</option>{locations.filter((location) => location.active).map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>

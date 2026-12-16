@@ -8,6 +8,7 @@ import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { authFetch } from "@/lib/auth-fetch";
 import { bootstrapBrowserApproval } from "@/lib/browser-bootstrap";
 import { OFFLINE_AUTH_MAX_AGE_MS } from "@/lib/offline-auth-policy";
+import { normalizePhoneToE164, type PhoneCountry } from "@/lib/phone";
 
 const LAST_USER_KEY = "lanflow:last-auth-user";
 
@@ -25,7 +26,7 @@ export type AuthState = {
   mode: AuthMode;
   offlineUntil: string | null;
   otpRequired: boolean;
-  login: (phone: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  login: (phone: string, password: string, country?: PhoneCountry) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<boolean>;
 };
@@ -231,14 +232,11 @@ export function useAuth(): AuthState {
     }
   }, [applyOfflineCache, online, refreshOrSignOut]);
 
-  const login = useCallback(async (rawPhone: string, password: string) => {
+  const login = useCallback(async (rawPhone: string, password: string, country: PhoneCountry = "TH") => {
     try {
       const supabase = createSupabaseBrowserClient();
       
-      const phoneStr = rawPhone.replace(/\D/g, '');
-      const phoneE164 = phoneStr.startsWith('0') 
-        ? '+66' + phoneStr.slice(1) 
-        : (phoneStr.startsWith('66') ? '+' + phoneStr : (phoneStr.startsWith('+') ? phoneStr : '+' + phoneStr));
+      const phoneE164 = normalizePhoneToE164(rawPhone, country);
 
       const { error: authError } = await supabase.auth.signInWithPassword({
         phone: phoneE164,

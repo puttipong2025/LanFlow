@@ -63,7 +63,7 @@ export function classifyAuthClaimsFailure({
   const status = typeof value.status === "number" ? value.status : undefined;
   const name = typeof value.name === "string" ? value.name : "";
   const message = typeof value.message === "string" ? value.message : "";
-  const isRetryable = (status !== undefined && status >= 500)
+  const isRetryable = (status !== undefined && (status === 429 || status >= 500))
     || name === "AuthRetryableFetchError"
     || /fetch failed|network|connection|timed? out|timeout|temporar(?:y|ily) unavailable/i.test(message);
 

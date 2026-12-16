@@ -2,6 +2,8 @@
 
 import { useRef, useState } from "react";
 import { ModalShell } from "@/components/shared/ModalShell";
+import { PhoneCountrySelect } from "@/components/shared/PhoneCountrySelect";
+import { getPhoneCountry, normalizePhoneToE164, type PhoneCountry } from "@/lib/phone";
 import { authFetch } from "@/lib/auth-fetch";
 import { BROWSER_APPROVAL_QUERY_KEY } from "@/hooks/useBrowserApprovals";
 import { useQueryClient } from "@tanstack/react-query";
@@ -12,6 +14,7 @@ export function AccountSecurityControls({ user, actorId, onUpdated, mode = "phon
   const [phone, setPhone] = useState(user.phone);
   const [editing, setEditing] = useState(false);
   const [newPhone, setNewPhone] = useState("");
+  const [country, setCountry] = useState<PhoneCountry>(() => getPhoneCountry(user.phone));
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -25,9 +28,10 @@ export function AccountSecurityControls({ user, actorId, onUpdated, mode = "phon
     setBusy(true);
     setMessage("");
     try {
+      const normalizedPhone = kind === "phone" ? normalizePhoneToE164(newPhone, country) : undefined;
       const response = await authFetch(`/api/lanflow/admin/users/${user.id}/${kind}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(kind === "sms" ? { required: !required } : { phone: newPhone, currentPassword: password }),
+        body: JSON.stringify(kind === "sms" ? { required: !required } : { phone: normalizedPhone, currentPassword: password }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "บันทึกไม่สำเร็จ");
@@ -43,7 +47,7 @@ export function AccountSecurityControls({ user, actorId, onUpdated, mode = "phon
   return <section className="space-y-3 border-t border-black/10 pt-4">
     {mode === "phone" && <div className="flex flex-wrap items-center gap-3">
       <p className="text-pretty text-sm text-ink/60">เบอร์โทร: <span className="tabular-nums">{phone}</span></p>
-      <button type="button" disabled={busy} onClick={() => { setNewPhone(phone); setMessage(""); setEditing(true); }} className="focus-ring h-10 rounded-lg border border-river/25 px-3 text-sm font-semibold text-river disabled:opacity-50">เปลี่ยนเบอร์โทร</button>
+      <button type="button" disabled={busy} onClick={() => { setNewPhone(phone); setCountry(getPhoneCountry(phone)); setMessage(""); setEditing(true); }} className="focus-ring h-10 rounded-lg border border-river/25 px-3 text-sm font-semibold text-river disabled:opacity-50">เปลี่ยนเบอร์โทร</button>
     </div>}
     {mode === "sms" && user.role !== "super_admin" && <label className="flex items-center gap-2 text-sm font-semibold">
       <input type="checkbox" checked={required} disabled={busy} onChange={() => { setMessage(""); setConfirmSms(true); }} />ต้องอนุมัติเบราว์เซอร์ก่อนเข้าใช้งาน
@@ -57,6 +61,7 @@ export function AccountSecurityControls({ user, actorId, onUpdated, mode = "phon
     {editing && <ModalShell title="เปลี่ยนเบอร์โทร" nativeModal renderInPortal role="alertdialog" closeDisabled={busy} onClose={() => { setEditing(false); setPassword(""); }}>
       <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); void save("phone"); }}>
         <p className="text-pretty text-sm text-ink/60">ไม่ส่ง OTP ตอนเปลี่ยน บัญชีนี้ต้องเข้าสู่ระบบใหม่ทุกเครื่องด้วยเบอร์ใหม่และรหัสผ่านเดิม</p>
+        <PhoneCountrySelect id={`change-phone-country-${user.id}`} value={country} onChange={setCountry} disabled={busy} />
         <label className="grid gap-2 text-sm font-semibold">เบอร์โทรใหม่<input type="tel" autoComplete="tel" value={newPhone} onChange={(event) => setNewPhone(event.target.value)} required className="focus-ring h-10 rounded-lg border border-black/15 px-3 tabular-nums" /></label>
         {user.id === actorId && <label className="grid gap-2 text-sm font-semibold">รหัสผ่านปัจจุบัน<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required className="focus-ring h-10 rounded-lg border border-black/15 px-3" /></label>}
         <button disabled={busy} className="focus-ring h-10 rounded-lg bg-commit px-4 font-semibold text-white disabled:opacity-50">{busy ? "กำลังบันทึก..." : "ยืนยันเปลี่ยนเบอร์"}</button>

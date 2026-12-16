@@ -3,11 +3,14 @@
 import { useEffect, useState } from "react";
 import { useAuthContext } from "@/components/AuthProvider";
 import { BrowserApprovalWaiting } from "@/components/lanflow/BrowserApprovalWaiting";
+import { PhoneCountrySelect } from "@/components/shared/PhoneCountrySelect";
+import type { PhoneCountry } from "@/lib/phone";
 import { Eye, EyeOff, Leaf, Loader2, LogIn, Phone, Lock } from "lucide-react";
 
 export default function LoginPage() {
   const { login, isAuthenticated, otpRequired, isLoading: authLoading } = useAuthContext();
   const [phone, setPhone] = useState("");
+  const [country, setCountry] = useState<PhoneCountry>("TH");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
@@ -46,7 +49,7 @@ export default function LoginPage() {
 
     setIsSubmitting(true);
 
-    const result = await login(phone.trim(), password);
+    const result = await login(phone.trim(), password, country);
     setIsSubmitting(false);
 
     if (result.success) {
@@ -70,6 +73,7 @@ export default function LoginPage() {
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="login-form">
+          <PhoneCountrySelect id="login-phone-country" value={country} onChange={setCountry} disabled={isSubmitting || authLoading} />
           {/* Phone Input */}
           <div className="login-field">
             <label htmlFor="phone" className="login-label">
@@ -80,9 +84,9 @@ export default function LoginPage() {
               <input
                 id="phone"
                 type="tel"
-                inputMode="numeric"
+                inputMode="tel"
                 autoComplete="tel"
-                placeholder="กรอก 10 หลัก เช่น 0812345678"
+                placeholder={country === "LA" ? "02023123456 หรือ +8562023123456" : "0812345678 หรือ +66812345678"}
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 className="login-input"
