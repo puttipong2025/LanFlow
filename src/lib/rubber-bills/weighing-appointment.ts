@@ -1,13 +1,7 @@
 import { bangkokDateString } from "@/lib/bangkok-date";
+import { receiptDate, receiptText, type ReceiptLanguage } from "@/lib/receipt-language";
 
 export const WEIGHING_WAIT_OPTIONS = [5, 10, 15, 30, 40, 60, 120, 180] as const;
-
-const THAI_DATE_FORMATTER = new Intl.DateTimeFormat("th-TH-u-ca-buddhist-nu-latn", {
-  timeZone: "Asia/Bangkok",
-  day: "2-digit",
-  month: "2-digit",
-  year: "numeric",
-});
 
 const THAI_TIME_FORMATTER = new Intl.DateTimeFormat("th-TH-u-ca-buddhist-nu-latn", {
   timeZone: "Asia/Bangkok",
@@ -32,6 +26,7 @@ type BuildWeighingAppointmentTicketInput = {
   queueNumber: number;
   customerName?: string;
   issuedAt?: Date;
+  language?: ReceiptLanguage;
 };
 
 function escapeHtml(value: string) {
@@ -48,6 +43,7 @@ export function buildWeighingAppointmentTicket({
   queueNumber,
   customerName = "",
   issuedAt = new Date(),
+  language = "th",
 }: BuildWeighingAppointmentTicketInput): WeighingAppointmentTicket {
   if (!WEIGHING_WAIT_OPTIONS.includes(waitMinutes as (typeof WEIGHING_WAIT_OPTIONS)[number])) {
     throw new Error("ช่วงเวลารอไม่ถูกต้อง");
@@ -63,9 +59,9 @@ export function buildWeighingAppointmentTicket({
     waitMinutes,
     queueNumber,
     customerName: normalizedCustomerName || null,
-    issuedDate: THAI_DATE_FORMATTER.format(issuedAt),
+    issuedDate: receiptDate(issuedAt, language),
     issuedTime: THAI_TIME_FORMATTER.format(issuedAt),
-    appointmentDate: THAI_DATE_FORMATTER.format(appointmentAt),
+    appointmentDate: receiptDate(appointmentAt, language),
     appointmentTime: THAI_TIME_FORMATTER.format(appointmentAt),
     isNextDay: bangkokDateString(issuedAt) !== bangkokDateString(appointmentAt),
   };
@@ -75,12 +71,13 @@ export function isWeighingAppointmentDraftCurrentDay(issuedAt: Date, now = new D
   return bangkokDateString(issuedAt) === bangkokDateString(now);
 }
 
-export function renderWeighingAppointmentHtml(ticket: WeighingAppointmentTicket) {
+export function renderWeighingAppointmentHtml(ticket: WeighingAppointmentTicket, language: ReceiptLanguage = "th") {
+  const t = (text: string) => receiptText(language, text);
   return `<!doctype html>
-<html lang="th">
+<html lang="${language}">
 <head>
   <meta charset="utf-8">
-  <title>บัตรนัดชั่ง</title>
+  <title>${t("บัตรนัดชั่ง")}</title>
   <style>
     @page { size: 80mm auto; margin: 3mm; }
     * { box-sizing: border-box; }
@@ -113,30 +110,30 @@ export function renderWeighingAppointmentHtml(ticket: WeighingAppointmentTicket)
 </head>
 <body>
   <div class="queue">
-    <div class="queue-label">เลขคิวบัตรนัด</div>
+    <div class="queue-label">${t("เลขคิวบัตรนัด")}</div>
     <div class="queue-number">${ticket.queueNumber}</div>
   </div>
   ${
     ticket.customerName
       ? `<div class="row customer">
-    <span class="label">ชื่อลูกค้า</span>
+    <span class="label">${t("ชื่อลูกค้า")}</span>
     <div class="value">${escapeHtml(ticket.customerName)}</div>
   </div>`
       : ""
   }
   <div class="appointment row">
-    <div class="appointment-label">เวลานัดชั่ง</div>
-    <div class="appointment-date">วันที่ ${ticket.appointmentDate}</div>
-    <div class="appointment-time">ชั่งเวลา ${ticket.appointmentTime} น.</div>
-    ${ticket.isNextDay ? '<div class="next-day">(วันถัดไป)</div>' : ""}
+    <div class="appointment-label">${t("เวลานัดชั่ง")}</div>
+    <div class="appointment-date">${t("วันที่")} ${ticket.appointmentDate}</div>
+    <div class="appointment-time">${t("ชั่งเวลา")} ${ticket.appointmentTime} ${t("น.")}</div>
+    ${ticket.isNextDay ? `<div class="next-day">${t("(วันถัดไป)")}</div>` : ""}
   </div>
   <div class="row">
-    <span class="label">เวลาที่ออกบัตร</span>
-    <div class="value">${ticket.issuedDate} ${ticket.issuedTime} น.</div>
+    <span class="label">${t("เวลาที่ออกบัตร")}</span>
+    <div class="value">${ticket.issuedDate} ${ticket.issuedTime} ${t("น.")}</div>
   </div>
   <div class="row">
-    <span class="label">ระยะเวลารอ</span>
-    <div class="value">${ticket.waitMinutes} นาที</div>
+    <span class="label">${t("ระยะเวลารอ")}</span>
+    <div class="value">${ticket.waitMinutes} ${t("นาที")}</div>
   </div>
 </body>
 </html>`;

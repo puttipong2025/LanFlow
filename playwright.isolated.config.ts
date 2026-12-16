@@ -3,6 +3,12 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/lao-receipt-scrutiny.spec.ts',
+    '**/lao-receipt.spec.ts',
+    '**/weighing-queue.spec.ts',
+    '**/custom-weighing-queue.spec.ts',
+    '**/weighing-appointment.spec.ts',
+    '**/weighing-appointment-counter.spec.ts',
     '**/phone-auth.spec.ts',
     '**/phone-auth-scrutiny.spec.ts',
     '**/phone-auth-round2.spec.ts',

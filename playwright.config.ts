@@ -43,6 +43,7 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
       testMatch: [
+        '**/lao-receipt-pwa.spec.ts',
         '**/income-expense-fresh-form-browser.spec.ts',
         '**/income-expense-scan-browser.spec.ts',
         '**/income-expense-numbering-browser.spec.ts',
@@ -68,6 +69,7 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
       testIgnore: [
+        '**/lao-receipt-pwa.spec.ts',
         '**/bill-device-reset-database.spec.ts',
         '**/bill-device-reset-browser.spec.ts',
         '**/time-payroll-attendance-concurrency.spec.ts',

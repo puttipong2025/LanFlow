@@ -14,8 +14,9 @@ import {
   sanitizeCustomQueueNumberInput,
 } from "@/lib/rubber-bills/custom-weighing-queue";
 import { receiptPdfFilename } from "@/lib/rubber-bills/print-receipt";
+import type { ReceiptLanguage } from "@/lib/receipt-language";
 
-export function CustomWeighingQueueModal({ onClose }: { onClose: () => void }) {
+export function CustomWeighingQueueModal({ onClose, getPdfLanguage = () => "th" }: { onClose: () => void; getPdfLanguage?: () => ReceiptLanguage }) {
   const pdfShare = useSharePdf();
   const helperId = useId();
   const errorId = useId();
@@ -38,9 +39,10 @@ export function CustomWeighingQueueModal({ onClose }: { onClose: () => void }) {
 
     setError(null);
     try {
-      const ticket = buildCustomWeighingQueueTicket(queueNumber, new Date());
+      const language = getPdfLanguage();
+      const ticket = buildCustomWeighingQueueTicket(queueNumber, new Date(), language);
       const delivery = await pdfShare.sharePdf(() => ({
-        html: renderCustomWeighingQueueTicketHtml(ticket),
+        html: renderCustomWeighingQueueTicketHtml(ticket, language),
         filename: receiptPdfFilename(
           "LanFlow-custom-weighing-queue",
           `Q${ticket.queueNumber}-${ticket.issuedDate}-${ticket.issuedTime}`,

@@ -17,6 +17,7 @@ import {
   WeighingAppointmentCounterError,
 } from "@/lib/rubber-bills/weighing-appointment-counter";
 import { receiptPdfFilename } from "@/lib/rubber-bills/print-receipt";
+import type { ReceiptLanguage } from "@/lib/receipt-language";
 import {
   buildWeighingAppointmentTicket,
   isWeighingAppointmentDraftCurrentDay,
@@ -34,9 +35,11 @@ type ShareOutcome = "shared" | "downloaded" | "cancelled" | "changed" | "lock-un
 
 export function WeighingAppointmentModal({
   locationId,
+  getPdfLanguage = () => "th",
   onClose,
 }: {
   locationId: string;
+  getPdfLanguage?: () => ReceiptLanguage;
   onClose: () => void;
 }) {
   const pdfShare = useSharePdf();
@@ -138,7 +141,9 @@ export function WeighingAppointmentModal({
             return "changed";
           }
 
+          const language = getPdfLanguage();
           const ticket = buildWeighingAppointmentTicket({
+            language,
             waitMinutes: draft.waitMinutes,
             queueNumber: reservation.number,
             customerName,
@@ -148,7 +153,7 @@ export function WeighingAppointmentModal({
           let delivery: "shared" | "downloaded" | "cancelled";
           try {
             delivery = await pdfShare.sharePdf(() => ({
-              html: renderWeighingAppointmentHtml(ticket),
+              html: renderWeighingAppointmentHtml(ticket, language),
               filename: receiptPdfFilename(
                 "LanFlow-weighing-appointment",
                 `Q${ticket.queueNumber}-${ticket.appointmentDate}-${ticket.appointmentTime}`,

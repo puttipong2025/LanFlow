@@ -19,6 +19,8 @@ test("keeps public assets public and redirects anonymous pages to login", async 
       "/fonts/NotoSansThai-Regular.ttf",
       "/fonts/NotoSansThai-Bold.ttf",
       "/fonts/NotoSansThai-OFL.txt",
+      "/fonts/NotoSansLao.ttf",
+      "/fonts/NotoSansLao-OFL.txt",
     ]) {
       const response = await anonymous.get(publicPath, { maxRedirects: 0 });
       expect(response.status(), publicPath).toBe(200);

@@ -1,9 +1,4 @@
-const THAI_DATE_FORMATTER = new Intl.DateTimeFormat("th-TH-u-ca-buddhist-nu-latn", {
-  timeZone: "Asia/Bangkok",
-  day: "2-digit",
-  month: "2-digit",
-  year: "numeric",
-});
+import { receiptDate, receiptText, type ReceiptLanguage } from "@/lib/receipt-language";
 
 const THAI_TIME_FORMATTER = new Intl.DateTimeFormat("th-TH-u-ca-buddhist-nu-latn", {
   timeZone: "Asia/Bangkok",
@@ -37,6 +32,7 @@ export function parseCustomQueueNumber(value: string) {
 export function buildCustomWeighingQueueTicket(
   queueNumber: number,
   issuedAt = new Date(),
+  language: ReceiptLanguage = "th",
 ): CustomWeighingQueueTicket {
   if (
     !Number.isInteger(queueNumber)
@@ -48,17 +44,18 @@ export function buildCustomWeighingQueueTicket(
 
   return {
     queueNumber,
-    issuedDate: THAI_DATE_FORMATTER.format(issuedAt),
+    issuedDate: receiptDate(issuedAt, language),
     issuedTime: THAI_TIME_FORMATTER.format(issuedAt),
   };
 }
 
-export function renderCustomWeighingQueueTicketHtml(ticket: CustomWeighingQueueTicket) {
+export function renderCustomWeighingQueueTicketHtml(ticket: CustomWeighingQueueTicket, language: ReceiptLanguage = "th") {
+  const t = (text: string) => receiptText(language, text);
   return `<!doctype html>
-<html lang="th">
+<html lang="${language}">
 <head>
   <meta charset="utf-8">
-  <title>บัตรคิว</title>
+  <title>${t("บัตรคิว")}</title>
   <style>
     @page { size: 80mm auto; margin: 3mm; }
     * { box-sizing: border-box; }
@@ -88,10 +85,10 @@ export function renderCustomWeighingQueueTicketHtml(ticket: CustomWeighingQueueT
   </style>
 </head>
 <body>
-  <div class="title">บัตรคิว</div>
-  <div class="queue-label">เลขลำดับคิว</div>
+  <div class="title">${t("บัตรคิว")}</div>
+  <div class="queue-label">${t("เลขลำดับคิว")}</div>
   <div class="queue-number">${ticket.queueNumber}</div>
-  <div class="issued-at">ออกบัตร ${ticket.issuedDate} เวลา ${ticket.issuedTime} น.</div>
+  <div class="issued-at">${t("ออกบัตร")} ${ticket.issuedDate} ${t("เวลา")} ${ticket.issuedTime} ${t("น.")}</div>
 </body>
 </html>`;
 }

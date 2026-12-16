@@ -53,6 +53,7 @@ test.beforeAll(async () => {
   for (const name of ["IncomeExpenseBackgroundStatus", "IncomeExpenseApprovalModal", "IncomeExpenseModal"]) aliases[resolve(`src/components/income-expense/${name}.tsx`)] = mocks;
   await new Promise<void>((accept, reject) => {
     const compiler = webpack({ mode: "development", devtool: false, entry,
+      plugins: [new webpack.optimize.LimitChunkCountPlugin({ maxChunks: 1 })],
       output: { path: directory, filename: "bundle.js" },
       resolve: { extensions: [".tsx", ".ts", ".js"], modules: [resolve("node_modules")], alias: { ...aliases, "@": resolve("src") } },
       module: { rules: [{ test: /\.tsx?$/, use: loader }] },

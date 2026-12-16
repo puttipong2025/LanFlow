@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const fontPaths = [
+  "/fonts/NotoSansLao.ttf",
   "/fonts/NotoSansThai-Regular.ttf",
   "/fonts/NotoSansThai-Bold.ttf",
 ];

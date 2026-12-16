@@ -42,6 +42,7 @@ import {
   renderRubberBillReceiptHtml
 } from "./bill-display";
 import { receiptPdfFilename } from "@/lib/rubber-bills/print-receipt";
+import { purchaseReceiptLanguage } from "@/lib/receipt-language";
 import { usePurchasePdfShare } from "@/hooks/usePurchasePdfShare";
 import { SharePdfWaitingModal } from "@/components/shared/SharePdfWaitingModal";
 import { tryGetDeviceId } from "@/lib/format";
@@ -267,9 +268,9 @@ export function RubberBillsModule({
       toast.error(blockReason);
       return;
     }
-
     try {
       const delivery = await pdfShare.sharePdfOnly(async (signal) => {
+        const language = purchaseReceiptLanguage(profile.id, selectedLocation);
         let snapshot = null;
         if (bill.syncStatus === "synced" && bill.serverBillNo) {
           snapshot = await getRubberBillReceiptSnapshot(bill.id);
@@ -281,7 +282,7 @@ export function RubberBillsModule({
         }
         const receipt = resolveRubberBillReceiptForPrint(bill, snapshot, isOnline);
         return {
-          html: renderRubberBillReceiptHtml(receipt, { fscCouponHtml: selectedLocation.fscSettings?.enabled && !receipt.sourceExportNo && !receipt.hasZeroPrice ? (await import("@/lib/rubber-bills/fsc-coupon")).renderFscCoupon(receipt) : "" }),
+          html: renderRubberBillReceiptHtml(receipt, { language, fscCouponHtml: selectedLocation.fscSettings?.enabled && !receipt.sourceExportNo && !receipt.hasZeroPrice ? (await import("@/lib/rubber-bills/fsc-coupon")).renderFscCoupon(receipt) : "" }),
           filename: receiptPdfFilename(`LanFlow-${product}-bill`, receipt.referenceNo),
         };
       }, canHandoff);
@@ -763,18 +764,18 @@ export function RubberBillsModule({
 
       {product === "rubber" && appointmentModalOpen && (
         <WeighingAppointmentModal
-          locationId={selectedLocation.id}
+          key={`${profile.id}:${selectedLocation.id}`} locationId={selectedLocation.id} getPdfLanguage={() => purchaseReceiptLanguage(profile.id, selectedLocation)}
           onClose={() => setAppointmentModalOpen(false)}
         />
       )}
 
       {product === "rubber" && customQueueModalOpen && (
-        <CustomWeighingQueueModal onClose={() => setCustomQueueModalOpen(false)} />
+        <CustomWeighingQueueModal key={`${profile.id}:${selectedLocation.id}`} getPdfLanguage={() => purchaseReceiptLanguage(profile.id, selectedLocation)} onClose={() => setCustomQueueModalOpen(false)} />
       )}
 
       {product === "rubber" && queueModalOpen && deviceId && (
         <WeighingQueueModal
-          deviceId={deviceId}
+          key={`${profile.id}:${selectedLocation.id}`} deviceId={deviceId} getPdfLanguage={() => purchaseReceiptLanguage(profile.id, selectedLocation)}
           locationId={selectedLocation.id}
           locationName={selectedLocation.name}
           liveCustomers={isOnline && !customersError ? liveCustomerOptions : []}

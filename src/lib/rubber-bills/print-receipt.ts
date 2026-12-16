@@ -95,6 +95,12 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal) {
 
 async function receiptCanvas(html: string, signal?: AbortSignal) {
   throwIfAborted(signal);
+  if (/<html\b[^>]*\blang=["']lo["']/i.test(html)) {
+    const { laoReceiptFonts } = await abortable(import("./receipt-fonts"), signal);
+    const fonts = await laoReceiptFonts(signal);
+    throwIfAborted(signal);
+    html = html.replace("</head>", `${fonts}</head>`);
+  }
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
   iframe.style.position = "fixed";
@@ -116,6 +122,10 @@ async function receiptCanvas(html: string, signal?: AbortSignal) {
       else iframe.addEventListener("load", () => resolve(), { once: true });
     }), signal);
     if (frameDocument.fonts?.ready) await abortable(frameDocument.fonts.ready, signal);
+    if (frameDocument.documentElement.lang === "lo"
+      && Array.from(frameDocument.fonts).some(font => font.status === "error")) {
+      throw new Error("โหลดฟอนต์สำหรับ PDF ภาษาลาวไม่สำเร็จ");
+    }
     throwIfAborted(signal);
 
     const body = frameDocument.body;

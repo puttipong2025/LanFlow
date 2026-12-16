@@ -7,12 +7,7 @@ const QUEUE_STORAGE_VERSION = 1;
 const CUSTOMER_CACHE_VERSION = 1;
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-const THAI_DATE_FORMATTER = new Intl.DateTimeFormat("th-TH-u-ca-buddhist-nu-latn", {
-  timeZone: "Asia/Bangkok",
-  day: "2-digit",
-  month: "2-digit",
-  year: "numeric",
-});
+import { receiptDate, receiptText, type ReceiptLanguage } from "@/lib/receipt-language";
 
 const THAI_TIME_FORMATTER = new Intl.DateTimeFormat("th-TH-u-ca-buddhist-nu-latn", {
   timeZone: "Asia/Bangkok",
@@ -267,6 +262,7 @@ export function buildWeighingQueueTicket(
   queueNumber: number,
   weighingTime: string,
   printedAt = new Date(),
+  language: ReceiptLanguage = "th",
 ): WeighingQueueTicket {
   if (!Number.isInteger(queueNumber) || queueNumber < 1) throw new Error("เลขคิวไม่ถูกต้อง");
   if (!TIME_PATTERN.test(weighingTime)) throw new Error("เวลาชั่งไม่ถูกต้อง");
@@ -275,7 +271,7 @@ export function buildWeighingQueueTicket(
     queueNumber,
     customerName: item.customerName,
     weighingTime,
-    printedDate: THAI_DATE_FORMATTER.format(printedAt),
+    printedDate: receiptDate(printedAt, language),
     printedTime: THAI_TIME_FORMATTER.format(printedAt),
   };
 }
@@ -289,12 +285,13 @@ function escapeHtml(value: string) {
     .replaceAll("'", "&#039;");
 }
 
-export function renderWeighingQueueTicketHtml(ticket: WeighingQueueTicket) {
+export function renderWeighingQueueTicketHtml(ticket: WeighingQueueTicket, language: ReceiptLanguage = "th") {
+  const t = (text: string) => receiptText(language, text);
   return `<!doctype html>
-<html lang="th">
+<html lang="${language}">
 <head>
   <meta charset="utf-8">
-  <title>บัตรคิว ${ticket.queueNumber}</title>
+  <title>${t("บัตรคิว")} ${ticket.queueNumber}</title>
   <style>
     @page { size: 80mm auto; margin: 3mm; }
     * { box-sizing: border-box; }
@@ -331,12 +328,12 @@ export function renderWeighingQueueTicketHtml(ticket: WeighingQueueTicket) {
   </style>
 </head>
 <body>
-  <div class="title">บัตรคิว</div>
+  <div class="title">${t("บัตรคิว")}</div>
   <div class="queue-number">${String(ticket.queueNumber).padStart(2, "0")}</div>
   <div class="customer">${escapeHtml(ticket.customerName)}</div>
-  <div class="weighing-label">เวลาชั่ง</div>
-  <div class="weighing-time">${ticket.weighingTime} น.</div>
-  <div class="printed-at">ออกบัตร ${ticket.printedDate} เวลา ${ticket.printedTime} น.</div>
+  <div class="weighing-label">${t("เวลาชั่ง")}</div>
+  <div class="weighing-time">${ticket.weighingTime} ${t("น.")}</div>
+  <div class="printed-at">${t("ออกบัตร")} ${ticket.printedDate} ${t("เวลา")} ${ticket.printedTime} ${t("น.")}</div>
 </body>
 </html>`;
 }

@@ -17,6 +17,7 @@ import { SharePdfWaitingModal } from "@/components/shared/SharePdfWaitingModal";
 import { useSharePdf } from "@/hooks/useSharePdf";
 import { makeClientTempId } from "@/lib/format";
 import { receiptPdfFilename } from "@/lib/rubber-bills/print-receipt";
+import type { ReceiptLanguage } from "@/lib/receipt-language";
 import {
   buildWeighingQueueTicket,
   createEmptyDailyQueue,
@@ -51,6 +52,7 @@ export function WeighingQueueModal({
   locationName,
   liveCustomers,
   liveCustomersLoaded,
+  getPdfLanguage = () => "th",
   onClose,
 }: {
   deviceId: string;
@@ -58,6 +60,7 @@ export function WeighingQueueModal({
   locationName: string;
   liveCustomers: WeighingQueueCustomer[];
   liveCustomersLoaded: boolean;
+  getPdfLanguage?: () => ReceiptLanguage;
   onClose: () => void;
 }) {
   const [queue, setQueue] = useState<DailyWeighingQueue>(() => (
@@ -183,11 +186,12 @@ export function WeighingQueueModal({
   async function shareItem(item: WeighingQueueItem, queueNumber: number) {
     if (!queue.weighingTime || pdfShare.busy) return;
     const sharedAt = new Date();
-    const ticket = buildWeighingQueueTicket(item, queueNumber, queue.weighingTime, sharedAt);
+    const language = getPdfLanguage();
+    const ticket = buildWeighingQueueTicket(item, queueNumber, queue.weighingTime, sharedAt, language);
     setSharingId(item.id);
     try {
       const delivery = await pdfShare.sharePdf(() => ({
-        html: renderWeighingQueueTicketHtml(ticket),
+        html: renderWeighingQueueTicketHtml(ticket, language),
         filename: receiptPdfFilename(
           "LanFlow-weighing-queue",
           `Q${String(queueNumber).padStart(2, "0")}-${ticket.printedDate}-${ticket.weighingTime}`,

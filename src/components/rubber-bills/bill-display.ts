@@ -7,6 +7,7 @@ import {
 } from "@/lib/rubber-bills/calculations";
 import type { RubberBill } from "@/types";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
+import { laoBahtText, receiptBillDate, receiptText, receiptWeighLabel, type ReceiptLanguage } from "@/lib/receipt-language";
 
 export type RubberBillReceiptModel = {
   currencyPayment?: RubberBill["currencyPayment"];
@@ -201,16 +202,18 @@ function formatReceiptWeighPrice(value: number) {
   }).format(value);
 }
 
-export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, options: { fscCouponHtml?: string } = {}) {
-  const productName = model.productType === "dried_cassava" ? "มันแห้ง" : model.productType === "cassava" ? "หัวมัน" : "ยาง";
+export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, options: { fscCouponHtml?: string; language?: ReceiptLanguage } = {}) {
+  const language = model.sourceExportNo ? "th" : options.language ?? "th";
+  const t = (text: string) => receiptText(language, text);
+  const productName = t(model.productType === "dried_cassava" ? "มันแห้ง" : model.productType === "cassava" ? "หัวมัน" : "ยาง");
   const h = escapeReceiptHtml;
   const n = formatReceiptNumber;
   const weight = formatReceiptWeight;
   const weighRows = model.weighItems.length === 0
-    ? '<tr><td colspan="6" class="muted">ไม่มีรายการชั่ง</td></tr>'
+    ? `<tr><td colspan="6" class="muted">${t("ไม่มีรายการชั่ง")}</td></tr>`
     : model.weighItems.map((item) => `
       <tr>
-        <td>${h(item.label)}</td><td class="num">${n(item.inWeight)}</td><td class="num">${n(item.outWeight)}</td>
+        <td>${h(receiptWeighLabel(language, item.label))}</td><td class="num">${n(item.inWeight)}</td><td class="num">${n(item.outWeight)}</td>
         <td class="num">${n(item.netWeight)}</td><td class="num">${formatReceiptWeighPrice(item.price)}</td><td class="num">${n(item.lineTotal)}</td>
       </tr>`).join("");
   const deductionRows = model.deductions.length === 0
@@ -219,16 +222,16 @@ export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, optio
   const isBranchReceipt = Boolean(model.sourceExportNo);
   const title = isBranchReceipt
     ? `ใบรับ${productName}จากสาขา`
-    : `ใบรับซื้อ${productName}`;
+    : `${t("ใบรับซื้อ")}${productName}`;
   const branchReceiptMeta = isBranchReceipt
     ? `<div class="meta"><div class="row"><span>รายการส่งออกต้นทาง</span><strong>${h(model.sourceExportNo)}</strong></div><div class="row"><span>เวลารับเข้า</span><span>${h(model.receivedAt ? formatBangkokDateTime(new Date(model.receivedAt)) : "-")}</span></div><div class="row"><span>อายุตอนรับ</span><span>${h(model.receivedAgeHours == null ? "-" : `${Math.floor(model.receivedAgeHours / 24)} วัน ${Math.round(model.receivedAgeHours % 24)} ชั่วโมง${model.receivedAgeIsEstimated ? " (ประมาณการ)" : ""}`)}</span></div></div>`
     : "";
   const priceAdjustmentRow = !isBranchReceipt && (model.priceAdjustmentTarget ?? 0) > 0
-    ? `<div class="row"><span>เพิ่มเงิน (เฉลี่ยเพิ่มในราคาสินค้า)</span><span>${formatPriceAdjustmentTarget(model.priceAdjustmentTarget ?? 0)} บาท</span></div>`
+    ? `<div class="row"><span>${t("เพิ่มเงิน (เฉลี่ยเพิ่มในราคาสินค้า)")}</span><span>${formatPriceAdjustmentTarget(model.priceAdjustmentTarget ?? 0)} ${t("บาท")}</span></div>`
     : "";
 
   return `<!doctype html>
-<html lang="th"><head><meta charset="utf-8"><title>${h(title)} ${h(model.referenceNo)}</title>
+<html lang="${language}"><head><meta charset="utf-8"><title>${h(title)} ${h(model.referenceNo)}</title>
 <style>
 @page { size: 78mm auto; margin: 3mm; }
 * { box-sizing: border-box; } body { margin: 0; width: 72mm; color: #000; font: 11px/1.35 Arial, "Noto Sans Thai", sans-serif; }
@@ -243,21 +246,21 @@ table { width: 100%; border-collapse: collapse; margin: 6px 0; } th, td { border
 .thank-you { margin: 0 0 3mm; text-align: center; font-weight: 700; }
 </style></head><body>
 <h1>${h(title)}</h1>
-${model.hasZeroPrice ? '<div class="warning">ยังไม่กำหนดราคา — ห้ามจ่าย</div>' : ""}
-<div class="meta"><div class="row"><span>${h(model.referenceLabel)}</span><strong>${h(model.referenceNo)}</strong></div>${model.receiptKind === "synced" && model.localReferenceNo ? `<div class="row"><span>เลขอ้างอิงบนเครื่อง</span><strong>${h(model.localReferenceNo)}</strong></div>` : ""}<div class="row"><span>วันที่</span><span>${h(model.billDate)}</span></div></div>
-<div><strong>ลูกค้า:</strong> ${h(model.customerName)}</div>
+${model.hasZeroPrice ? `<div class="warning">${t("ยังไม่กำหนดราคา — ห้ามจ่าย")}</div>` : ""}
+<div class="meta"><div class="row"><span>${h(t(model.referenceLabel))}</span><strong>${h(model.referenceNo)}</strong></div>${model.receiptKind === "synced" && model.localReferenceNo ? `<div class="row"><span>${t("เลขอ้างอิงบนเครื่อง")}</span><strong>${h(model.localReferenceNo)}</strong></div>` : ""}<div class="row"><span>${t("วันที่")}</span><span>${h(receiptBillDate(model.billDate, language))}</span></div></div>
+<div><strong>${t("ลูกค้า")}:</strong> ${h(model.customerName)}</div>
 ${isBranchReceipt ? `<div><strong>สถานะอนุมัติ:</strong> ${h(model.approvalLabel)}</div>` : ""}
 ${branchReceiptMeta}
-<table><thead><tr><th>รายการ</th><th class="num">เข้า</th><th class="num">ออก</th><th class="num">ชั่งสุทธิ</th><th class="num">ราคา</th><th class="num">รวม</th></tr></thead><tbody>${weighRows}</tbody></table>
-${model.deductWeight > 0 ? `<div class="row"><span>น้ำหนักรวมก่อนหัก</span><span>${weight(model.totalWeight)} กก.</span></div><div class="row"><span>น้ำหนักหัก</span><span>${weight(model.deductWeight)} กก.</span></div>` : ""}
-<div class="row"><strong>น้ำหนักสุทธิ</strong><strong>${weight(model.netWeight)} กก.</strong></div>
+<table><thead><tr><th>${t("รายการ")}</th><th class="num">${t("เข้า")}</th><th class="num">${t("ออก")}</th><th class="num">${t("ชั่งสุทธิ")}</th><th class="num">${t("ราคา")}</th><th class="num">${t("รวม")}</th></tr></thead><tbody>${weighRows}</tbody></table>
+${model.deductWeight > 0 ? `<div class="row"><span>${t("น้ำหนักรวมก่อนหัก")}</span><span>${weight(model.totalWeight)} ${t("กก.")}</span></div><div class="row"><span>${t("น้ำหนักหัก")}</span><span>${weight(model.deductWeight)} ${t("กก.")}</span></div>` : ""}
+<div class="row"><strong>${t("น้ำหนักสุทธิ")}</strong><strong>${weight(model.netWeight)} ${t("กก.")}</strong></div>
 ${isBranchReceipt ? `<div class="row"><span>ราคาเฉลี่ย</span><span>${n(model.averagePrice)}</span></div>` : ""}
-<div class="row"><span>${isBranchReceipt ? "มูลค่ารวมค่าทำงาน" : `มูลค่า${productName}`}</span><span>${n(model.rubberValue)}</span></div>
+<div class="row"><span>${isBranchReceipt ? "มูลค่ารวมค่าทำงาน" : `${t("มูลค่า")}${productName}`}</span><span>${n(model.rubberValue)}</span></div>
 ${priceAdjustmentRow}
-${model.deductions.length > 0 ? `<div class="totals"><strong>รายการหักเงิน</strong>${deductionRows}<div class="row"><strong>ยอดหักเงิน</strong><strong>${n(model.deductionTotal)}</strong></div></div>` : ""}
-${model.currencyPayment && !isBranchReceipt ? renderReceiptPayment(model.currencyPayment, "expense") : `<div class="row payable"><span>${isBranchReceipt ? "ยอดที่ต้องจ่ายลูกค้า" : "ยอดรับสุทธิ"}</span><span>${n(model.netTotal)} บาท</span></div><div class="words">(${h(model.netTotalText)})</div>`}
-<div class="signature"><div>________________<br>ผู้ขาย</div><div>________________<br>ผู้รับซื้อ</div></div>
+${model.deductions.length > 0 ? `<div class="totals"><strong>${t("รายการหักเงิน")}</strong>${deductionRows}<div class="row"><strong>${t("ยอดหักเงิน")}</strong><strong>${n(model.deductionTotal)}</strong></div></div>` : ""}
+${model.currencyPayment && !isBranchReceipt ? renderReceiptPayment(model.currencyPayment, "expense", language) : `<div class="row payable"><span>${isBranchReceipt ? "ยอดที่ต้องจ่ายลูกค้า" : t("ยอดรับสุทธิ")}</span><span>${n(model.netTotal)} ${t("บาท")}</span></div><div class="words">(${h(language === "lo" ? laoBahtText(model.netTotal) : model.netTotalText)})</div>`}
+<div class="signature"><div>________________<br>${t("ผู้ขาย")}</div><div>________________<br>${t("ผู้รับซื้อ")}</div></div>
 <div class="stamp-space" aria-hidden="true"></div>
-<div class="thank-you">ขอบคุณที่ใช้บริการค่ะ</div>${options.fscCouponHtml && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}
+<div class="thank-you">${t("ขอบคุณที่ใช้บริการค่ะ")}</div>${options.fscCouponHtml && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}
 </body></html>`;
 }
