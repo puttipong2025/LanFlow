@@ -38,7 +38,7 @@ export function useLocations() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("locations")
-        .select("id,name,code,is_active,show_rubber_ui,show_cassava_ui,show_dried_cassava_ui,purchase_ui_revision,show_kip_ui,kip_exchange_rate,kip_ui_revision,show_fsc_coupon,fsc_coupon_revision")
+        .select("id,name,code,is_active,show_rubber_ui,show_cassava_ui,show_dried_cassava_ui,purchase_ui_revision,show_kip_ui,kip_exchange_rate,kip_ui_revision,show_fsc_coupon,fsc_coupon_revision,rubber_bill_mode,fsc_rate,fsc_notice")
         .order("name", { ascending: true });
 
       if (error) throw new Error(error.message || JSON.stringify(error));

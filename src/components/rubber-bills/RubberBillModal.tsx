@@ -1,4 +1,7 @@
 import { usePurchaseCopy, usePurchaseProduct } from "@/lib/purchase-product-context";
+import { DEFAULT_FSC_NOTICE, parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
+import { latestFscSettings } from "@/lib/rubber-bills/fsc-settings";
+import { FscBillChoice } from "./FscBillChoice";
 import { toast } from "sonner";
 import { FileImage, WifiOff } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -75,12 +78,17 @@ export function RubberBillModal({
   const copy = usePurchaseCopy();
   const product = usePurchaseProduct();
 
+  const settings = latestFscSettings(profile.id, selectedLocation.id, selectedLocation.fscSettings);
+  const correctUnsubmittedFsc = bill?.purchaseFsc?.kind === "fsc" && bill.canCorrectSyncFailure === true && bill.serverSubmissionAttempted === false && !bill.serverBillNo && bill.id === bill.clientTempId;
+  const [purchaseFsc, setPurchaseFsc] = useState<FscPurchase | null>(() => correctUnsubmittedFsc ? null : parseFscPurchase(bill?.purchaseFsc));
+  const [typeChosen, setTypeChosen] = useState(() => product !== "rubber" || (!correctUnsubmittedFsc && bill?.purchaseFsc?.kind === "fsc"));
+  const isFsc = purchaseFsc?.kind === "fsc";
   const [draftClientTempId] = useState(() => bill?.clientTempId ?? makeClientTempId("rubber"));
   const payerName = bill
     ? bill.createdByName?.trim() || "ไม่ระบุ"
     : profile.name?.trim() || "ไม่ระบุ";
   const [weighItems, setWeighItems] = useState<RubberWeighItem[]>(() => {
-    if (bill?.weighItems?.length) return bill.weighItems;
+    if (bill?.weighItems?.length) return correctUnsubmittedFsc ? bill.weighItems.map(item => ({ ...item, price: effectivePriceCap ?? 0 })) : bill.weighItems;
     return [
       {
         id: makeClientTempId("weigh"),
@@ -95,7 +103,7 @@ export function RubberBillModal({
   const [stockDeductionItems, setStockDeductionItems] = useState<RubberStockDeductionItem[]>(() => bill?.acidItems ?? []);
   const [debtItems, setDebtItems] = useState<RubberDebtItem[]>(() => bill?.debtItems ?? (bill?.debtItem ? [bill.debtItem] : []));
   const [weightDeduct, setWeightDeduct] = useState(bill?.deductWeight ?? initialOcrDraft?.deductWeight ?? 0);
-  const [priceAdjustmentTarget, setPriceAdjustmentTarget] = useState(bill?.priceAdjustmentTarget ?? 0);
+  const [priceAdjustmentTarget, setPriceAdjustmentTarget] = useState(bill?.purchaseFsc?.kind === "fsc" ? 0 : bill?.priceAdjustmentTarget ?? 0);
   const [isPriceAdjustmentOpen, setIsPriceAdjustmentOpen] = useState(false);
   const [billDate, setBillDate] = useState(bill?.billDate ?? initialOcrDraft?.billDate ?? todayInputValue());
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
@@ -161,7 +169,7 @@ export function RubberBillModal({
     )
   );
   const exceedsEffectivePriceCap =
-    hasPriceChange &&
+    !isFsc && hasPriceChange &&
     effectivePriceCap != null &&
     weighItems.some((item) => item.price > effectivePriceCap);
   const requiresNonCurrentDateApproval =
@@ -206,7 +214,7 @@ export function RubberBillModal({
         inWeight: 0,
         outWeight: 0,
         netWeight: 0,
-        price: 0
+        price: isFsc ? purchaseFsc.price : 0
       }
     ]);
   }
@@ -401,6 +409,7 @@ export function RubberBillModal({
       payableBeforeRounding: submitCalculation.payableBeforeRounding,
       netTotal: submitCalculation.netTotal,
       acidPackCount: submittedStockItems.reduce((sum, item) => sum + item.quantity, 0),
+      purchaseFsc: product === "rubber" ? purchaseFsc ?? { kind: (settings.mode ?? "legacy") === "legacy" ? "legacy" : "normal", documents: [], sixCuts: false, basePrice: effectivePriceCap ?? 0, rate: settings.rate ?? 1.5, price: Math.round(((effectivePriceCap ?? 0) + (settings.rate ?? 1.5)) * 100) / 100, settingsRevision: settings.revision, notice: settings.notice ?? DEFAULT_FSC_NOTICE } : undefined,
       configuredPriceSnapshot: bill?.configuredPriceSnapshot ?? effectivePriceCap ?? null,
       priceAdjustmentTarget,
       approvalState: bill?.approvalState ?? "not_required",
@@ -498,9 +507,16 @@ export function RubberBillModal({
       toast.error(error instanceof Error ? error.message : "เปิดรูปต้นฉบับจาก OCR ไม่สำเร็จ");
     }
   }
+  if (!typeChosen && !paymentDraft && settings.mode === "choice") return <FscBillChoice policyError={policyStatus === "error"} onRetry={onRetryPolicy} ready={policyStatus === "ready" && effectivePriceCap != null} editing={Boolean(bill)} branch={selectedLocation.name} price={Math.round(((effectivePriceCap ?? 0) + (settings.rate ?? 1.5)) * 100) / 100} onClose={onClose} onChoose={(fsc, documents) => {
+    const rate = settings.rate ?? 1.5, basePrice = effectivePriceCap ?? 0;
+    const price = Math.round((basePrice + rate) * 100) / 100;
+    setPurchaseFsc(fsc ? { kind: "fsc", documents, sixCuts: true, basePrice, rate, price, settingsRevision: settings.revision, notice: settings.notice ?? DEFAULT_FSC_NOTICE } : null);
+    if (fsc) { setWeighItems(items => items.map(item => ({ ...item, price }))); clearPriceAdjustment(); }
+    setTypeChosen(true);
+  }} />;
   return (
     <ModalShell
-      title={paymentDraft ? "เลือกวิธีจ่าย" : product !== "rubber" ? `${bill ? "แก้ไขบิล" : "บิล"}${product === "dried_cassava" ? "มันแห้ง" : "หัวมัน"}` : bill ? "แก้ไขบิลเครื่องชั่งเล็ก" : "บิลเครื่องชั่งเล็ก"}
+      title={paymentDraft ? "เลือกวิธีจ่าย" : product !== "rubber" ? `${bill ? "แก้ไขบิล" : "บิล"}${product === "dried_cassava" ? "มันแห้ง" : "หัวมัน"}` : isFsc ? (bill ? "แก้บิล FSC" : "บิล FSC") : (bill ? "แก้บิลปกติ" : "บิลปกติ")}
       subtitle={selectedLocation.name}
       onClose={() => paymentDraft ? setPaymentDraft(null) : void handleClose()}
       closeDisabled={isSubmitting}
@@ -665,7 +681,7 @@ export function RubberBillModal({
                       <InlineNumber
                         value={item.price}
                         onChange={(value) => updateWeighItem(item.id, { price: value })}
-                        readOnly={isPriceAdjustmentOpen}
+                        readOnly={isFsc || isPriceAdjustmentOpen}
                         decimalOnBlur
                         decimalPlaces={5}
                       />
@@ -811,6 +827,7 @@ export function RubberBillModal({
         </section>
 
         <RubberBillSummary
+          priceLocked={isFsc}
           calculation={calculation}
           deductWeight={weightDeduct}
           isPriceAdjustmentOpen={isPriceAdjustmentOpen}

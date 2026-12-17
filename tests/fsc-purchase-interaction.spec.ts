@@ -1,0 +1,153 @@
+import { expect, test } from "@playwright/test";
+import { loadSourceModule } from "./helpers/load-source-module";
+import { DEFAULT_FSC_NOTICE } from "../src/lib/rubber-bills/fsc-purchase";
+import { buildRubberBillReceiptModel } from "../src/components/rubber-bills/bill-display";
+import type { Location, Profile, RubberBill } from "../src/types";
+
+function runtime() {
+  const slots: any[] = []; let cursor = 0;
+  const jsx = (type: any, props: any) => ({ type, props });
+  return {
+    dependencies: {
+      react: { useState(initial: any) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+        return [slots[i], (value: any) => { slots[i] = typeof value === "function" ? value(slots[i]) : value; }]; },
+      useRef(initial: any) { const i = cursor++; return slots[i] ?? (slots[i] = { current: initial }); },
+      useMemo: (fn: any) => fn(), useEffect: () => {} },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+    },
+    render(fn: () => any) { cursor = 0; return fn(); },
+  };
+}
+function nodes(tree: any): any[] {
+  if (Array.isArray(tree)) return tree.flatMap(nodes);
+  return tree?.props ? [tree, ...nodes(tree.props.children)] : [];
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const location = { id: "branch", name: "Test", fscSettings: { enabled: false, revision: 1, mode: "choice", rate: 1.5, notice: DEFAULT_FSC_NOTICE } } as Location;
+function modalHarness() {
+  const state = runtime(); let saved: RubberBill | undefined;
+  const api = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillModal")>("src/components/rubber-bills/RubberBillModal.tsx", {
+    ...state.dependencies,
+    "@/lib/purchase-product-context": { usePurchaseProduct: () => "rubber", usePurchaseCopy: () => (s: string) => s },
+    "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
+    "@/hooks/useAcidProducts": { useAcidProducts: () => ({ products: [] }) },
+    "@/hooks/useAcidStock": { useAcidStock: () => ({ balances: [], balancesLoading: false }) },
+    "@/lib/form-drafts": { deleteFormDraft: async () => {} },
+    "@/lib/swal": {}, sonner: { toast: { error: () => {} } },
+  }, {
+    FormData: class { get() { return "บิลเครื่องชั่งเล็ก"; } },
+    requestAnimationFrame: (callback: () => void) => { callback(); return 0; }, HTMLElement: class {},
+  });
+  const props: Parameters<typeof api.RubberBillModal>[0] = {
+    selectedLocation: location, profile: { id: "owner", name: "Test", phone: "000" } as Profile,
+    bill: null, customers: [], policyStatus: "loading", effectivePriceCap: undefined, onClose() {},
+    onSave(bill) { saved = bill; },
+  };
+  return { props, render: () => state.render(() => api.RubberBillModal(props)), saved: () => saved };
+}
+test("the unselected bill type follows updated branch modes without losing the form", () => {
+  const h = modalHarness();
+  h.props.selectedLocation = { ...location, fscSettings: { ...location.fscSettings!, mode: "legacy" } };
+  expect(h.render().props.onChoose).toBeUndefined();
+  nodes(h.render()).find(n => n.type === "input" && n.props.name === "customerName").props.onChange({ target: { value: "Keep this customer" } });
+  h.props.selectedLocation = { ...location, fscSettings: { ...location.fscSettings!, mode: "choice", revision: 2 } };
+  expect(h.render().props.onChoose).toBeTruthy();
+  h.props.selectedLocation = { ...location, fscSettings: { ...location.fscSettings!, mode: "normal", revision: 3 } };
+  expect(h.render().props.onChoose).toBeUndefined();
+  expect(nodes(h.render()).find(n => n.type === "input" && n.props.name === "customerName").props.value).toBe("Keep this customer");
+});
+test("choosing a normal bill before policy loads uses the ready policy in its saved promotion", async () => {
+  const h = modalHarness();
+  h.render().props.onChoose(false, []);
+  h.props.policyStatus = "ready"; h.props.effectivePriceCap = 21;
+  h.props.selectedLocation = { ...location, fscSettings: { ...location.fscSettings!, rate: 2, revision: 2 } };
+  let tree = h.render();
+  nodes(tree).find(n => n.type === "input" && n.props.name === "customerName").props.onChange({ target: { value: "Customer" } });
+  tree = h.render();
+  nodes(tree).filter(n => n.type?.name === "InlineNumber")[0].props.onChange(1000);
+  tree = h.render();
+  nodes(tree).filter(n => n.type?.name === "InlineNumber")[3].props.onChange(20);
+  tree = h.render();
+  await nodes(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {}, nativeEvent: {}, currentTarget: { querySelectorAll: () => [] } });
+  expect(h.saved()?.netTotal).toBe(20000);
+  expect(h.saved()?.purchaseFsc).toMatchObject({ kind: "normal", basePrice: 21, rate: 2, price: 23, settingsRevision: 2 });
+  expect(buildRubberBillReceiptModel(h.saved()!).fscIncrease).toBe(3000);
+  const payment = modalHarness();
+  payment.props.policyStatus = "ready"; payment.props.effectivePriceCap = 20;
+  payment.props.selectedLocation = { ...location, fscSettings: { ...location.fscSettings!, mode: "legacy" }, kipSettings: { visible: true, rate: 500, revision: 1 } };
+  let paymentTree = payment.render();
+  nodes(paymentTree).find(n => n.type === "input" && n.props.name === "customerName").props.onChange({ target: { value: "Payment customer" } });
+  paymentTree = payment.render();
+  const summary = nodes(paymentTree).find(n => n.props.calculation);
+  summary.props.onPriceAdjustmentApply(summary.props.weighItems.map((item: any) => ({ ...item, inWeight: 1000, outWeight: 0, netWeight: 1000, price: 20 })), 0);
+  paymentTree = payment.render();
+  await nodes(paymentTree).find(n => n.type === "form").props.onSubmit({ preventDefault() {}, nativeEvent: {}, currentTarget: { querySelectorAll: () => [] } });
+  expect(payment.render().props.title).toBe("เลือกวิธีจ่าย");
+  payment.props.selectedLocation = { ...payment.props.selectedLocation, fscSettings: { ...location.fscSettings!, mode: "choice", revision: 2 } };
+  expect(payment.render().props.title).toBe("เลือกวิธีจ่าย");
+});
+test("lost settings responses reconcile every saved field and preserve a conflicting announcement", async () => {
+  for (const changedText of ["หมดเขตใหม่", "  \nหมดเขตใหม่ \n"]) {
+  for (const conflict of [false, true]) {
+    const state = runtime(); let current = location.fscSettings!, invalidations = 0;
+    const api = loadSourceModule<typeof import("../src/components/admin/BranchFscCouponSettings")>("src/components/admin/BranchFscCouponSettings.tsx", {
+      ...state.dependencies, "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async () => { invalidations++; } }) },
+      "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
+      "@/lib/auth-fetch": { authFetch: async (_: string, options: RequestInit) => {
+        if (options.method === "PATCH") {
+          const saved = JSON.parse(options.body as string);
+          current = { ...saved, revision: saved.revision + 1, notice: conflict ? { ...saved.notice, deadline: "จากอีกเครื่อง" } : saved.notice };
+          throw new Error("lost response");
+        }
+        return Response.json({ settings: current });
+      } },
+    });
+    const render = () => state.render(() => api.BranchFscCouponSettings({ location, owner: "owner" }));
+    expect(nodes(render()).find(n => n.props.label === "รูปแบบบิลยาง").props.enabled).toBe(true);
+    nodes(render()).find(n => n.props.label === "รูปแบบบิลยาง").props.onClick();
+    await tick(); await tick();
+    let tree = render();
+    const textarea = nodes(tree).find(n => n.type === "textarea" && n.props.value === DEFAULT_FSC_NOTICE.deadline);
+    textarea.props.onChange({ target: { value: changedText } });
+    tree = render(); nodes(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {} });
+    await tick(); await tick(); tree = render();
+    expect(invalidations).toBe(conflict ? 0 : 1);
+    expect(nodes(tree).some(n => n.type === "form")).toBe(conflict);
+    if (conflict) expect(nodes(tree).some(n => n.props.role === "alert")).toBe(true);
+  }
+  }
+});
+test("the real bill form converts OCR and normal drafts, locks new rows and preserves existing FSC edits", () => {
+  const purchase = { kind: "fsc" as const, documents: [3,4], sixCuts: true, basePrice: 20, rate: 1.5, price: 21.5, settingsRevision: 1, notice: DEFAULT_FSC_NOTICE };
+  for (const variant of ["ocr", "normal", "fsc", "rejected"] as const) {
+    const state = runtime();
+    const api = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillModal")>("src/components/rubber-bills/RubberBillModal.tsx", {
+      ...state.dependencies,
+      "@/lib/purchase-product-context": { usePurchaseProduct: () => "rubber", usePurchaseCopy: () => (s: string) => s },
+      "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
+      "@/hooks/useAcidProducts": { useAcidProducts: () => ({ products: [] }) },
+      "@/hooks/useAcidStock": { useAcidStock: () => ({ balances: [], balancesLoading: false }) },
+      "@/lib/form-drafts": { deleteFormDraft: async () => {} },
+      "@/lib/swal": {}, sonner: { toast: { error: () => {} } },
+    });
+    const bill = variant === "ocr" ? null : { id: "draft", clientTempId: "draft", weighItems: [{ id: "w", label: "ชั่ง1", inWeight: 900, outWeight: 0, netWeight: 900, price: variant === "fsc" || variant === "rejected" ? 21.5 : 20 }], debtItems: [{ id: "d", title: "หักเงิน", amount: 350 }], deductWeight: 0, priceAdjustmentTarget: variant === "normal" ? 500 : 0, ...(variant === "fsc" || variant === "rejected" ? { purchaseFsc: purchase } : {}), ...(variant === "rejected" ? { canCorrectSyncFailure: true, serverSubmissionAttempted: false, syncStatus: "failed" } : {}) } as RubberBill;
+    const render = () => state.render(() => api.RubberBillModal({
+      selectedLocation: variant === "fsc" ? { ...location, fscSettings: { ...location.fscSettings!, mode: "legacy", rate: 2 } } : variant === "rejected" ? { ...location, fscSettings: { ...location.fscSettings!, rate: 2, revision: 2 } } : location,
+      profile: { id: "owner", name: "Test" } as Profile, bill, effectivePriceCap: 20,
+      customers: [], initialOcrDraft: variant === "ocr" ? { uploadId: "ocr", inWeight: 1000, outWeight: 0, billDate: "2026-12-17", deductWeight: 0, ocrTotal: 20000, suggestedPrice: 20 } : null,
+      onClose() {}, onSave() {},
+    }));
+    let tree = render();
+    if (variant !== "fsc") { expect(tree.props.onChoose).toBeTruthy(); tree.props.onChoose(true, [3,4]); tree = render(); }
+    else expect(tree.props.onChoose).toBeUndefined();
+    let summary = nodes(tree).find(n => n.props.calculation);
+    expect(summary.props.priceLocked).toBe(true);
+    expect(summary.props.priceAdjustmentTarget).toBe(0);
+    expect(summary.props.weighItems.every((item: any) => item.price === (variant === "rejected" ? 22 : 21.5))).toBe(true);
+    expect(summary.props.calculation.netTotal).toBe(variant === "ocr" ? 21500 : variant === "rejected" ? 19450 : 19000);
+    nodes(tree).find(n => n.type === "button" && n.props.children === "เพิ่มรายการชั่ง").props.onClick();
+    summary = nodes(render()).find(n => n.props.calculation);
+    expect(summary.props.weighItems).toHaveLength(2);
+    expect(summary.props.weighItems[1].price).toBe(variant === "rejected" ? 22 : 21.5);
+  }
+});

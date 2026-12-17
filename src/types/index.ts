@@ -53,6 +53,7 @@ export type SelfPasswordChangeResponse = {
 };
 
 export type RubberBill = { currencyPayment?: import("@/lib/currency/payment").CurrencyPayment; canCorrectSyncFailure?: boolean; canRestartDelete?: boolean; canDiscardSyncFailure?: boolean;
+  purchaseFsc?: import("@/lib/rubber-bills/fsc-purchase").FscPurchase;
   id: string;
   clientTempId: string;
   localBillNo: string;

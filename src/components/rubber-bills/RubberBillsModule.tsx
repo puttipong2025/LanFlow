@@ -282,7 +282,7 @@ export function RubberBillsModule({
         }
         const receipt = resolveRubberBillReceiptForPrint(bill, snapshot, isOnline);
         return {
-          html: renderRubberBillReceiptHtml(receipt, { language, fscCouponHtml: selectedLocation.fscSettings?.enabled && !receipt.sourceExportNo && !receipt.hasZeroPrice ? (await import("@/lib/rubber-bills/fsc-coupon")).renderFscCoupon(receipt) : "" }),
+          html: renderRubberBillReceiptHtml(receipt, { language, fscCouponHtml: product !== "rubber" && selectedLocation.fscSettings?.enabled && !receipt.sourceExportNo && !receipt.hasZeroPrice ? (await import("@/lib/rubber-bills/fsc-coupon")).renderFscCoupon(receipt) : "" }),
           filename: receiptPdfFilename(`LanFlow-${product}-bill`, receipt.referenceNo),
         };
       }, canHandoff);

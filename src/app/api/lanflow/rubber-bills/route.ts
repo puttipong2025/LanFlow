@@ -1,5 +1,6 @@
 import { isPurchasePayloadProduct, purchaseProductIssue, requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextResponse } from "next/server";
+import { fscPurchaseIssue, parseFscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { isNumberedRubberFinal, isRubberBillNumbering } from "@/lib/rubber-bills/numbering-contract";
 import { isValidRubberPriceAdjustmentTarget } from "@/lib/rubber-bills/calculations";
 import { requireAuth } from "@/lib/server/auth";
@@ -150,6 +151,9 @@ export async function POST(request: Request) {
         status: 400, headers: { "Cache-Control": "private, no-store, max-age=0" },
       });
     }
+    if (payload.purchaseFsc != null && !parseFscPurchase(payload.purchaseFsc)) {
+      return NextResponse.json({ status: "failed", errorMessage: "ข้อมูลประเภทบิล FSC ไม่ถูกต้อง" }, { status: 400 });
+    }
     if (payload.billNumbering !== undefined && !isRubberBillNumbering(payload.billNumbering)) return rejectNumbering(payload);
     if (payload.priceAdjustmentTarget !== undefined
       && payload.priceAdjustmentTarget !== null
@@ -193,6 +197,9 @@ export async function POST(request: Request) {
     const { data, error } = await authResult.supabase.rpc(payload.billNumbering ? "sync_numbered_rubber_bill" : "sync_rubber_bill", { payload: rpcPayload });
     const locked = cashCountLockResponse(error?.message ?? (data?.status === "failed" ? data.errorMessage : null));
     if (locked) return locked;
+    const fscIssue = fscPurchaseIssue(error?.message ?? (data?.status === "failed" ? data.errorMessage : null));
+    if (fscIssue) return NextResponse.json({ status: "failed", errorCode: "FSC_REJECTED", commandId: payload.commandId,
+      clientTempId: payload.clientTempId, operation: payload.operation, errorMessage: fscIssue.message }, { status: fscIssue.status });
     const numberingError = error?.message ?? (data?.status === "failed" ? data.errorMessage : null);
     if (payload.billNumbering && ["INVALID_BILL_NUMBER", "BILL_NUMBER_CHANGED"].includes(numberingError)) {
       return rejectNumbering(payload, numberingError === "BILL_NUMBER_CHANGED" ? 409 : 400);

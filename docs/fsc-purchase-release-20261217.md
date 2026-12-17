@@ -1,0 +1,26 @@
+# ส่งงานบิลยาง FSC — 17 ธันวาคม 2569
+
+## ฐานข้อมูล
+
+ติดตั้ง migration ต่อไปนี้ด้วย `npx.cmd supabase db push --yes` ไปยัง Supabase project ที่เชื่อมไว้ `psxwhhwjmolqperxrlzj` สำเร็จ:
+
+- `20261217010000_rubber_fsc_purchase.sql`
+- `20261217011000_fsc_notice_required_fields.sql`
+- `20261217012000_fsc_snapshot_validation.sql`
+
+ตรวจซ้ำด้วย `supabase db push --dry-run` ได้ `Remote database is up to date` และตรวจ migration list ว่ารุ่น local/remote ตรงกัน ก่อนส่งโค้ดไป main
+
+CLI รุ่น 2.107.0 แจ้งเตือนสร้างแคช pg-delta ไม่สำเร็จเพราะไฟล์ certificate ใน runtime ไม่พบ คำสั่งติดตั้งจบด้วย exit code 0 และตรวจสถานะ remote ซ้ำผ่าน ไม่ได้แก้ migration history หรือข้าม migration
+
+## หลักฐานตรวจ
+
+- ชุดตรวจเต็มล่าสุดผ่าน 2,471 ข้อ ข้าม 2 รายการเดิม ผ่าน lint, typecheck, build, source size, service worker และ bundle budget: `output/fsc-verification/round6-verify.log`
+- ตรวจซ้ำ Business Logic/Route 228 ข้อและ unused ผ่าน: `round7-regression.log` และ `round7-unused.log`
+- ก่อนติดตั้ง ทดสอบฐานข้อมูลแยก `lanflow_fsc_test_release_20261217` ผ่านการตั้งค่า 18 ข้อและบิล FSC 28 ข้อ
+- หลักฐาน remote: `release-db-verify.log` และ `release-migrations.log`
+
+## ขอบเขตการส่งงาน
+
+ส่งโค้ด FSC บน main โดยรวมการแก้จากรีวิวถึงรอบหกและเอกสารที่เกี่ยวข้อง เว้นแผนย้าย Supabase region ที่เป็นงานอื่นไว้
+
+การติดตั้ง schema และการ push Git ไม่ใช่หลักฐานว่าเว็บ Production รุ่นใหม่เปิดใช้งานแล้ว ยังต้องตรวจสถานะระบบ deploy แยกต่างหาก และยังค้างตรวจแท็บเล็ต Android 8.7 นิ้วกับเครื่องพิมพ์จริงตาม Daily

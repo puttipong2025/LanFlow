@@ -12,6 +12,8 @@ import { QueryClient } from "@tanstack/react-query";
 import type { RubberBill } from "../src/types";
 import { invalidateMoneyFlowLocation } from "../src/lib/money-flow/invalidation";
 import { moneyFlowQueryKeys } from "../src/lib/money-flow/query-keys";
+import { parseFscSettings } from "../src/lib/rubber-bills/fsc-settings";
+import { DEFAULT_FSC_NOTICE } from "../src/lib/rubber-bills/fsc-purchase";
 
 const owner = "ad000000-0000-4000-8000-000000000001";
 const branch = "ad000000-0000-4000-8000-000000000002";
@@ -193,9 +195,11 @@ function row(event: queue.SyncEvent, done = false): RubberQueueRow {
 }
 function runner(fetch: (url: string, init?: RequestInit) => Promise<Response>, session = async () => true,
   acknowledge = completion.acknowledgeRubberCommand,
-  invalidate: (...args: Parameters<typeof invalidateMoneyFlowLocation>) => Promise<unknown> = async () => {}) {
+  invalidate: (...args: Parameters<typeof invalidateMoneyFlowLocation>) => Promise<unknown> = async () => {},
+  remember: (...args: unknown[]) => void = () => {}) {
   return loadSourceModule<typeof import("../src/lib/rubber-bills/central-sync")>("src/lib/rubber-bills/central-sync.ts", purchaseContextDependencies({
     "@/lib/idb-core": idb, "@/lib/idb-queue": queue,
+    "./fsc-settings": { parseFscSettings, rememberFscSettings: remember },
     "@/lib/auth-fetch": { authFetch: fetch, canSyncCurrentSession: session },
     "./complete-command": { ...completion, acknowledgeRubberCommand: acknowledge },
     "@/lib/rubber-bills/complete-command": completion,
@@ -385,6 +389,77 @@ for (const nullMetadata of [false, true]) test(`a bound numbering rejection stay
   expect(calls).toBe(1);
 });
 
+for (const status of [400, 403, 409]) test(`a bound FSC rejection remains editable and can save a corrected command (${status})`, async () => {
+  const event = await fixture(); let calls = 0; const settings = { enabled: false, revision: 2, mode: "choice", rate: 2 }; const remembered: unknown[][] = [];
+  event.payload.purchaseFsc = { kind: "fsc", documents: [1, 2], sixCuts: true, basePrice: 20, rate: 1.5, price: 21.5, settingsRevision: 1, notice: DEFAULT_FSC_NOTICE };
+  event.payload.items = [{ itemType: "weigh", title: "1", sequenceNo: 1, inWeight: 1000, outWeight: 0, netWeight: 1000, unitPrice: 21.5, totalAmount: 21500 }];
+  await queue.updateSyncEvent(event);
+  const run = runner(async url => { if (url === "/api/lanflow") return Response.json({ locations: [{ id: branch, fscSettings: settings }] }); calls++; return Response.json({ errorCode: "FSC_REJECTED",
+    commandId: event.payload.commandId, clientTempId: event.id, operation: event.operation,
+    errorMessage: "ค่าตั้ง FSC เปลี่ยนแล้ว กรุณาแก้ไขบิล" }, { status }); }, undefined, undefined, undefined, (...args) => remembered.push(args));
+  await run.runRubberCentralQueue(client, owner);
+  const [saved] = await queue.getPendingEvents({ entity: "rubber_bills", ownerUserId: owner, locationId: branch });
+  expect(saved.status).toBe("failed"); expect(saved.failureCode).toBe("FSC_REJECTED");
+  expect(saved.serverSubmissionAttempted).toBe(false); expect(saved.payload).toEqual(event.payload);
+  const local = (await import("../src/lib/rubber-bills/local-feed")).rubberBillFromSyncEvent(saved, owner);
+  expect(local?.canCorrectSyncFailure).toBe(true);
+  expect(remembered).toEqual(status === 409 ? [[owner, branch, settings]] : []);
+  await run.runRubberCentralQueue(client, owner, true); expect(calls).toBe(1);
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+    "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (o: { mutationFn: unknown }) => ({ mutateAsync: o.mutationFn }) },
+    "@/lib/idb-queue": queue,
+    "@/lib/auth-fetch": { authFetch: async () => Response.json({ generation: 7, queueVersion: 9, revisionNo: 0 }), assertApiResponse: async () => {} },
+  }, { navigator: { onLine: true } });
+  const result = await hook.useRubberBillMutations(branch, owner, { locationId: branch, centralPrice: 20,
+    priceAllowance: 0, effectivePriceCap: 20, editWindowMinutes: 60, priceRuleRevision: 1,
+    nonCurrentDateRequiresApproval: true, groupId: null, ruleSource: "ungrouped" })
+    .updateBill({ ...local!, customerName: "Corrected", weighItems: local!.weighItems!.map(item => ({ ...item, price: 22 })),
+      purchaseFsc: { ...local!.purchaseFsc!, rate: 2, price: 22, settingsRevision: 2 } }, undefined, saved);
+  const [corrected] = await queue.getPendingEvents(saved);
+  expect(corrected.status).toBe("pending"); expect(corrected.failureCode).toBeUndefined();
+  expect(corrected.serverSubmissionAttempted).toBe(false); expect(corrected.centralAccepted).toBe(false);
+  expect(corrected.payload.customerName).toBe("Corrected"); expect(corrected.payload.expectedRevisionNo).toBe(0);
+  expect(corrected.payload.commandId).not.toBe(saved.payload.commandId);
+  expect(corrected.payload.idempotencyKey).toBe(corrected.payload.commandId);
+  expect(corrected.payload.expectedCommandGeneration).toBe(7); expect(corrected.payload.expectedQueueVersion).toBe(9);
+  expect(corrected.payload.purchaseFsc).toMatchObject({ rate: 2, price: 22, settingsRevision: 2 });
+  expect(corrected.payload.netTotal).toBe(22000);
+  expect("committedLocalEvent" in result && result.committedLocalEvent?.payload.commandId).toBe(corrected.payload.commandId);
+});
+
+test("FSC correction keeps unbound conflicts, attempted commands and offline central drafts locked", async () => {
+  for (const variant of ["unbound", "attempted", "offline", "conflict"] as const) {
+    const event = await fixture();
+    event.status = variant === "conflict" ? "conflict" : "failed";
+    event.failureHttpStatus = 409;
+    event.failureCode = variant === "unbound" ? undefined : "FSC_REJECTED";
+    event.serverSubmissionAttempted = variant === "attempted";
+    await queue.updateSyncEvent(event);
+    const hook = loadSourceModule<typeof import("../src/hooks/useRubberBills")>("src/hooks/useRubberBills.ts", {
+      "@tanstack/react-query": { useQueryClient: () => ({}), useMutation: (o: { mutationFn: unknown }) => ({ mutateAsync: o.mutationFn }) },
+      "@/lib/idb-queue": queue,
+    }, { navigator: { onLine: variant !== "offline" } });
+    const saving = hook.useRubberBillMutations(branch, owner, { locationId: branch, centralPrice: 20,
+      priceAllowance: 0, effectivePriceCap: 20, editWindowMinutes: 60, priceRuleRevision: 1,
+      nonCurrentDateRequiresApproval: false, groupId: null, ruleSource: "ungrouped" })
+      .updateBill({ ...rubberBillFromSyncEvent(event, owner)!, customerName: "Forbidden correction" }, undefined, event);
+    const error = await saving.then(() => "", (cause: Error) => cause.message);
+    expect(error).toContain(variant === "attempted" ? "กำลังยืนยันผล"
+      : variant === "offline" ? "ต้องออนไลน์เพื่อตรวจข้อมูลล่าสุด" : "ไม่สามารถบันทึกได้");
+    const [unchanged] = await queue.getPendingEvents(event);
+    expect(unchanged.payload).toEqual(event.payload);
+    expect(unchanged.status).toBe(event.status);
+    await queue.removeSyncEvent(event.queueId!);
+  }
+});
+test("an FSC rejection for another command cannot terminate the current admission", async () => {
+  const event = await fixture();
+  const run = runner(async () => Response.json({ errorCode: "FSC_REJECTED", commandId: crypto.randomUUID(),
+    clientTempId: event.id, operation: event.operation, errorMessage: "wrong command" }, { status: 409 }));
+  await run.runRubberCentralQueue(client, owner);
+  const [saved] = await queue.getPendingEvents({ entity: "rubber_bills", ownerUserId: owner, locationId: branch });
+  expect(saved.status).toBe("pending"); expect(saved.failureCode).toBeUndefined();
+});
 test("an unbound numbering error cannot declare another command failed", async () => {
   const event = await fixture();
   event.payload.billNumbering = { version: 1, issuerId: server, date: "2026-10-28", sequence: 1 };

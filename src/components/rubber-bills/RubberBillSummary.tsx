@@ -25,6 +25,7 @@ const adjustmentErrorMessage = {
 } as const;
 
 export function RubberBillSummary({
+  priceLocked = false,
   calculation,
   deductWeight,
   isPriceAdjustmentOpen,
@@ -34,6 +35,7 @@ export function RubberBillSummary({
   onPriceAdjustmentOpenChange,
   onPriceAdjustmentApply,
 }: {
+  priceLocked?: boolean;
   calculation: RubberBillCalculation;
   deductWeight: number;
   isPriceAdjustmentOpen: boolean;
@@ -51,7 +53,7 @@ export function RubberBillSummary({
   const [adjustmentError, setAdjustmentError] = useState<string | null>(null);
   const adjustmentSnapshotRef = useRef<AdjustmentSnapshot | null>(null);
   const isWeightDeductOpen = isWeightDeductManuallyOpen || deductWeight !== 0;
-  const hasPositivePrice = weighItems.some((item) => item.price > 0);
+  const hasPositivePrice = !priceLocked && weighItems.some((item) => item.price > 0);
 
   function openPriceAdjustment() {
     if (!hasPositivePrice) return;

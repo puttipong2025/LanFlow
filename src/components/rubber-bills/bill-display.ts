@@ -1,3 +1,4 @@
+import { parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { readPurchaseProduct } from "@/lib/purchase-product";
 import { thaiBahtText } from "@/lib/thai-baht-text";
 import { renderReceiptPayment } from "@/lib/currency/receipt-payment";
@@ -10,6 +11,8 @@ import { formatBangkokDateTime } from "@/lib/bangkok-date";
 import { laoBahtText, receiptBillDate, receiptText, receiptWeighLabel, type ReceiptLanguage } from "@/lib/receipt-language";
 
 export type RubberBillReceiptModel = {
+  purchaseFsc?: FscPurchase;
+  fscIncrease?: number;
   currencyPayment?: RubberBill["currencyPayment"];
   productType?: import("@/lib/purchase-product").PurchaseProduct;
   receiptKind: "offline" | "synced";
@@ -90,6 +93,7 @@ function currentRevisionApprovalLabel(
 }
 
 export function buildRubberBillReceiptModel(bill: RubberBill): RubberBillReceiptModel {
+  const purchase = parseFscPurchase(bill.purchaseFsc);
   const receiptKind = bill.syncStatus === "synced" && Boolean(bill.serverBillNo)
     ? "synced"
     : "offline";
@@ -118,6 +122,8 @@ export function buildRubberBillReceiptModel(bill: RubberBill): RubberBillReceipt
 
   return {
     receiptKind,
+    ...(purchase ? { purchaseFsc: purchase } : {}),
+    fscIncrease: purchase?.kind === "normal" ? Math.max(0, applyRubberBillCalculation({ ...bill, priceAdjustmentTarget: 0, weighItems: (bill.weighItems ?? []).map(item => ({ ...item, price: purchase.price })) }).netTotal - applyRubberBillCalculation({ ...bill, weighItems: bill.weighItems ?? [] }).netTotal) : 0,
     ...(bill.currencyPayment ? { currencyPayment: bill.currencyPayment } : {}),
     ...(bill.productType !== undefined && bill.productType !== "rubber" ? { productType: readPurchaseProduct(bill.productType) } : {}),
     localReferenceNo: receiptKind === "synced" && !bill.billNumbering ? bill.localBillNo : undefined,
@@ -203,6 +209,11 @@ function formatReceiptWeighPrice(value: number) {
 }
 
 export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, options: { fscCouponHtml?: string; language?: ReceiptLanguage } = {}) {
+  const purchase = parseFscPurchase(model.purchaseFsc);
+  const isRubber = !model.productType || model.productType === "rubber";
+  const fsc = isRubber && purchase?.kind === "fsc";
+  const advertise = isRubber && purchase?.kind === "normal" && !model.sourceExportNo && !model.hasZeroPrice;
+  const combineDate = /^\d{4}-\d{2}-\d{2}$/.test(model.billDate) ? `${model.billDate.slice(8, 10)}/${model.billDate.slice(5, 7)}/${Number(model.billDate.slice(0, 4)) + 543}` : model.billDate;
   const language = model.sourceExportNo ? "th" : options.language ?? "th";
   const t = (text: string) => receiptText(language, text);
   const productName = t(model.productType === "dried_cassava" ? "มันแห้ง" : model.productType === "cassava" ? "หัวมัน" : "ยาง");
@@ -214,7 +225,7 @@ export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, optio
     : model.weighItems.map((item) => `
       <tr>
         <td>${h(receiptWeighLabel(language, item.label))}</td><td class="num">${n(item.inWeight)}</td><td class="num">${n(item.outWeight)}</td>
-        <td class="num">${n(item.netWeight)}</td><td class="num">${formatReceiptWeighPrice(item.price)}</td><td class="num">${n(item.lineTotal)}</td>
+        <td class="num">${n(item.netWeight)}</td><td class="num"${fsc ? ' style="font-size:14px;font-weight:bold"' : ""}>${formatReceiptWeighPrice(item.price)}</td><td class="num">${n(item.lineTotal)}</td>
       </tr>`).join("");
   const deductionRows = model.deductions.length === 0
     ? ""
@@ -222,7 +233,7 @@ export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, optio
   const isBranchReceipt = Boolean(model.sourceExportNo);
   const title = isBranchReceipt
     ? `ใบรับ${productName}จากสาขา`
-    : `${t("ใบรับซื้อ")}${productName}`;
+    : `${t("ใบรับซื้อ")}${productName}${fsc ? " FSC" : ""}`;
   const branchReceiptMeta = isBranchReceipt
     ? `<div class="meta"><div class="row"><span>รายการส่งออกต้นทาง</span><strong>${h(model.sourceExportNo)}</strong></div><div class="row"><span>เวลารับเข้า</span><span>${h(model.receivedAt ? formatBangkokDateTime(new Date(model.receivedAt)) : "-")}</span></div><div class="row"><span>อายุตอนรับ</span><span>${h(model.receivedAgeHours == null ? "-" : `${Math.floor(model.receivedAgeHours / 24)} วัน ${Math.round(model.receivedAgeHours % 24)} ชั่วโมง${model.receivedAgeIsEstimated ? " (ประมาณการ)" : ""}`)}</span></div></div>`
     : "";
@@ -251,7 +262,7 @@ ${model.hasZeroPrice ? `<div class="warning">${t("ยังไม่กำหน
 <div><strong>${t("ลูกค้า")}:</strong> ${h(model.customerName)}</div>
 ${isBranchReceipt ? `<div><strong>สถานะอนุมัติ:</strong> ${h(model.approvalLabel)}</div>` : ""}
 ${branchReceiptMeta}
-<table><thead><tr><th>${t("รายการ")}</th><th class="num">${t("เข้า")}</th><th class="num">${t("ออก")}</th><th class="num">${t("ชั่งสุทธิ")}</th><th class="num">${t("ราคา")}</th><th class="num">${t("รวม")}</th></tr></thead><tbody>${weighRows}</tbody></table>
+<table><thead><tr><th>${t("รายการ")}</th><th class="num">${t("เข้า")}</th><th class="num">${t("ออก")}</th><th class="num">${t("ชั่งสุทธิ")}</th><th class="num">${fsc ? "ราคา FSC" : t("ราคา")}</th><th class="num">${t("รวม")}</th></tr></thead><tbody>${weighRows}</tbody></table>
 ${model.deductWeight > 0 ? `<div class="row"><span>${t("น้ำหนักรวมก่อนหัก")}</span><span>${weight(model.totalWeight)} ${t("กก.")}</span></div><div class="row"><span>${t("น้ำหนักหัก")}</span><span>${weight(model.deductWeight)} ${t("กก.")}</span></div>` : ""}
 <div class="row"><strong>${t("น้ำหนักสุทธิ")}</strong><strong>${weight(model.netWeight)} ${t("กก.")}</strong></div>
 ${isBranchReceipt ? `<div class="row"><span>ราคาเฉลี่ย</span><span>${n(model.averagePrice)}</span></div>` : ""}
@@ -259,8 +270,10 @@ ${isBranchReceipt ? `<div class="row"><span>ราคาเฉลี่ย</span
 ${priceAdjustmentRow}
 ${model.deductions.length > 0 ? `<div class="totals"><strong>${t("รายการหักเงิน")}</strong>${deductionRows}<div class="row"><strong>${t("ยอดหักเงิน")}</strong><strong>${n(model.deductionTotal)}</strong></div></div>` : ""}
 ${model.currencyPayment && !isBranchReceipt ? renderReceiptPayment(model.currencyPayment, "expense", language) : `<div class="row payable"><span>${isBranchReceipt ? "ยอดที่ต้องจ่ายลูกค้า" : t("ยอดรับสุทธิ")}</span><span>${n(model.netTotal)} ${t("บาท")}</span></div><div class="words">(${h(language === "lo" ? laoBahtText(model.netTotal) : model.netTotalText)})</div>`}
+${fsc && !isBranchReceipt ? '<p style="text-align:center;font-weight:bold">บิลนี้ได้ราคาพิเศษสำหรับผู้สมัครใหม่และสมาชิกเก่าเท่านั้น</p>' : ""}
+${advertise && (model.fscIncrease ?? 0) > 0 ? `<section style="margin-top:8px;border:2px solid;padding:8px;text-align:center"><strong style="font-size:18px">สมัครสมาชิก FSC รับเงินเพิ่ม +${n(model.fscIncrease!)} บาท</strong><p>รวมบิลได้เฉพาะบิลวันที่ ${h(combineDate)} เท่านั้น</p></section>` : ""}
 <div class="signature"><div>________________<br>${t("ผู้ขาย")}</div><div>________________<br>${t("ผู้รับซื้อ")}</div></div>
 <div class="stamp-space" aria-hidden="true"></div>
-<div class="thank-you">${t("ขอบคุณที่ใช้บริการค่ะ")}</div>${options.fscCouponHtml && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}
+<div class="thank-you">${t("ขอบคุณที่ใช้บริการค่ะ")}</div>${options.fscCouponHtml && !isRubber && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}${advertise ? `<section style="border-top:2px solid;padding-top:8px;font-size:15px;overflow-wrap:anywhere">${Object.entries(purchase!.notice).map(([key, text]) => `<p style="white-space:pre-wrap;${key === "headline" ? "font-weight:bold;text-align:center" : ""}">${h(text)}</p>`).join("")}</section>` : ""}
 </body></html>`;
 }

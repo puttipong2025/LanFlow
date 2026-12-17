@@ -55,7 +55,7 @@ export function usePerRecordSyncRetry(locationId: string, ownerUserId: string) {
         return "silent";
       }
       if (isCentralRubberEvent(event)) {
-        if (isUnsubmittedRubberPreparationFailure(event) || event.failureCode === "NUMBERING_REJECTED") {
+        if (isUnsubmittedRubberPreparationFailure(event) || event.failureCode === "NUMBERING_REJECTED" || event.failureCode === "FSC_REJECTED") {
           const retry = { ...event, status: "pending" as const, failureCode: undefined,
             failureHttpStatus: undefined, errorMessage: undefined, nextAttemptAt: 0 };
           if (!await reconcileSyncEventsIfCurrent([event], retry)) throw new Error("คิวเปลี่ยนจากอีกหน้าต่าง กรุณาลองใหม่");

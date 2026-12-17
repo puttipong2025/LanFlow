@@ -8,7 +8,7 @@ import { loadSourceModule } from "./helpers/load-source-module";
 
 const model: RubberBillReceiptModel = { receiptKind: "synced", referenceLabel: "เลขที่บิล", referenceNo: "BILL-456", billDate: "2026-12-15", customerName: "ตัวอย่าง", approvalLabel: "ไม่ต้องอนุมัติ", hasZeroPrice: false, weighItems: [], deductions: [], totalWeight: 1000, deductWeight: 0, netWeight: 1000, rubberValue: 20000, averagePrice: 20, deductionTotal: 0, netTotal: 20000, netTotalText: "สองหมื่นบาทถ้วน" };
 test("both coupon tiers use net kg, current bill reference, and preserve payable", () => {
-  for (const productType of ["rubber", "cassava", "dried_cassava"] as const) {
+  for (const productType of ["cassava", "dried_cassava"] as const) {
     const bill = { ...model, productType }, before = JSON.stringify(bill);
     const html = renderRubberBillReceiptHtml(bill, { fscCouponHtml: renderFscCoupon(model) });
     expect(html).toContain("+1,500"); expect(html).toContain("+1,000");
@@ -79,7 +79,7 @@ test("settings API enforces manager authorization, input limits and CAS conflict
   for (const body of [{ enabled: "true", revision: 0 }, { enabled: true, revision: -1 }, { enabled: true, revision: 0, other: 1 }]) {
     const api = route(); expect((await api.PATCH(request(body), context)).status).toBe(400); expect(api.calls()).toBe(0);
   }
-  const large = route(); expect((await large.PATCH(new Request("http://localhost/", { method: "PATCH", body: " ".repeat(4097) }), context)).status).toBe(413); expect(large.calls()).toBe(0);
+  const large = route(); expect((await large.PATCH(new Request("http://localhost/", { method: "PATCH", body: " ".repeat(16385) }), context)).status).toBe(413); expect(large.calls()).toBe(0);
   expect((await route({ error: "40001" }).PATCH(request({ enabled: true, revision: 0 }), context)).status).toBe(409);
   expect((await route().PATCH(request({ enabled: true, revision: 0 }), context)).status).toBe(200);
   expect(await (await route().GET(new Request("http://localhost/"), context)).json()).toEqual({ settings: { enabled: false, revision: 0 } });
@@ -104,7 +104,7 @@ test("malformed path, chunked oversize and invalid UTF-8 cannot reach the FSC sa
   const badPath = route();
   expect((await badPath.PATCH(request({ enabled: true, revision: 0 }), { params: Promise.resolve({ locationId: "invalid" }) })).status).toBe(400);
   expect(badPath.calls()).toBe(0);
-  const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(" ".repeat(4097))); controller.close(); } });
+  const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(" ".repeat(16385))); controller.close(); } });
   const chunked = route();
   expect((await chunked.PATCH(new Request("http://localhost/", { method: "PATCH", body: stream, duplex: "half" } as RequestInit), context)).status).toBe(413);
   expect(chunked.calls()).toBe(0);
@@ -124,4 +124,46 @@ test("offline settings ignore corrupt entries, later stale writes and unavailabl
   const blocked = loadSourceModule<typeof api>("src/lib/rubber-bills/fsc-settings.ts", {}, { localStorage: { get length() { throw new Error("blocked"); }, setItem: () => { throw new Error("quota"); } } });
   expect(() => blocked.rememberFscSettings("owner", "A", { enabled: false, revision: 4 })).not.toThrow();
   expect(blocked.latestFscSettings("owner", "A", { enabled: true, revision: 2 })).toEqual({ enabled: true, revision: 2 });
+});
+test("settings cache bounds obsolete revisions and preserves newer and foreign settings", () => {
+  const data = new Map<string, string>();
+  let reads = 0;
+  const storage = { get length() { return data.size; }, key: (i: number) => [...data.keys()][i],
+    getItem: (key: string) => { reads++; return data.get(key) ?? null; },
+    setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };
+  data.set("lanflow:fsc-coupon:other:A:1", JSON.stringify({ enabled: true, revision: 1 }));
+  data.set("lanflow:fsc-coupon:owner:B:1", JSON.stringify({ enabled: true, revision: 1 }));
+  const api = loadSourceModule<{ latestFscSettings: typeof latestFscSettings; rememberFscSettings: typeof rememberFscSettings }>("src/lib/rubber-bills/fsc-settings.ts", {}, { localStorage: storage });
+  for (let revision = 1; revision <= 100; revision++) api.rememberFscSettings("owner", "A", { enabled: false, revision });
+  expect(data.size).toBe(3);
+  api.rememberFscSettings("owner", "A", { enabled: true, revision: 1 });
+  expect(data.size).toBe(3);
+  reads = 0;
+  expect(api.latestFscSettings("owner", "A")).toEqual({ enabled: false, revision: 100 });
+  expect(reads).toBe(1);
+  expect(api.latestFscSettings("other", "A").enabled).toBe(true);
+  expect(api.latestFscSettings("owner", "B").enabled).toBe(true);
+  const write = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (key === "lanflow:fsc-coupon:owner:A:101") write("lanflow:fsc-coupon:owner:A:102", JSON.stringify({ enabled: true, revision: 102 }));
+    write(key, value);
+  };
+  api.rememberFscSettings("owner", "A", { enabled: false, revision: 101 });
+  expect(api.latestFscSettings("owner", "A")).toEqual({ enabled: true, revision: 102 });
+  api.rememberFscSettings("owner", "A", { enabled: false, revision: 100 });
+  expect(data.size).toBe(3);
+  expect(api.latestFscSettings("owner", "A").revision).toBe(102);
+});
+test("legacy cache pruning makes room before writing but retains the latest snapshot if writing fails", () => {
+  for (const failWrite of [false, true]) {
+    const data = new Map<string, string>();
+    for (let revision = 1; revision <= 20; revision++) data.set("lanflow:fsc-coupon:owner:A:" + revision, JSON.stringify({ enabled: false, revision }));
+    const storage = { get length() { return data.size; }, key: (i: number) => [...data.keys()][i],
+      getItem: (key: string) => data.get(key) ?? null, removeItem: (key: string) => { data.delete(key); },
+      setItem: (key: string, value: string) => { if (failWrite || (data.size >= 2 && !data.has(key))) throw new Error("quota"); data.set(key, value); } };
+    const api = loadSourceModule<{ latestFscSettings: typeof latestFscSettings; rememberFscSettings: typeof rememberFscSettings }>("src/lib/rubber-bills/fsc-settings.ts", {}, { localStorage: storage });
+    api.rememberFscSettings("owner", "A", { enabled: true, revision: 21 });
+    expect(api.latestFscSettings("owner", "A")).toEqual(failWrite ? { enabled: false, revision: 20 } : { enabled: true, revision: 21 });
+    expect(data.size).toBe(1);
+  }
 });

@@ -1,5 +1,6 @@
 import { isPurchasePayloadProduct, purchaseProductIssue, requestPurchaseProduct } from "@/lib/purchase-product";
 import { NextResponse } from "next/server";
+import { fscPurchaseIssue, parseFscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { requireAuth } from "@/lib/server/auth";
 import { isIsoTimestamp, isJsonObject, isSafePositiveInteger, isUuid } from "@/lib/server/management-route-error";
 import { isRubberQueueDraft, isRubberQueueRow, isRubberQueueSubmission } from "@/lib/rubber-bills/central-queue-contract";
@@ -9,6 +10,10 @@ import { isPostgresText, sameUuid } from "@/lib/validation/primitives";
 
 const headers = { "Cache-Control": "private, no-store, max-age=0" };
 const failure = (status = 503) => NextResponse.json({ errorMessage: "ยังยืนยันสถานะคิวซิงก์ไม่ได้ กรุณาลองใหม่" }, { status, headers });
+const rejectFsc = (payload: Record<string, unknown>, issue: { status: number; message: string }) => NextResponse.json({
+  status: "failed", errorCode: "FSC_REJECTED", commandId: payload.commandId, clientTempId: payload.clientTempId,
+  operation: payload.operation, errorMessage: issue.message,
+}, { status: issue.status, headers });
 const rejectNumbering = (payload: Record<string, unknown>, status = 400) => NextResponse.json({
   errorCode: "NUMBERING_REJECTED", commandId: payload.commandId, clientTempId: payload.clientTempId, operation: payload.operation,
   errorMessage: "เลขบิลไม่ตรงกับทะเบียน กรุณาตรวจสอบกับผู้ดูแลก่อนลองใหม่",
@@ -80,6 +85,7 @@ export async function POST(request: Request) {
       return failure(400);
     }
     if (!sameUuid(payload.actorUserId, auth.auth.sub)) return failure(403);
+    if (payload.purchaseFsc != null && !parseFscPurchase(payload.purchaseFsc)) return rejectFsc(payload, fscPurchaseIssue("FSC_INVALID")!);
     const commandId = payload.commandId.toLowerCase();
     const managerTarget = (payload.queueAction === "approve" || payload.queueAction === "cancel")
       && isUuid(payload.targetRequestId) ? payload.targetRequestId.toLowerCase() : null;
@@ -90,6 +96,8 @@ export async function POST(request: Request) {
         ...(managerTarget ? { targetRequestId: managerTarget } : {}) },
     });
     const productIssue = error && purchaseProductIssue(error.message ?? "");
+    const fscIssue = error && fscPurchaseIssue(error.message);
+    if (fscIssue) return rejectFsc(payload, fscIssue);
     if (productIssue) return NextResponse.json({ errorCode: productIssue.code, errorMessage: productIssue.message }, { status: 409, headers });
     if (payload.billNumbering && error && ["INVALID_BILL_NUMBER", "BILL_NUMBER_CHANGED"].includes(error.message)) {
       return rejectNumbering(payload, error.message === "BILL_NUMBER_CHANGED" ? 409 : 400);

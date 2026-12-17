@@ -41,6 +41,7 @@ export function mapRubberBillFeedRow(row: any): RubberBill {
   });
 
   return {
+    ...(row.purchase_fsc ? { purchaseFsc: row.purchase_fsc } : {}),
     ...(row.currency_payment ? { currencyPayment: row.currency_payment } : {}),
     id: row.row_kind === "approval_create" ? row.work_identity : row.id,
     clientTempId: row.client_temp_id ?? row.id,

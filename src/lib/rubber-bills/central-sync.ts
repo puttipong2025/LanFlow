@@ -1,4 +1,5 @@
 import { readPurchaseProduct } from "@/lib/purchase-product";
+import { parseFscSettings, rememberFscSettings } from "./fsc-settings";
 import type { QueryClient } from "@tanstack/react-query";
 import { authFetch, canSyncCurrentSession } from "@/lib/auth-fetch";
 import { getSyncDb, SYNC_QUEUE_STORE } from "@/lib/idb-core";
@@ -275,6 +276,26 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
             if (await reconcileSyncEventsIfCurrent([event], failed)) {
               resumeWaitingAdmissions();
               changed.add(event.locationId);
+            }
+            continue;
+          }
+          if (matchesRejection && !event.centralAccepted && [400, 403, 409].includes(response.status)
+            && row.errorCode === "FSC_REJECTED" && row.operation === event.operation
+            && action !== "approve" && action !== "cancel") {
+            const failed: CentralEvent = { ...event, status: "failed", failureCode: "FSC_REJECTED",
+              failureHttpStatus: response.status, serverSubmissionAttempted: false, nextAttemptAt: Number.MAX_SAFE_INTEGER,
+              errorMessage: typeof row.errorMessage === "string" && row.errorMessage.length <= 500 ? row.errorMessage : "ข้อมูล FSC ไม่ผ่านเงื่อนไข กรุณาแก้ไขบิล" };
+            if (await reconcileSyncEventsIfCurrent([event], failed)) {
+              if (response.status === 409) {
+                try {
+                  const bootstrap = await authFetch("/api/lanflow", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+                  const data = bootstrap.ok ? await bootstrap.json() : null;
+                  const location = Array.isArray(data?.locations) ? data.locations.find((row: { id?: string }) => row?.id === event.locationId) : null;
+                  const settings = parseFscSettings(location?.fscSettings);
+                  if (settings) rememberFscSettings(ownerUserId, event.locationId, settings);
+                } catch { /* The rejected draft remains available for correction. */ }
+              }
+              resumeWaitingAdmissions(); changed.add(event.locationId);
             }
             continue;
           }

@@ -9,7 +9,7 @@ test("the production browser PDF renderer accepts the embedded monochrome QR for
   const code = ts.transpileModule(readFileSync("src/lib/rubber-bills/print-receipt.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  for (const productType of ["rubber", "cassava", "dried_cassava"] as const) {
+  for (const productType of ["cassava", "dried_cassava"] as const) {
     const html = renderRubberBillReceiptHtml({ ...model, productType }, { fscCouponHtml: renderFscCoupon(model) });
     await page.setContent(html);
     expect(await page.locator(".line-qr").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 540)).toBe(true);
@@ -26,7 +26,7 @@ test("the production browser PDF renderer accepts the embedded monochrome QR for
 });
 test("coupon fields stay inside 80mm paper for long references and accepted large amounts", async ({ page }) => {
   for (const patch of [{ referenceNo: "BILL-456", netWeight: 1000 }, { referenceNo: "R".repeat(80), netWeight: 1000 }, { referenceNo: "BILL-456", netWeight: 1e9 }, { referenceNo: "BILL-456", netWeight: 999999999.99 }]) {
-    const bill = { ...model, ...patch };
+    const bill = { ...model, productType: "cassava" as const, ...patch };
     await page.setContent(renderRubberBillReceiptHtml(bill, { fscCouponHtml: renderFscCoupon(bill) }));
     const overflow = await page.locator(".rate,.extra").evaluateAll(elements => elements.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => ({ field: el.className, content: el.scrollWidth, width: el.clientWidth })));
     expect.soft(overflow, JSON.stringify(patch)).toEqual([]);

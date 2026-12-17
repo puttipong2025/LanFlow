@@ -54,6 +54,7 @@ export function buildRubberBillRpcPayload(
     payload: {
       ...(calculatedBill.currencyPayment ? { currencyPayment: calculatedBill.currencyPayment } : {}),
       operation,
+      ...(calculatedBill.purchaseFsc ? { purchaseFsc: calculatedBill.purchaseFsc } : {}),
       formulaVersion: 2,
       expectedRevisionNo: calculatedBill.revisionNo,
       clientTempId: calculatedBill.clientTempId,

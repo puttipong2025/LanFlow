@@ -16,6 +16,8 @@ export default defineConfig({
     '**/phone-auth-round4.spec.ts',
     '**/auth-access-failure.spec.ts',
     '**/fsc-coupon.spec.ts',
+    '**/fsc-purchase.spec.ts',
+    '**/fsc-purchase-interaction.spec.ts',
     '**/locked-purchase-report-route.spec.ts',
     "**/master-data-round2.spec.ts",
     "**/master-data-scrutiny.spec.ts",

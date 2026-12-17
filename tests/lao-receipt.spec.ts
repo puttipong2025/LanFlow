@@ -45,7 +45,8 @@ test("Thai defaults, interbranch receipts, and the FSC HTML remain unchanged", (
   const branch = { ...laoBillModel, sourceExportNo: "DEMO-REX" };
   expect(renderRubberBillReceiptHtml(branch, { language: "lo" })).toBe(renderRubberBillReceiptHtml(branch));
   const coupon = renderFscCoupon(laoBillModel);
-  expect(renderRubberBillReceiptHtml(laoBillModel, { language: "lo", fscCouponHtml: coupon })).toContain(coupon);
+  expect(renderRubberBillReceiptHtml({ ...laoBillModel, productType: "cassava" }, { language: "lo", fscCouponHtml: coupon })).toContain(coupon);
+  expect(renderRubberBillReceiptHtml(laoBillModel, { language: "lo", fscCouponHtml: coupon })).not.toContain(coupon);
   const p = billPayment("mixed", 20000, 4000, 600);
   expect(renderReceiptPayment(p, "expense")).toContain("จ่ายจริง");
   expect(renderReceiptPayment(p, "expense")).not.toContain("ຈ່າຍ");

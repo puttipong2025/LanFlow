@@ -38,6 +38,7 @@ export function assertOfflineRubberBillPriceAllowed(
     "effectivePriceCap" | "nonCurrentDateRequiresApproval"
   > | null,
   isOnline: boolean,
+  exactFscPrice = false,
 ) {
   if (isOnline) return;
   if (!settings) {
@@ -47,7 +48,7 @@ export function assertOfflineRubberBillPriceAllowed(
   if (isNonCurrentDate && settings.nonCurrentDateRequiresApproval) {
     throw new Error("บิลต่างจากวันปัจจุบัน ต้องออนไลน์เพื่อส่งคำขออนุมัติ");
   }
-  if (prices.some((price) => price > settings.effectivePriceCap)) {
+  if (!exactFscPrice && prices.some((price) => price > settings.effectivePriceCap)) {
     throw new Error("ราคาบิลสูงกว่าราคาสูงสุดที่กำหนด ต้องออนไลน์เพื่อส่งคำขออนุมัติ");
   }
 }

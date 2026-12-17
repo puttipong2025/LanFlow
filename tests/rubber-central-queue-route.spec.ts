@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
+import { DEFAULT_FSC_NOTICE } from "../src/lib/rubber-bills/fsc-purchase";
 
 const owner = "ae000000-0000-4000-8000-000000000001";
 const branch = "ae000000-0000-4000-8000-000000000002";
@@ -22,6 +23,61 @@ function route(data: unknown, error: unknown = null, authOk = true,
 }
 const post = (value: unknown) => new Request("https://example.test/api/lanflow/rubber-bills/queue", {
   method: "POST", body: JSON.stringify(value), headers: { "Content-Type": "application/json" },
+});
+
+for (const [reason, status] of [["FSC_SETTINGS_CHANGED", 409], ["FSC_SNAPSHOT_IMMUTABLE", 409], ["FSC_PRICE_INVALID", 400], ["FSC_DOCUMENTS_INVALID", 400], ["FSC_FORBIDDEN", 403]] as const) {
+  test(`FSC admission rejection ${reason} identifies a permanent business failure`, async () => {
+    const response = await route(null, { code: "P0001", message: reason }).POST(post(payload));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ errorCode: "FSC_REJECTED", commandId, clientTempId: "local", operation: "create" });
+  });
+}
+test("malformed FSC metadata is rejected before admission with its command identity", async () => {
+  const handler = route(accepted);
+  const response = await handler.POST(post({ ...payload, purchaseFsc: { kind: "fsc", documents: [1] } }));
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ errorCode: "FSC_REJECTED", commandId });
+  expect(handler.calls()).toBe(0);
+});
+
+test("both bill routes reject PostgreSQL-incompatible FSC notices before RPC", async () => {
+  for (const text of ["bad\u0000", "bad\ud800", "bad\udfff"]) {
+    const purchaseFsc = { kind: "fsc", documents: [1, 2], sixCuts: true, basePrice: 20, rate: 1.5, price: 21.5,
+      settingsRevision: 1, notice: { ...DEFAULT_FSC_NOTICE, headline: text } };
+    const handler = route(null, { code: "22P05", message: "unsupported Unicode escape sequence" });
+    const response = await handler.POST(post({ ...payload, purchaseFsc }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ errorCode: "FSC_REJECTED", commandId });
+    expect(handler.calls()).toBe(0);
+    let calls = 0;
+    const legacy = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/route")>("src/app/api/lanflow/rubber-bills/route.ts", {
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, supabase: { rpc: async () => {
+        calls++; return { data: null, error: { code: "22P05", message: "unsupported Unicode escape sequence" } };
+      } } }) },
+    });
+    expect((await legacy.POST(post({ ...payload, centralQueue: undefined, contractVersion: undefined, purchaseFsc }))).status).toBe(400);
+    expect(calls).toBe(0);
+  }
+});
+test("a legacy null FSC snapshot has the same admission behavior as an absent snapshot", async () => {
+  const handler = route(accepted);
+  const response = await handler.POST(post({ ...payload, purchaseFsc: null }));
+  expect(response.status).toBe(202); expect(handler.calls()).toBe(1);
+  const persisted = { select: () => persisted, eq: () => persisted, maybeSingle: async () => ({ data: { id: branch }, error: null }) };
+  const legacy = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/route")>("src/app/api/lanflow/rubber-bills/route.ts", {
+    "@/lib/server/auth": { requireAuth: async () => ({ ok: true, supabase: { from: () => persisted, rpc: async () => ({
+      data: { status: "synced", id: branch, revisionNo: 1, serverBillNo: "LEGACY-NULL", serverReceivedAt: "2026-12-17T00:00:00Z" }, error: null,
+    }) } }) },
+  });
+  const oldPayload = { ...payload, centralQueue: undefined, contractVersion: undefined, purchaseFsc: null };
+  expect((await legacy.POST(post(oldPayload))).status).toBe(200);
+});
+test("unknown FSC-like failures remain retryable and actor checks precede FSC validation", async () => {
+  expect((await route(null, { message: "FSC_BACKEND_UNAVAILABLE" }).POST(post(payload))).status).toBe(503);
+  const handler = route(accepted);
+  const response = await handler.POST(post({ ...payload, actorUserId: branch, purchaseFsc: null }));
+  expect(response.status).toBe(403); expect((await response.json()).errorCode).toBeUndefined();
+  expect(handler.calls()).toBe(0);
 });
 
 test("queue reads, drafts and retry responses reject the other product", async () => {

@@ -1,6 +1,7 @@
 import type { EffectiveRubberApprovalSettings, RubberBill } from "@/types";
 import { bangkokDateString } from "@/lib/bangkok-date";
 import { isRubberBillApprovalSettings } from "./approval";
+import { hasExactFscPrice } from "./fsc-purchase";
 
 export function rubberReceiptEligibility(bill: RubberBill, settings: EffectiveRubberApprovalSettings | null | undefined, now = Date.now(), previous?: RubberBill) {
   if (bill.approvalPending) return "approval_required";
@@ -8,7 +9,7 @@ export function rubberReceiptEligibility(bill: RubberBill, settings: EffectiveRu
   if (!isRubberBillApprovalSettings(settings, bill.locationId)) return "unknown";
   const prices = bill.weighItems?.map(item => item.price) ?? [];
   if (!prices.length || prices.some(price => !Number.isFinite(price) || price < 0)) return "unknown";
-  if (prices.some(price => price > settings.effectivePriceCap)
+  if ((!hasExactFscPrice(bill) && prices.some(price => price > settings.effectivePriceCap))
     || (settings.nonCurrentDateRequiresApproval && bill.billDate !== bangkokDateString(new Date(now)))) return "approval_required";
   if (bill.serverBillNo || bill.id !== bill.clientTempId) {
     // Match the owner's currency-correction approval rule; a missing base cannot prove eligibility.

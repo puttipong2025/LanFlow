@@ -14,21 +14,24 @@ async function handle(request: Request, context: Context, save: boolean) {
   if (!isUuid(locationId)) return NextResponse.json({ error: "สาขาไม่ถูกต้อง" }, { status: 400, headers });
   try {
     if (!save) {
-      const { data, error } = await auth.supabase.from("locations").select("show_fsc_coupon,fsc_coupon_revision")
+      const { data, error } = await auth.supabase.from("locations").select("show_fsc_coupon,fsc_coupon_revision,rubber_bill_mode,fsc_rate,fsc_notice")
         .eq("id", locationId).eq("is_active", true).maybeSingle();
       if (error) throw error;
       if (!data) return NextResponse.json({ error: "ไม่พบสาขา" }, { status: 404, headers });
       return NextResponse.json({ settings: locationFscSettings(data) }, { headers });
     }
-    const inputBody = await readBoundedUtf8Body(request, 4096);
+    const inputBody = await readBoundedUtf8Body(request, 16384);
     if (inputBody.status !== "ok") return NextResponse.json({ error: "ข้อมูลค่าตั้งไม่ถูกต้องหรือใหญ่เกินไป" }, { status: inputBody.status === "too_large" ? 413 : 400, headers });
     let body: unknown;
     try { body = JSON.parse(inputBody.text); } catch { body = null; }
     const input = parseFscSettings(body);
-    if (!input || !isJsonObject(body) || Object.keys(body).some(key => !["enabled", "revision"].includes(key)))
+    if (!input || !isJsonObject(body) || Object.keys(body).some(key => !["enabled", "revision", "mode", "rate", "notice"].includes(key)))
       return NextResponse.json({ error: "ค่าตั้งคูปองไม่ถูกต้อง" }, { status: 400, headers });
     const { data, error } = await auth.supabase.rpc("save_fsc_coupon_settings", {
       p_location_id: locationId, p_enabled: input.enabled, p_revision: input.revision,
+      ...(input.mode === undefined ? {} : { p_mode: input.mode }),
+      ...(input.rate === undefined ? {} : { p_rate: input.rate }),
+      ...(input.notice === undefined ? {} : { p_notice: input.notice }),
     });
     if (error) {
       const status = error.code === "40001" ? 409 : error.code === "42501" ? 403 : error.code === "P0002" ? 404 : error.code === "22023" ? 400 : 503;

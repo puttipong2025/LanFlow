@@ -20,6 +20,7 @@ import {
 import { canSyncCurrentSession } from "@/lib/auth-fetch";
 import { isRetryableSyncResponse } from "@/lib/sync-response";
 import { assertOfflineRubberBillPriceAllowed } from "@/lib/rubber-bills/approval";
+import { hasExactFscPrice } from "@/lib/rubber-bills/fsc-purchase";
 import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
 import { createScopedSingleFlight } from "@/lib/scoped-single-flight";
 import { buildRubberBillRpcPayload } from "@/lib/rubber-bills/submission";
@@ -175,8 +176,7 @@ export function useRubberBillMutations(
           (bill.weighItems ?? []).map((item) => item.price),
           bill.billDate,
           mutationApprovalSettings,
-          navigator.onLine
-        );
+          navigator.onLine, hasExactFscPrice(bill));
       }
       let { calculatedBill, payload: builtPayload } = buildRubberBillRpcPayload(
         bill,
@@ -196,7 +196,7 @@ export function useRubberBillMutations(
       const payload = clientEvents.length > 0 ? builtPayload : await prepareRubberBillCommand({ ...builtPayload, ...(operation === "update" ? { background: true, expectedServerId: bill.id } : {}) }, ownerUserId, { deferContext: operation === "update" || immediatePdfBill !== null });
       const centralQueue = "centralQueue" in payload && payload.centralQueue === true;
       const correcting = clientEvents.length === 1 && clientEvents[0].status === "failed"
-        && clientEvents[0].failureHttpStatus === 400 && clientEvents[0].operation === operation;
+        && (clientEvents[0].failureHttpStatus === 400 || clientEvents[0].failureCode === "FSC_REJECTED") && clientEvents[0].operation === operation;
       if (clientEvents.some((event) => event.serverSubmissionAttempted === true || (event.centralAccepted === true && !correcting))) {
         throw new Error(PENDING_SERVER_ACTION_MESSAGE);
       }

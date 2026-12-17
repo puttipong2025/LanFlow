@@ -93,7 +93,7 @@ export function rubberBillFromSyncEvent(event: SyncEvent, ownerUserId: string): 
       : (event.payload.background && event.status === "pending") || event.serverSubmissionAttempted === true,
     syncErrorMessage: event.status === "pending" && payload.background ? pendingRubberMessage(event) : event.errorMessage,
     canRestartDelete: event.operation === "delete" && (payload.contractVersion !== 2 || event.failureCode === "STALE_COMMAND_CONTEXT"),
-    canCorrectSyncFailure: event.status === "failed" && event.failureHttpStatus === 400
+    canCorrectSyncFailure: event.status === "failed" && (event.failureHttpStatus === 400 || event.failureCode === "FSC_REJECTED")
       && event.operation !== "delete" && event.serverSubmissionAttempted !== true,
     canDiscardSyncFailure: event.payload.centralQueue !== true || isUnsubmittedRubberPreparationFailure(event),
     idempotencyKey: payload.idempotencyKey,
@@ -118,6 +118,7 @@ export function rubberBillFromSyncEvent(event: SyncEvent, ownerUserId: string): 
     acidPackCount: Number(payload.acidPackCount ?? 0),
     configuredPriceSnapshot: payload.configuredPriceSnapshot ?? null,
     priceAdjustmentTarget: Number(payload.priceAdjustmentTarget ?? 0),
+    ...(payload.purchaseFsc ? { purchaseFsc: payload.purchaseFsc } : {}),
     approvalState: "not_required",
     approvalApprovedByName: null,
     approvalRevisionNo: null,
