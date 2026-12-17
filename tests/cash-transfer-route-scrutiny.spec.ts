@@ -21,6 +21,15 @@ function getDetail(rpc: () => Promise<unknown>) {
 const request = () => new Request(`http://local/cash/${id}`);
 const params = () => ({ params: Promise.resolve({ id }) });
 
+test("an active cash count returns a retryable business conflict instead of a server error", async () => {
+  const { cashTransferErrorResponse } = loadSourceModule<typeof import("../src/lib/server/cash-branch-transfer-response")>(
+    "src/lib/server/cash-branch-transfer-response.ts", {},
+  );
+  const response = cashTransferErrorResponse("CASH_COUNT_ACTIVE: สาขากำลังนับเงิน กรุณารอให้บันทึก ยกเลิก หรือหมดเวลา");
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: "สาขากำลังนับเงิน กรุณารอให้บันทึก ยกเลิก หรือหมดเวลา" });
+});
+
 test("detail route contains thrown transport failures and returns redacted JSON", async () => {
   const route = getDetail(async () => { throw new Error("private connection diagnostic"); });
   const response = await route.GET(request(), params()).catch(() => undefined);

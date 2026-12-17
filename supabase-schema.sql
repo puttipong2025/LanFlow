@@ -7631,9 +7631,20 @@ begin
       'relationSourceLocationId', p_location_id, 'relationSourceDate', p_source_date,
       'relationLabel',case when p_source_kind='dried_cassava_daily' then 'บิลมันแห้งรวมรายวัน' when p_source_kind='cassava_daily' then 'บิลหัวมันรวมรายวัน' else 'บิลยางรวมรายวัน' end,
       'relationLockReason', 'แก้ไขหรือลบที่บิลรับซื้อต้นทาง',
-      'reportLockNo', max(public.report_lock_no(b))
+      'reportLockNo', max(feed_report_lock.report_no)
     )) into v_result
     from public.rubber_bills b
+    left join lateral (
+      select report.report_no
+      from public.report_items item
+      join public.report_batches report on report.id = item.report_id
+      where item.entity_type = 'rubber_bill'
+        and item.entity_id = b.id
+        and item.active = true
+        and report.status = 'active'
+      order by report.created_at desc, report.id desc
+      limit 1
+    ) feed_report_lock on true
     where b.product_type=case when p_source_kind='dried_cassava_daily' then 'dried_cassava' when p_source_kind='cassava_daily' then 'cassava' else 'rubber' end and b.location_id = p_location_id and b.bill_date = p_source_date
       and (b.record_status='active' or exists(select 1 from private.purchase_cancellations cancel where cancel.bill_id=b.id and not (cancel.review->>'inTransfer')::boolean)) and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
       and (private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
@@ -24431,8 +24442,19 @@ begin
         select b.bill_date,b.product_type, sum(b.net_total) as total, count(*) as bill_count,
           max(coalesce(b.client_recorded_at, b.updated_at, b.created_at)) as recorded_at,
           max(b.updated_at) as updated_at, max(b.revision_no) as revision_no,
-          max(public.report_lock_no(b)) as report_lock_no
+          max(feed_report_lock.report_no) as report_lock_no
         from public.rubber_bills b
+        left join lateral (
+          select report.report_no
+          from public.report_items item
+          join public.report_batches report on report.id = item.report_id
+          where item.entity_type = 'rubber_bill'
+            and item.entity_id = b.id
+            and item.active = true
+            and report.status = 'active'
+          order by report.created_at desc, report.id desc
+          limit 1
+        ) feed_report_lock on true
         where b.location_id = p_location_id and (b.record_status='active' or exists(select 1 from private.purchase_cancellations cancel where cancel.bill_id=b.id and not (cancel.review->>'inTransfer')::boolean)) and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
           and (private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
           and not exists (

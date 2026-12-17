@@ -73,7 +73,7 @@ function validSyncPayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function routeDependencies(data: unknown, error: { message: string } | null = null) {
+function routeDependencies(data: unknown, error: { message: string; code?: string } | null = null) {
   const supabase = { rpc: async () => ({ data, error }) };
   return {
     "@/lib/server/auth": {
@@ -91,6 +91,18 @@ function routeDependencies(data: unknown, error: { message: string } | null = nu
     },
   };
 }
+
+test("feed statement timeouts are retryable and never expose database diagnostics", async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/feed/route")>(
+    "src/app/api/lanflow/income-expense/feed/route.ts",
+    routeDependencies(null, { code: "57014", message: "canceling statement due to statement timeout" }),
+  );
+  const response = await route.GET({ nextUrl: new URL(`http://local/feed?locationId=${locationId}`) } as never);
+  expect(response.status).toBe(503);
+  expect(response.headers.get("retry-after")).toBe("3");
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toEqual({ error: "โหลดรายการรับ-จ่ายไม่สำเร็จ" });
+});
 
 test("income/expense sync rejects malformed mutation identity before the RPC", async () => {
   let rpcCalls = 0;

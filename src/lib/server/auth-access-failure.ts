@@ -32,6 +32,13 @@ const AUTH_SERVICE_UNAVAILABLE: AuthAccessFailure = {
   status: 503,
 };
 
+export function isAuthRefreshConflict(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as UpstreamErrorShape;
+  return value.status === 409 && (value.code === "conflict"
+    || (typeof value.message === "string" && /concurrent token refresh requests/i.test(value.message)));
+}
+
 export function classifyAuthAccessFailure({
   hasProfile,
   isActive,
@@ -63,7 +70,8 @@ export function classifyAuthClaimsFailure({
   const status = typeof value.status === "number" ? value.status : undefined;
   const name = typeof value.name === "string" ? value.name : "";
   const message = typeof value.message === "string" ? value.message : "";
-  const isRetryable = (status !== undefined && (status === 429 || status >= 500))
+  const isRetryable = isAuthRefreshConflict(claimsError)
+    || (status !== undefined && (status === 429 || status >= 500))
     || name === "AuthRetryableFetchError"
     || /fetch failed|network|connection|timed? out|timeout|temporar(?:y|ily) unavailable/i.test(message);
 

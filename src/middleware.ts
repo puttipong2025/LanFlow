@@ -8,7 +8,12 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const { response, claims } = await refreshSupabaseSession(request);
+  // Header-authenticated APIs validate the header at the route boundary. A
+  // stale cookie from another session must not refresh or block that identity.
+  const { response, claims, unavailable } = pathname.startsWith("/api/") && request.headers.has("authorization")
+    ? { response: NextResponse.next({ request }), claims: null, unavailable: false }
+    : await refreshSupabaseSession(request);
+  if (unavailable) return response;
 
   if (
     !claims &&

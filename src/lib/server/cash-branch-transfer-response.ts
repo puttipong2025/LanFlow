@@ -15,6 +15,9 @@ const PUBLIC_BUSINESS_ERROR_PREFIXES = [
 
 export function cashTransferErrorResponse(message: string) {
   const locked = cashCountLockResponse(message); if (locked) return locked;
+  if (message.startsWith("CASH_COUNT_ACTIVE:")) {
+    return NextResponse.json({ error: "สาขากำลังนับเงิน กรุณารอให้บันทึก ยกเลิก หรือหมดเวลา" }, { status: 409 });
+  }
   if (!PUBLIC_BUSINESS_ERROR_PREFIXES.some((prefix) => message.startsWith(prefix))) {
     console.error("Cash branch transfer RPC error:", message);
     return NextResponse.json(

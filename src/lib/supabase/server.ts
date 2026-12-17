@@ -1,13 +1,15 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
-import { createClient } from "@supabase/supabase-js";
+import { AuthApiError, createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { getSupabasePublishableKey, getSupabaseUrl } from "@/lib/supabase/config";
 import { isPurchaseProduct } from "@/lib/purchase-product";
+import { createSupabaseServerTransport } from "@/lib/supabase/server-fetch";
 
 export async function createSupabaseServerClient(product?: "cassava" | "dried_cassava") {
   const cookieStore = await cookies();
+  const transport = createSupabaseServerTransport();
 
-  return createServerClient(
+  const client = createServerClient(
     getSupabaseUrl(),
     getSupabasePublishableKey(),
     {
@@ -16,6 +18,7 @@ export async function createSupabaseServerClient(product?: "cassava" | "dried_ca
           return cookieStore.getAll();
         },
         setAll(cookiesToSet: Array<{ name: string; value: string; options: CookieOptions }>) {
+          if (transport.hasRefreshConflict()) return;
           try {
             cookiesToSet.forEach(({ name, value, options }) => {
               cookieStore.set(name, value, options);
@@ -25,9 +28,20 @@ export async function createSupabaseServerClient(product?: "cassava" | "dried_ca
           }
         }
       },
-      ...(product ? { global: { headers: { "X-Lanflow-Product": product } } } : {}),
+      global: { fetch: transport.fetch, ...(product ? { headers: { "X-Lanflow-Product": product } } : {}) },
     }
   );
+  // SDK initialization can replace a refresh conflict with "session missing"
+  // after clearing its in-memory storage. Preserve the original retryable cause.
+  const getClaims = client.auth.getClaims.bind(client.auth);
+  client.auth.getClaims = async (...args) => {
+    const result = await getClaims(...args);
+    if (transport.hasRefreshConflict() && !result.data?.claims?.sub) {
+      return { data: null, error: new AuthApiError("Concurrent session refresh; retry shortly", 409, "conflict") };
+    }
+    return result;
+  };
+  return client;
 }
 
 // undefined means cookie auth; null means an explicitly invalid header.

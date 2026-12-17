@@ -60,6 +60,11 @@ async function getFeed(request: NextRequest) {
     if (/invalid cursor|cursor scope mismatch/i.test(error.message)) {
       return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400 });
     }
+    if (error.code === "57014") {
+      return NextResponse.json({ error: "โหลดรายการรับ-จ่ายไม่สำเร็จ" }, {
+        status: 503, headers: { "Cache-Control": "private, no-store", "Retry-After": "3" },
+      });
+    }
     return NextResponse.json({ error: "โหลดรายการรับ-จ่ายไม่สำเร็จ" }, { status: 500 });
   }
 

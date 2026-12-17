@@ -72,3 +72,11 @@ test("summarizes upstream HTML without writing the full error page to logs", () 
     status: 522,
   });
 });
+
+test("a concurrent refresh conflict is retryable and must not sign the user out", () => {
+  expect(classifyAuthClaimsFailure({
+    claimsError: { name: "AuthApiError", status: 409, code: "conflict",
+      message: "Too many concurrent token refresh requests on the same session or refresh token" },
+    hasUserId: false,
+  })?.status).toBe(503);
+});
