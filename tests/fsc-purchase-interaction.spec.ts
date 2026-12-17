@@ -106,10 +106,15 @@ test("legacy folds FSC settings and preserves all values when switching back bef
   expect(nodes(render()).some(n => n.type === "input" && n.props.name === "fscPromotion")).toBe(false);
   expect(nodes(render()).some(n => n.type === "input" && n.props.type === "checkbox")).toBe(true);
   nodes(render()).find(n => n.type === "input" && n.props.value === "normal").props.onChange();
-  expect(nodes(render()).find(n => n.type === "textarea" && n.props.value === notice.promotion.text)).toBeTruthy();
+  const editor = nodes(render()).find(n => n.type === "textarea" && n.props.value === notice.promotion.text);
+  expect(editor).toBeTruthy();
+  const atLimit = "🌱".repeat(500);
+  editor.props.onChange({ target: { value: atLimit + "🌱" } });
+  expect(nodes(render()).find(n => n.type === "textarea" && n.props.value === atLimit)).toBeTruthy();
   expect(nodes(render()).find(n => n.type === "input" && n.props.type === "number").props.value).toBe(2);
   nodes(render()).find(n => n.type === "form").props.onSubmit({ preventDefault() {} }); await tick(); await tick();
-  expect(posted.notice).toEqual(notice); expect(posted.rate).toBe(2); expect(posted.mode).toBe("normal");
+  expect(posted.notice).toEqual({ ...notice, promotion: { mode: "text", text: atLimit } });
+  expect(posted.rate).toBe(2); expect(posted.mode).toBe("normal");
 });
 test("lost settings responses reconcile every saved field and preserve a conflicting announcement", async () => {
   for (const changedText of ["หมดเขตใหม่", "  \nหมดเขตใหม่ \n"]) {

@@ -9,24 +9,27 @@ function token(expiresAt: number) {
   return [ { alg: "HS256", typ: "JWT" }, { sub: userId, exp: expiresAt, iat: expiresAt - 3600, aud: "authenticated", role: "authenticated" } ]
     .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".") + ".c2lnbmF0dXJl";
 }
-function request(refreshToken = "fixture-refresh") {
+function request(refreshToken = "fixture-refresh", path = "/api/auth/me") {
   const session = { access_token: token(1), refresh_token: refreshToken, expires_at: 1, expires_in: 3600, token_type: "bearer", user };
-  return new NextRequest("https://app.test/api/auth/me", {
+  return new NextRequest(`https://app.test${path}`, {
     headers: { cookie: `sb-project-auth-token=base64-${Buffer.from(JSON.stringify(session)).toString("base64url")}` },
   });
 }
-function fixture(mode?: "initial-conflict" | "invalid-token" | "persistent-conflict") {
+function fixture(mode?: "initial-conflict" | "invalid-token" | "legacy-conflict" | "persistent-conflict" | "user-unavailable") {
   let calls = 0;
   let cookieWrites = 0;
   const active = new Set<string>();
   const fakeFetch: typeof fetch = async (input, init) => {
     if (typeof input !== "string") throw new TypeError("Vercel Edge requires a URL string for this fetch");
     const req = new Request(input, init);
-    if (new URL(req.url).pathname === "/auth/v1/user") return Response.json(user);
+    if (new URL(req.url).pathname === "/auth/v1/user") return mode === "user-unavailable"
+      ? Response.json({ message: "Auth is temporarily unavailable" }, { status: 503 })
+      : Response.json(user);
     if (new URL(req.url).pathname !== "/auth/v1/token") throw new Error("Unexpected network request");
     calls++;
     const { refresh_token: refreshToken } = await req.json();
     if (mode === "invalid-token") return Response.json({ error_code: "refresh_token_not_found", message: "Invalid Refresh Token: Refresh Token Not Found" }, { status: 400 });
+    if (mode === "legacy-conflict") return Response.json({ error_code: "conflict", msg: "Conflict" }, { status: 409 });
     if (mode === "persistent-conflict" || (mode === "initial-conflict" && calls === 1)) return Response.json({ error_code: "conflict", message: "Too many concurrent token refresh requests on the same session or refresh token" }, { status: 409 });
     if (active.has(refreshToken)) return Response.json({ code: "conflict", error_code: "conflict", message: "Too many concurrent token refresh requests on the same session or refresh token" }, { status: 409 });
     active.add(refreshToken);
@@ -78,6 +81,35 @@ test("eight concurrent requests share one refresh and all keep their session coo
   }
 });
 
+test("ordinary POST Request bodies reach fetch without being consumed by refresh detection", async () => {
+  const original = new Request("https://project.supabase.co/rest/v1/items", {
+    method: "POST", body: JSON.stringify({ name: "fixture" }),
+  });
+  const { createSupabaseServerTransport } = loadSourceModule<typeof import("../src/lib/supabase/server-fetch")>(
+    "src/lib/supabase/server-fetch.ts", {}, { fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const forwarded = new Request(input, init);
+      return Response.json(await forwarded.json());
+    }, TextEncoder },
+  );
+  const response = await createSupabaseServerTransport().fetch(original);
+  expect(await response.json()).toEqual({ name: "fixture" });
+});
+
+test("temporary user lookup failure keeps cookies from a successful token rotation", async () => {
+  const f = fixture("user-unavailable");
+  const req = request();
+  const previousCookie = req.cookies.get("sb-project-auth-token")?.value;
+  const result = await f.module.refreshSupabaseSession(req);
+  expect(result.unavailable).toBe(true);
+  expect(result.response.status).toBe(503);
+  expect(f.calls()).toBe(1);
+  expect(req.cookies.get("sb-project-auth-token")?.value).not.toBe(previousCookie);
+  const cookie = result.response.cookies.get("sb-project-auth-token");
+  expect(cookie?.value).toBeTruthy();
+  expect(cookie?.maxAge).not.toBe(0);
+  expect(cookie?.value).toBe(req.cookies.get("sb-project-auth-token")?.value);
+});
+
 test("refreshes for different sessions are never shared", async () => {
   const f = fixture();
   const results = await Promise.all([f.module.refreshSupabaseSession(request("session-a")), f.module.refreshSupabaseSession(request("session-b"))]);
@@ -100,6 +132,27 @@ test("an actually invalid refresh token remains an authoritative rejection", asy
   expect(result.claims).toBeNull();
   expect(result.unavailable).toBe(false);
   expect(result.response.cookies.getAll().some((cookie) => cookie.name === "sb-project-auth-token" && cookie.maxAge === 0)).toBe(true);
+});
+
+test("the protected-page redirect forwards the invalid-session cookie deletion", async () => {
+  const f = fixture("invalid-token");
+  const { middleware } = loadSourceModule<typeof import("../src/middleware")>("src/middleware.ts", {
+    "@/lib/supabase/middleware": f.module,
+  });
+  const response = await middleware(request("fixture-refresh", "/"));
+  expect(response.status).toBe(307);
+  expect(response.headers.get("location")).toBe("https://app.test/login");
+  expect(response.cookies.get("sb-project-auth-token")?.maxAge).toBe(0);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+});
+
+test("GoTrue legacy conflict codes preserve cookies after refresh contention", async () => {
+  const f = fixture("legacy-conflict");
+  const result = await f.module.refreshSupabaseSession(request());
+  expect(result.unavailable).toBe(true);
+  expect(result.response.status).toBe(503);
+  expect(result.response.cookies.getAll()).toEqual([]);
+  expect(f.calls()).toBe(3);
 });
 
 test("persistent cross-instance conflicts return 503 promptly without clearing cookies", async () => {

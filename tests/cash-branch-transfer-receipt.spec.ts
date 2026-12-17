@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  calculateCashDifferences,
   calculateCashTotal,
   parseCashCounts,
 } from "../src/lib/cash-branch-transfer";
@@ -77,12 +76,11 @@ test.describe("cash transfer 80mm receipt", () => {
     })).toBeNull();
   });
 
-  test("derives sent, received, and difference totals from denomination counts", () => {
+  test("derives sent and received totals from denomination counts", () => {
     const received = { ...sent, banknote20: 0, coin5: 2 };
 
     expect(calculateCashTotal(sent)).toBe(123);
     expect(calculateCashTotal(received)).toBe(113);
-    expect(calculateCashDifferences(sent, received)).toMatchObject({ total: -10 });
   });
 
   test("renders pending details with safe 80mm HTML", () => {

@@ -107,6 +107,24 @@ test("FSC notices reject PostgreSQL-incompatible text while preserving Thai, emo
   expect(parseFscNotice(notice)?.headline).toBe(notice.headline.trim());
 });
 
+test("settings GET preserves a database-valid FSC notice with supplementary characters", async () => {
+  const notice = { ...DEFAULT_FSC_NOTICE, promotion: { mode: "text", text: "🌱".repeat(500) } };
+  const query = {
+    select: () => query,
+    eq: () => query,
+    maybeSingle: async () => ({
+      data: { show_fsc_coupon: true, fsc_coupon_revision: 7, rubber_bill_mode: "choice", fsc_rate: 1.5, fsc_notice: notice }, error: null,
+    }),
+  };
+  const api = loadSourceModule<typeof import("../src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route")>(
+    "src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route.ts", {
+      "@/lib/server/auth": { requireSystemManager: async () => ({ ok: true, supabase: { from: () => query } }) },
+    },
+  );
+  const response = await api.GET(new Request("http://localhost"), { params: Promise.resolve({ locationId: branch }) });
+  expect(await response.json()).toEqual({ settings: { enabled: true, revision: 7, mode: "choice", rate: 1.5, notice } });
+});
+
 test("settings route rejects escaped nulls and lone surrogates before the database call", async () => {
   let calls = 0;
   const api = loadSourceModule<typeof import("../src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route")>("src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route.ts", {

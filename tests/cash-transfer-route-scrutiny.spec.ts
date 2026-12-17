@@ -21,6 +21,27 @@ function getDetail(rpc: () => Promise<unknown>) {
 const request = () => new Request(`http://local/cash/${id}`);
 const params = () => ({ params: Promise.resolve({ id }) });
 
+test("cash transfer writes reject oversized streamed JSON without invoking the RPC", async () => {
+  const cases = [
+    ["src/app/api/lanflow/cash-branch-transfers/route.ts", "POST"],
+    ["src/app/api/lanflow/cash-branch-transfers/[id]/route.ts", "PATCH"],
+    ["src/app/api/lanflow/cash-branch-transfers/[id]/receive/route.ts", "POST"],
+    ["src/app/api/lanflow/cash-branch-transfers/delete-requests/[id]/decide/route.ts", "POST"],
+  ] as const;
+  const allow = async () => ({ ok: true, supabase: { rpc: async () => { throw new Error("Must not invoke RPC"); } } });
+  for (const [file, method] of cases) {
+    const route = loadSourceModule<Record<string, (request: Request, context: ReturnType<typeof params>) => Promise<Response>>>(file, {
+      "@/lib/server/auth": { requireAuth: allow, requireSystemManager: allow },
+    });
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new Uint8Array(17 * 1024).fill(32));
+      controller.close();
+    } });
+    const request = new Request("http://local/cash", { method, body: stream, duplex: "half" } as RequestInit);
+    expect((await route[method](request, params())).status, file).toBe(413);
+  }
+});
+
 test("an active cash count returns a retryable business conflict instead of a server error", async () => {
   const { cashTransferErrorResponse } = loadSourceModule<typeof import("../src/lib/server/cash-branch-transfer-response")>(
     "src/lib/server/cash-branch-transfer-response.ts", {},

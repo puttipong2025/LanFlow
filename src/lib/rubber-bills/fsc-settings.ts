@@ -6,9 +6,10 @@ export function parseFscSettings(value: unknown): FscSettings | null {
   if (typeof v.enabled !== "boolean" || !Number.isInteger(v.revision) || v.revision < 0 || v.revision > 2147483647) return null;
   if (v.mode !== undefined && !["legacy", "normal", "choice"].includes(v.mode)) return null;
   if (v.rate !== undefined && (!Number.isFinite(v.rate) || v.rate < 0 || v.rate > 9999 || Math.round(v.rate * 100) / 100 !== v.rate)) return null;
-  if (v.notice !== undefined && !parseFscNotice(v.notice)) return null;
+  const notice = v.notice === undefined ? undefined : parseFscNotice(v.notice);
+  if (notice === null) return null;
   return { enabled: v.enabled, revision: v.revision, ...(v.mode === undefined ? {} : { mode: v.mode }),
-    ...(v.rate === undefined ? {} : { rate: v.rate }), ...(v.notice === undefined ? {} : { notice: parseFscNotice(v.notice)! }) };
+    ...(v.rate === undefined ? {} : { rate: v.rate }), ...(notice === undefined ? {} : { notice }) };
 }
 export function locationFscSettings(row: Record<string, unknown>): FscSettings {
   return parseFscSettings({ enabled: row.show_fsc_coupon ?? false, revision: row.fsc_coupon_revision ?? 0,

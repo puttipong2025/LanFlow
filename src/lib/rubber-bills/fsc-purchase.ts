@@ -1,5 +1,5 @@
 import type { RubberBill } from "@/types";
-import { isPostgresText } from "@/lib/validation/primitives";
+import { isJsonObject, isPostgresText } from "@/lib/validation/primitives";
 
 export type RubberBillMode = "legacy" | "normal" | "choice";
 export function fscPurchaseIssue(value: unknown): { status: number; message: string } | null {
@@ -13,8 +13,10 @@ export function fscPurchaseIssue(value: unknown): { status: number; message: str
     default: return null;
   }
 }
-export type FscPromotion = { mode: "calculate" | "text" | "hidden"; text: string };
+type FscPromotion = { mode: "calculate" | "text" | "hidden"; text: string };
 export type FscNotice = { headline: string; intro: string; documents: string; note: string; deadline: string; promotion?: FscPromotion };
+export const FSC_NOTICE_LIMITS = { headline: 120, intro: 120, documents: 1800, note: 200, deadline: 160 };
+export const FSC_PROMOTION_TEXT_LIMIT = 500;
 export const DEFAULT_FSC_NOTICE = {
   headline: "สมัครสมาชิกโครงการ\nยางมาตรฐาน FSC",
   intro: "เตรียมเอกสาร สมัครสมาชิก FSC",
@@ -26,18 +28,24 @@ export type FscPurchase = {
   basePrice: number; rate: number; price: number; settingsRevision: number; notice: FscNotice;
 };
 export function parseFscNotice(value: unknown): FscNotice | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as FscNotice;
-  const limits = { headline: 120, intro: 120, documents: 1800, note: 200, deadline: 160 };
-  const p = v.promotion;
-  if (p !== undefined && (!p || typeof p !== "object" || Array.isArray(p)
-    || !["calculate", "text", "hidden"].includes(p.mode) || typeof p.text !== "string"
-    || !isPostgresText(p.text) || p.text.length > 500 || (p.mode === "text" && !p.text.trim()))) return null;
-  return Object.entries(limits).every(([key, max]) => {
-    const text = v[key as keyof FscNotice];
-    return typeof text === "string" && isPostgresText(text) && text.trim().length > 0 && text.length <= max;
-  }) ? { ...Object.fromEntries(Object.keys(limits).map(key => [key, (v[key as keyof typeof limits]).trim()])),
-    ...(p === undefined ? {} : { promotion: { mode: p.mode, text: p.text.trim() } }) } as FscNotice : null;
+  if (!isJsonObject(value)) return null;
+  const notice = {} as FscNotice;
+  for (const key of Object.keys(FSC_NOTICE_LIMITS) as (keyof typeof FSC_NOTICE_LIMITS)[]) {
+    const text = value[key];
+    if (typeof text !== "string" || !isPostgresText(text)) return null;
+    const trimmed = text.trim();
+    if (!trimmed || [...trimmed].length > FSC_NOTICE_LIMITS[key]) return null;
+    notice[key] = trimmed;
+  }
+  if (value.promotion === undefined) return notice;
+  if (!isJsonObject(value.promotion)) return null;
+  const { mode, text } = value.promotion;
+  if (mode !== "calculate" && mode !== "text" && mode !== "hidden") return null;
+  if (typeof text !== "string" || !isPostgresText(text) || [...text].length > FSC_PROMOTION_TEXT_LIMIT) return null;
+  const trimmed = text.trim();
+  if (mode === "text" && !trimmed) return null;
+  notice.promotion = { mode, text: trimmed };
+  return notice;
 }
 export function parseFscPurchase(value: unknown): FscPurchase | null {
   if (!value || typeof value !== "object") return null;

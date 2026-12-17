@@ -78,19 +78,6 @@ export function calculateCashTotal(counts: CashDenominationCounts | null) {
     : 0;
 }
 
-export function calculateCashDifferences(
-  sent: CashDenominationCounts,
-  received: CashDenominationCounts,
-) {
-  const byDenomination = Object.fromEntries(
-    CASH_DENOMINATIONS.map(([key]) => [key, received[key] - sent[key]]),
-  ) as CashDenominationCounts;
-  return {
-    byDenomination,
-    total: calculateCashTotal(received) - calculateCashTotal(sent),
-  };
-}
-
 export function cashTransferStatusLabel(status: CashBranchTransferStatus, differenceTotal: number | null) {
   if (status === "pending_receipt") return "รอรับเงิน";
   return differenceTotal

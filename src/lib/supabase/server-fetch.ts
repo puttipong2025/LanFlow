@@ -7,22 +7,29 @@ const refreshes = new Map<string, Promise<Response>>();
 async function isRefreshConflict(response: Response) {
   if (response.status !== 409) return false;
   const body = await response.clone().json().catch(() => null);
-  return isAuthRefreshConflict({ ...body, status: response.status });
+  return isAuthRefreshConflict({
+    status: response.status,
+    code: body?.code ?? body?.error_code,
+    message: body?.msg ?? body?.message,
+  });
 }
 
 async function refresh(url: string, options: RequestInit) {
-  for (const waitMs of [0, 100, 250]) {
-    if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
-    const response = await fetch(url, options);
-    if (!await isRefreshConflict(response) || waitMs === 250) return response;
+  let response = await fetch(url, options);
+  for (const waitMs of [100, 250]) {
+    if (!await isRefreshConflict(response)) return response;
     await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    response = await fetch(url, options);
   }
-  throw new Error("Unreachable refresh state");
+  return response;
 }
 
-function isRefreshRequest(request: Request) {
-  const url = new URL(request.url);
-  return request.method === "POST" && url.pathname.endsWith("/auth/v1/token")
+function isRefreshRequest(input: RequestInfo | URL, init?: RequestInit) {
+  const method = init?.method ?? (typeof input !== "string" && "method" in input ? input.method : "GET");
+  if (method.toUpperCase() !== "POST") return false;
+  const url = new URL(typeof input === "string" ? input : "url" in input ? input.url : input.href);
+  return url.pathname.endsWith("/auth/v1/token")
     && url.searchParams.get("grant_type") === "refresh_token";
 }
 
@@ -62,8 +69,10 @@ export function createSupabaseServerTransport() {
     // cookie updates or authentication for a different request/session.
     hasRefreshConflict: () => refreshConflict,
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      // Constructing from a Request transfers its body. Inspect metadata first
+      // so ordinary requests reach fetch with their original body untouched.
+      if (!isRefreshRequest(input, init)) return fetch(input, init);
       const request = new Request(input, init);
-      if (!isRefreshRequest(request)) return fetch(input, init);
       const response = await refreshSession(request, !init?.signal && !(input instanceof Request));
       refreshConflict = await isRefreshConflict(response);
       return response;

@@ -38,9 +38,11 @@ export async function refreshSupabaseSession(request: NextRequest) {
     hasUserId: Boolean(data?.claims?.sub),
   });
   if (failure?.status === 503) {
+    const unavailableResponse = NextResponse.json({ error: failure.message }, { status: 503,
+      headers: { "Cache-Control": "private, no-store", "Retry-After": "3" } });
+    response.cookies.getAll().forEach(cookie => unavailableResponse.cookies.set(cookie));
     return {
-      response: NextResponse.json({ error: failure.message }, { status: 503,
-        headers: { "Cache-Control": "private, no-store", "Retry-After": "3" } }),
+      response: unavailableResponse,
       claims: null,
       unavailable: true,
     };

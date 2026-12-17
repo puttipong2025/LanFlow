@@ -3,6 +3,7 @@ import { calculateCashTotal, isCashDenominationCounts } from "@/lib/cash-branch-
 import { mapCashBranchTransferDetail } from "@/lib/cash-branch-transfer-detail";
 import { requireAuth } from "@/lib/server/auth";
 import { cashTransferErrorResponse } from "@/lib/server/cash-branch-transfer-response";
+import { readCashTransferBody } from "@/lib/server/cash-branch-transfer-request";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
 import { isPostgresText } from "@/lib/validation/primitives";
 
@@ -59,10 +60,11 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (!result.ok) return result.response;
   const { id } = await params;
   if (!isUuid(id)) return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
-  const payload: unknown = await request.json().catch(() => null);
+  const body = await readCashTransferBody(request, "ข้อมูลไม่ถูกต้อง");
+  if (!body.ok) return body.response;
+  const { payload } = body;
   if (
-    !isJsonObject(payload)
-    || !isUuid(payload.targetLocationId)
+    !isUuid(payload.targetLocationId)
     || (payload.note != null && (typeof payload.note !== "string" || !isPostgresText(payload.note)))
     || !isCashDenominationCounts(payload.sent)
     || calculateCashTotal(payload.sent) <= 0

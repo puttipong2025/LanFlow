@@ -5,6 +5,7 @@ import {
   type AuthTokenPayload,
 } from "@/lib/server/auth";
 import { cashTransferErrorResponse } from "@/lib/server/cash-branch-transfer-response";
+import { readCashTransferBody } from "@/lib/server/cash-branch-transfer-request";
 import { calculateCashTotal, isCashDenominationCounts, isCashBranchTransferPendingSummary } from "@/lib/cash-branch-transfer";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
 import { isPostgresText } from "@/lib/validation/primitives";
@@ -43,10 +44,11 @@ export async function GET(request: NextRequest) {
 export async function POST(request: Request) {
   const result = await requireAuth(request);
   if (!result.ok) return result.response;
-  const payload: unknown = await request.json().catch(() => null);
+  const body = await readCashTransferBody(request, "ข้อมูลไม่ถูกต้อง");
+  if (!body.ok) return body.response;
+  const { payload } = body;
   if (
-    !isJsonObject(payload)
-    || !isUuid(payload.sourceLocationId)
+    !isUuid(payload.sourceLocationId)
     || !isUuid(payload.targetLocationId)
     || (payload.id != null && !isUuid(payload.id))
     || (payload.clientTempId != null && (

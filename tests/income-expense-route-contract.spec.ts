@@ -104,6 +104,21 @@ test("feed statement timeouts are retryable and never expose database diagnostic
   expect(await response.json()).toEqual({ error: "โหลดรายการรับ-จ่ายไม่สำเร็จ" });
 });
 
+test("feed rejects search text PostgreSQL cannot store before calling the RPC", async () => {
+  let calls = 0;
+  const dependencies = routeDependencies(null);
+  dependencies["@/lib/server/auth"].requireAuth = async () => ({
+    ok: true, auth: { sub: "user-1", role: "super_admin", locationIds: [locationId] },
+    supabase: { rpc: async () => { calls++; return { data: null, error: { code: "22P05", message: "unsupported Unicode escape sequence" } }; } },
+  });
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/feed/route")>(
+    "src/app/api/lanflow/income-expense/feed/route.ts", dependencies,
+  );
+  const url = new URL(`http://local/feed?locationId=${locationId}&search=before%00after`);
+  expect((await route.GET({ nextUrl: url } as never)).status).toBe(400);
+  expect(calls).toBe(0);
+});
+
 test("income/expense sync rejects malformed mutation identity before the RPC", async () => {
   let rpcCalls = 0;
   const dependencies = routeDependencies(null);

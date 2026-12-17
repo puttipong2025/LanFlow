@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isCashDenominationCounts } from "@/lib/cash-branch-transfer";
 import { requireAuth } from "@/lib/server/auth";
 import { cashTransferErrorResponse } from "@/lib/server/cash-branch-transfer-response";
+import { readCashTransferBody } from "@/lib/server/cash-branch-transfer-request";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -9,11 +10,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (!result.ok) return result.response;
   const { id } = await params;
   if (!isUuid(id)) return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
-  const payload: unknown = await request.json().catch(() => null);
-  if (
-    !isJsonObject(payload)
-    || !isCashDenominationCounts(payload.received)
-  ) {
+  const body = await readCashTransferBody(request, "ข้อมูลไม่ถูกต้อง");
+  if (!body.ok) return body.response;
+  const { payload } = body;
+  if (!isCashDenominationCounts(payload.received)) {
     return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
   }
   try {

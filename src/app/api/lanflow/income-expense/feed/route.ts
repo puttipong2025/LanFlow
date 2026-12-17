@@ -4,10 +4,10 @@ import {
   isIncomeExpenseFeedPayload,
   type IncomeExpenseServerFeedMode,
 } from "@/lib/income-expense/contracts";
+import { isPostgresText, isUuid } from "@/lib/validation/primitives";
 
 export const dynamic = "force-dynamic";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MODES = new Set<IncomeExpenseServerFeedMode>(["latest", "pending_approval"]);
 
 function isFeedMode(value: string): value is IncomeExpenseServerFeedMode {
@@ -34,11 +34,12 @@ async function getFeed(request: NextRequest) {
   const search = normalizeSearch(request.nextUrl.searchParams.get("search"));
   const cursor = request.nextUrl.searchParams.get("cursor");
 
-  if (!rawLocationId || !UUID.test(rawLocationId)) {
+  if (!isUuid(rawLocationId)) {
     return NextResponse.json({ error: "พารามิเตอร์ feed ไม่ถูกต้อง" }, { status: 400 });
   }
   const locationId = rawLocationId.toLowerCase();
-  if (!isFeedMode(mode) || search.length > 200 || (cursor?.length ?? 0) > 4096) {
+  if (!isFeedMode(mode) || search.length > 200 || !isPostgresText(search)
+    || (cursor?.length ?? 0) > 4096 || (cursor !== null && !isPostgresText(cursor))) {
     return NextResponse.json({ error: "พารามิเตอร์ feed ไม่ถูกต้อง" }, { status: 400 });
   }
   if (!hasSystemManagerAccess(result.auth) && !result.auth.locationIds.includes(locationId)) {

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSystemManager } from "@/lib/server/auth";
 import { cashTransferErrorResponse } from "@/lib/server/cash-branch-transfer-response";
-import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
+import { readCashTransferBody } from "@/lib/server/cash-branch-transfer-request";
+import { isUuid } from "@/lib/server/management-route-error";
 import { isMatchingApprovalDecision } from "@/lib/income-expense/approval-decision-response";
 import { isPostgresText } from "@/lib/validation/primitives";
 
@@ -14,11 +15,12 @@ export async function POST(
     if (!manager.ok) return manager.response;
 
     const { id } = await params;
-    const body: unknown = await request.json().catch(() => null);
+    if (!isUuid(id)) return NextResponse.json({ error: "ข้อมูลคำตัดสินไม่ถูกต้อง" }, { status: 400 });
+    const input = await readCashTransferBody(request, "ข้อมูลคำตัดสินไม่ถูกต้อง");
+    if (!input.ok) return input.response;
+    const { payload: body } = input;
     if (
-      !isUuid(id)
-      || !isJsonObject(body)
-      || (body.decision !== "approved" && body.decision !== "rejected")
+      (body.decision !== "approved" && body.decision !== "rejected")
       || (body.comment != null && (typeof body.comment !== "string" || !isPostgresText(body.comment)))
     ) {
       return NextResponse.json({ error: "ข้อมูลคำตัดสินไม่ถูกต้อง" }, { status: 400 });

@@ -19,7 +19,10 @@ export async function middleware(request: NextRequest) {
     !claims &&
     !pathname.startsWith("/api/")
   ) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    const redirect = NextResponse.redirect(new URL("/login", request.url));
+    response.cookies.getAll().forEach(cookie => redirect.cookies.set(cookie));
+    redirect.headers.set("Cache-Control", "private, no-store");
+    return redirect;
   }
 
   const purchaseRoute = /^\/api\/lanflow\/(cassava|dried-cassava)-(bills|exports)(\/|$)/.exec(pathname);

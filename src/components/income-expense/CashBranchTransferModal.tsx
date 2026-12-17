@@ -9,7 +9,6 @@ import {
   CASH_DENOMINATIONS,
   buildCashTransferCreatePayload,
   buildCashTransferUpdatePayload,
-  calculateCashDifferences,
   calculateCashTotal,
   cashTransferStatusLabel,
   cashCountValues,
@@ -158,7 +157,7 @@ export function CashBranchTransferCreateModal({ location, transfer, online, mode
 }
 
 export function CashBranchTransferReceiveModal({ transfer, online, onReceive, onClose }: { transfer: CashBranchTransfer; online: boolean; onReceive: (counts: CashDenominationCounts) => Promise<unknown>; onClose: () => void }) {
-  const [counts, setCounts] = useState(() => cashCountValues(transfer.sent)); const [countsLocked, setCountsLocked] = useState(true); const [saving, setSaving] = useState(false); const countFieldsRef = useRef<HTMLDivElement>(null); const parsed = useMemo(() => parseCashCounts(counts), [counts]); const received = calculateCashTotal(parsed); const difference = parsed ? calculateCashDifferences(transfer.sent, parsed).total : null;
+  const [counts, setCounts] = useState(() => cashCountValues(transfer.sent)); const [countsLocked, setCountsLocked] = useState(true); const [saving, setSaving] = useState(false); const countFieldsRef = useRef<HTMLDivElement>(null); const parsed = useMemo(() => parseCashCounts(counts), [counts]); const received = calculateCashTotal(parsed); const difference = parsed ? received - calculateCashTotal(transfer.sent) : null;
   const savingRef = useRef(false);
   const unlockCounts = () => {
     if (!countsLocked) return;
