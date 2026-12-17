@@ -20,6 +20,7 @@ function fixture(mode?: "initial-conflict" | "invalid-token" | "persistent-confl
   let cookieWrites = 0;
   const active = new Set<string>();
   const fakeFetch: typeof fetch = async (input, init) => {
+    if (typeof input !== "string") throw new TypeError("Vercel Edge requires a URL string for this fetch");
     const req = new Request(input, init);
     if (new URL(req.url).pathname === "/auth/v1/user") return Response.json(user);
     if (new URL(req.url).pathname !== "/auth/v1/token") throw new Error("Unexpected network request");
@@ -44,6 +45,27 @@ function fixture(mode?: "initial-conflict" | "invalid-token" | "persistent-confl
   const server = loadSourceModule<typeof import("../src/lib/supabase/server")>("src/lib/supabase/server.ts", dependencies, globals);
   return { module, server, calls: () => calls, cookieWrites: () => cookieWrites };
 }
+
+test("refresh sends the Vercel Edge fetch bridge a URL string and intact request options", async () => {
+  const url = "https://project.supabase.co/auth/v1/token?grant_type=refresh_token";
+  const body = JSON.stringify({ refresh_token: "edge-fixture" });
+  const bridgeFetch: typeof fetch = async (input, options) => {
+    if (typeof input !== "string") throw new TypeError("Invalid URL: [object Request]");
+    expect(input).toBe(url);
+    expect(options?.method).toBe("POST");
+    expect(new Headers(options?.headers).get("apikey")).toBe("fixture-key");
+    expect(options?.body).toBe(body);
+    expect(options?.signal).toBeDefined();
+    return Response.json({ accepted: true });
+  };
+  const { createSupabaseServerTransport } = loadSourceModule<typeof import("../src/lib/supabase/server-fetch")>(
+    "src/lib/supabase/server-fetch.ts", {}, { fetch: bridgeFetch, TextEncoder },
+  );
+  const response = await createSupabaseServerTransport().fetch(url, {
+    method: "POST", headers: { apikey: "fixture-key", "Content-Type": "application/json" }, body,
+  });
+  expect(await response.json()).toEqual({ accepted: true });
+});
 
 test("eight concurrent requests share one refresh and all keep their session cookies", async () => {
   const f = fixture();

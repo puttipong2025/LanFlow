@@ -10,10 +10,10 @@ async function isRefreshConflict(response: Response) {
   return isAuthRefreshConflict({ ...body, status: response.status });
 }
 
-async function refresh(request: Request) {
+async function refresh(url: string, options: RequestInit) {
   for (const waitMs of [0, 100, 250]) {
     if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
-    const response = await fetch(request.clone());
+    const response = await fetch(url, options);
     if (!await isRefreshConflict(response) || waitMs === 250) return response;
     await response.body?.cancel();
   }
@@ -26,20 +26,29 @@ function isRefreshRequest(request: Request) {
     && url.searchParams.get("grant_type") === "refresh_token";
 }
 
-async function serverFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const request = new Request(input, init);
-  if (!isRefreshRequest(request)) return fetch(input, init);
-
-  const body = await request.clone().json().catch(() => null);
-  if (typeof body?.refresh_token !== "string" || init?.signal || input instanceof Request) return refresh(request);
+async function refreshSession(request: Request, canShare: boolean): Promise<Response> {
+  const body = await request.text();
+  // Vercel Edge can run fetch in a different realm from the incoming Request.
+  // Pass an explicit URL and replayable JSON body through that bridge.
+  const options: RequestInit = {
+    method: request.method,
+    headers: Object.fromEntries(request.headers),
+    body,
+    signal: request.signal,
+    redirect: request.redirect,
+  };
+  let refreshToken: unknown;
+  try { refreshToken = JSON.parse(body)?.refresh_token; } catch { /* Let Auth reject malformed JSON. */ }
+  if (!canShare || typeof refreshToken !== "string") return refresh(request.url, options);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
-    request.url, request.headers.get("apikey"), request.headers.get("authorization"), body.refresh_token,
+    request.url, request.headers.get("apikey"), request.headers.get("authorization"), refreshToken,
   ])));
   const key = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   let pending = refreshes.get(key);
   if (!pending) {
-    if (refreshes.size >= 256) return refresh(request);
-    pending = refresh(new Request(request, { signal: AbortSignal.timeout(8_000) }))
+    const boundedOptions = { ...options, signal: AbortSignal.timeout(8_000) };
+    if (refreshes.size >= 256) return refresh(request.url, boundedOptions);
+    pending = refresh(request.url, boundedOptions)
       .finally(() => { refreshes.delete(key); });
     refreshes.set(key, pending);
   }
@@ -53,8 +62,10 @@ export function createSupabaseServerTransport() {
     // cookie updates or authentication for a different request/session.
     hasRefreshConflict: () => refreshConflict,
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-      const response = await serverFetch(input, init);
-      if (isRefreshRequest(new Request(input, init))) refreshConflict = await isRefreshConflict(response);
+      const request = new Request(input, init);
+      if (!isRefreshRequest(request)) return fetch(input, init);
+      const response = await refreshSession(request, !init?.signal && !(input instanceof Request));
+      refreshConflict = await isRefreshConflict(response);
       return response;
     },
   };

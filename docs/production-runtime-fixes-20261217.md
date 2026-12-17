@@ -114,10 +114,15 @@ and `f80d5005` (FSC) were pushed together to `main`.
   production build and bundle checks (318.6 / 320.0 kB). Combined FSC/feed SQL
   tests passed 74 assertions. Browser checks found no overflow at 600, 601, 640
   and 800 px and generated all four receipt PDF variants.
-- Initial combined Vercel Production deployment
-  `dpl_57AQUFDovDdHsJ1gw2AyNsLquhVV` is Ready and serves
-  `https://lan-flow-alpha.vercel.app`. Login and Service Worker return 200;
-  unauthenticated `/api/auth/me` returns JSON 401.
+- The initial combined Vercel deployment reached Ready and passed anonymous
+  HTTP checks. Later traffic exposed `ERR_INVALID_URL` during session renewal.
+  The Vercel Edge fetch bridge treated the forwarded `Request` as a string.
+  Its repeated failures caused 504 responses on the protected page, and Vercel
+  was temporarily rolled back to `7cc7edd5`.
+- The Edge fix sends the URL and fetch options explicitly. The regression test
+  reproduces the failure with a fetch bridge that rejects `Request` objects.
+  Verify the expired-cookie path on the staged Production deployment before
+  promoting it, then repeat the check on the public domain.
 - All six Cron jobs have recent successful runs, 36 Dashboard snapshots are
   ready with zero failures, and a queued job observed during release drained;
   the follow-up showed no backlog and three recently completed jobs.
@@ -128,5 +133,4 @@ and the combined verification logs. Cloud verification uses existing identities
 and read-only transactions; no Production fixture or settings write was used.
 The paused Singapore-region planning files were left outside this release.
 Recovery for the SQL change is a forward migration restoring the saved function
-bodies. A later documentation-only commit may supersede the initial deployment
-revision without changing the tested application or migrations.
+bodies.
