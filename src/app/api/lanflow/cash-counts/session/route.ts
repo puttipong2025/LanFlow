@@ -49,7 +49,14 @@ export async function DELETE(request: Request) {
     if (!isUuid(body?.sessionId)) return cashCountErrorResponse("กรุณาระบุช่วงตรวจนับ");
     const { data, error } = await result.supabase.rpc("cancel_cash_count_session", { p_session_id: body.sessionId });
     if (error) return cashCountDatabaseErrorResponse(error);
-    after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
+    const sessionId = body.sessionId;
+    try {
+      after(async () => {
+        const { drainRubberQueueAfterCashSession } = await import("@/lib/server/rubber-queue-immediate");
+        await drainRubberQueueAfterCashSession(result.supabase, sessionId);
+      });
+      after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
+    } catch { /* Cancellation is committed; cron retains queued-work recovery. */ }
     return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
   } catch {
     return cashCountUnavailableResponse();

@@ -2,6 +2,9 @@
 
 import { abortableFetch } from "@/lib/network-abort";
 import { CASH_COUNT_OVERDUE_CODE } from "@/lib/cash-count-lock";
+import { createScopedSingleFlight } from "@/lib/scoped-single-flight";
+
+const sessionChecks = createScopedSingleFlight();
 
 export class ApiResponseError extends Error {
   constructor(
@@ -55,9 +58,12 @@ export async function assertApiResponse(response: Response): Promise<void> {
 /** Revalidate before touching a persisted queue, including on reconnect. */
 export async function canSyncCurrentSession(ownerUserId: string, locationId?: string, options?: { background?: boolean }): Promise<boolean> {
   try {
-    const response = await authFetch("/api/auth/me", { cache: "no-store", signal: AbortSignal.timeout(8_000) }, options);
-    if (!response.ok) return false;
-    const data = await response.json();
+    // Share only overlapping requests. No cached authorization survives a reply.
+    const data = await sessionChecks(`${ownerUserId}:${options?.background === true}`, async () => {
+      const response = await authFetch("/api/auth/me", { cache: "no-store", signal: AbortSignal.timeout(8_000) }, options);
+      return response.ok ? response.json() : null;
+    });
+    if (!data) return false;
     return data.profile?.id === ownerUserId && ["admin", "super_admin"].includes(data.profile?.role)
       && (!locationId || data.profile?.locationIds?.includes(locationId) === true);
   } catch { return false; }

@@ -63,6 +63,7 @@ test("lock parser rejects missing or ambiguous permission and time data", () => 
 });
 test("lock endpoint preserves role denial, validates scope and hides transport diagnostics", async () => {
   const route = loadSourceModule<{ GET: (r: NextRequest) => Promise<Response>; POST: (r: Request) => Promise<Response> }>("src/app/api/lanflow/cash-counts/lock/route.ts", {
+    "@/lib/server/rubber-queue-immediate": { drainRubberQueueAfterUnlock: async () => {} },
     "@/lib/server/auth": {
       requireSystemManager: async () => ({ ok: false, response: NextResponse.json({ error: "denied" }, { status: 403 }) }),
       requireAuth: async () => ({ ok: true, supabase: { rpc: async () => { throw new Error("private diagnostic"); } } }),
@@ -74,6 +75,88 @@ test("lock endpoint preserves role denial, validates scope and hides transport d
   expect(response.status).toBe(503); expect(response.headers.get("Cache-Control")).toContain("no-store");
   expect(JSON.stringify(await response.json())).not.toContain("private");
 });
+
+function lockRoute(data: unknown, error: { code: string; message: string } | null = null) {
+  const calls: string[] = [];
+  const auth = async () => ({
+    ok: true,
+    supabase: { rpc: async (name: string) => { calls.push(name); return { data, error }; } },
+  });
+  const route = loadSourceModule<typeof import("../../src/app/api/lanflow/cash-counts/lock/route")>(
+    "src/app/api/lanflow/cash-counts/lock/route.ts",
+    { "@/lib/server/auth": { requireAuth: auth, requireSystemManager: auth },
+      "next/server": { NextResponse, NextRequest, after: () => {} },
+      "@/lib/server/rubber-queue-immediate": { drainRubberQueueAfterUnlock: async () => {} } },
+  );
+  return { route, calls };
+}
+
+const lockUrl = "http://localhost/api/lanflow/cash-counts/lock";
+const unlockRequest = (body: unknown) => new Request(lockUrl, { method: "POST", body: JSON.stringify(body) });
+
+test("unlock returns before its bounded queue drain and rejects invalid bodies without scheduling work", async () => {
+  const tasks: Array<() => Promise<void>> = [];
+  const drained: string[] = [];
+  const route = loadSourceModule<typeof import("../../src/app/api/lanflow/cash-counts/lock/route")>(
+    "src/app/api/lanflow/cash-counts/lock/route.ts", {
+      "next/server": { NextRequest, NextResponse, after: (task: () => Promise<void>) => tasks.push(task) },
+      "@/lib/server/auth": { requireSystemManager: async () => ({ ok: true, supabase: { rpc: async () =>
+        ({ data: { serverNow: "2026-12-17T00:00:00Z", states: [] }, error: null }) } }) },
+      "@/lib/server/rubber-queue-immediate": { drainRubberQueueAfterUnlock: async (location: string) => { drained.push(location); } },
+    });
+  expect((await route.POST(unlockRequest({ locationId: "invalid" }))).status).toBe(400);
+  expect(tasks).toHaveLength(0);
+  expect((await route.POST(unlockRequest({ locationId: id }))).status).toBe(200);
+  expect(drained).toEqual([]);
+  await tasks[0]();
+  expect(drained).toEqual([id]);
+});
+
+test("lock reads and unlocks accept an empty state list but reject a missing RPC result", async () => {
+  const payload = { serverNow: "2026-10-27T02:00:00Z", states: [] };
+  const good = lockRoute(payload);
+  for (const response of [await good.route.GET(new NextRequest(lockUrl)), await good.route.POST(unlockRequest({ locationId: id }))]) {
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(payload);
+  }
+  const bad = lockRoute(null);
+  for (const response of [await bad.route.GET(new NextRequest(lockUrl)), await bad.route.POST(unlockRequest({ locationId: id }))]) {
+    expect.soft(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  }
+});
+
+test("oversized unlock bodies never reach the write RPC, even without Content-Length", async () => {
+  const { route, calls } = lockRoute({ serverNow: "2026-10-27T02:00:00Z", states: [] });
+  const response = await route.POST(unlockRequest({ locationId: id, padding: "x".repeat(4096) }));
+  expect.soft(response.status).toBe(413);
+  expect.soft(calls).toEqual([]);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+
+  const invalidUtf8 = new Request(lockUrl, { method: "POST", body: Buffer.concat([
+    Buffer.from(`{"locationId":"${id}","padding":"`),
+    Buffer.from([0xff]),
+    Buffer.from('"}'),
+  ]) });
+  expect((await route.POST(invalidUtf8)).status).toBe(400);
+  expect(calls).toEqual([]);
+});
+
+test("lock RPC permission SQLSTATE remains forbidden without exposing diagnostic details", async () => {
+  for (const { code, message, status } of [
+    { code: "42501", message: "private policy diagnostic", status: 403 },
+    { code: "P0001", message: "ไม่มีสิทธิ์ปลดล็อกสาขา: private diagnostic", status: 403 },
+    { code: "XX000", message: "private transport diagnostic", status: 503 },
+  ]) {
+    const { route } = lockRoute(null, { code, message });
+    for (const response of [await route.GET(new NextRequest(lockUrl)), await route.POST(unlockRequest({ locationId: id }))]) {
+      expect(response.status).toBe(status);
+      expect(await response.text()).not.toContain("private");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+  }
+});
+
 test("legacy settings omissions are forwarded as null, explicit false is retained", async () => {
   const calls: Array<Record<string, unknown>> = [];
   const route = loadSourceModule<{ POST: (r: Request) => Promise<Response> }>("src/app/api/lanflow/cash-count-alert/groups/route.ts", {

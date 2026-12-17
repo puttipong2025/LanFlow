@@ -1,9 +1,12 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
+-- Use a known actor even when the test database has no seeded super admin.
+update public.profiles set role='admin' where role='super_admin';
 insert into public.profiles(id,phone,name,role,can_access_super_admin_features) values
  ('cc260000-0000-4000-8000-000000000001','0899926011','Lock manager','admin',true),
- ('cc260000-0000-4000-8000-000000000002','0899926012','Lock admin','admin',false);
+ ('cc260000-0000-4000-8000-000000000002','0899926012','Lock admin','admin',false),
+ ('cc260000-0000-4000-8000-000000000003','0899926013','Lock super admin','super_admin',false);
 insert into public.locations(id,name,code) values
  ('cc260000-0000-4000-8000-000000000011','Lock A','CCLA26'),
  ('cc260000-0000-4000-8000-000000000012','Lock B','CCLB26');
@@ -56,7 +59,7 @@ select extensions.throws_like($$select public.unlock_cash_count_overdue('cc26000
 select extensions.throws_like($$select public.get_cash_count_overdue_status('cc260000-0000-4000-8000-000000000012')$$,'%ไม่มีสิทธิ์%','cannot inspect unassigned branch');
 select extensions.is((public.get_cash_count_overdue_status()->'states'->0->>'canUnlock')::boolean,false,'ordinary admin receives contact-only status');
 select extensions.ok(not (public.get_cash_count_overdue_status()->'states'->0->'contacts' @> '[{"id":"cc260000-0000-4000-8000-000000000002"}]'::jsonb),'contact list excludes ordinary admin');
-select set_config('request.jwt.claim.sub',(select id::text from public.profiles where role='super_admin'),true);
+select set_config('request.jwt.claim.sub','cc260000-0000-4000-8000-000000000003',true);
 select public.unlock_cash_count_overdue('cc260000-0000-4000-8000-000000000011');
 select extensions.is((select unlocked_by_user_id from public.cash_count_alert_members where group_id=(select id from lock_group)),auth.uid(),'super admin can unlock');
 select public.save_cash_count_alert_group((select id from lock_group),array['cc260000-0000-4000-8000-000000000011']::uuid[],1,false,null,null);

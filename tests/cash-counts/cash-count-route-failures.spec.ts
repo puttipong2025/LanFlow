@@ -5,6 +5,44 @@ import { CashCountInputError, cashCountErrorResponse, cashCountUnavailableRespon
 
 const id = "cc310000-0000-4000-8000-000000000001";
 const counts = { "1000": 0, "500": 0, "100": 0, "50": 0, "20": 0, "10": 0, "5": 0, "2": 0, "1": 0 };
+
+for (const operation of ["unlock", "submit", "cancel"] as const) {
+  for (const mode of ["normal", "after-unavailable", "rpc-failure"] as const) {
+    test(`${operation} preserves the committed result when background registration is ${mode}`, async () => {
+      let writes = 0, scheduled = 0;
+      const data = operation === "unlock" ? { serverNow: "2026-12-18T00:00:00Z", states: [] } : { id };
+      const auth = async () => ({ ok: true, auth: { sub: id, locationIds: [id] }, supabase: {
+        rpc: async () => {
+          if (mode === "rpc-failure") return { data: null, error: { code: "XX000", message: "private write failure" } };
+          writes++;
+          return { data, error: null };
+        },
+      } });
+      const file = operation === "unlock" ? "src/app/api/lanflow/cash-counts/lock/route.ts"
+        : operation === "submit" ? "src/app/api/lanflow/cash-counts/route.ts" : "src/app/api/lanflow/cash-counts/session/route.ts";
+      const route = loadSourceModule<Record<string, (request: Request) => Promise<Response>>>(file, {
+        "next/server": { NextResponse, NextRequest, after: () => {
+          if (mode === "after-unavailable") throw new Error("after(): waitUntil is not available");
+          scheduled++;
+        } },
+        "@/lib/server/auth": { requireAuth: auth, requireSystemManager: auth },
+        "@/lib/server/submit-cash-count": {},
+        "@/lib/server/cash-count-evidence-cleanup": {},
+        "@/lib/server/rubber-queue-immediate": { drainRubberQueueAfterUnlock: async () => {} },
+      });
+      const response = await route[operation === "cancel" ? "DELETE" : "POST"](new Request("http://localhost", {
+        method: operation === "cancel" ? "DELETE" : "POST",
+        body: JSON.stringify(operation === "unlock" ? { locationId: id } : { sessionId: id, actualCounts: counts }),
+        headers: { "Content-Type": "application/json" },
+      }));
+      expect(writes).toBe(mode === "rpc-failure" ? 0 : 1);
+      expect(response.status).toBe(mode === "rpc-failure" ? 503 : operation === "submit" ? 201 : 200);
+      if (mode !== "rpc-failure") expect(await response.json()).toEqual(data);
+      expect(scheduled).toBe(mode === "normal" ? operation === "unlock" ? 1 : 2 : 0);
+    });
+  }
+}
+
 const brokenAuth = async () => ({ ok: true, auth: { sub: id }, supabase: {
   rpc: async () => { throw new Error("private database connection diagnostic"); },
 } });
@@ -205,7 +243,7 @@ test("successful submission does not wait for remote unused-file cleanup", async
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(cleanupStarted).toBe(false);
   expect((await response).status).toBe(201);
-  expect(tasks).toHaveLength(1);
+  expect(tasks).toHaveLength(2);
 });
 
 test("image 404 still means a genuinely missing count", async () => {

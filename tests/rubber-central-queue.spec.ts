@@ -14,6 +14,8 @@ import { invalidateMoneyFlowLocation } from "../src/lib/money-flow/invalidation"
 import { moneyFlowQueryKeys } from "../src/lib/money-flow/query-keys";
 import { parseFscSettings } from "../src/lib/rubber-bills/fsc-settings";
 import { DEFAULT_FSC_NOTICE } from "../src/lib/rubber-bills/fsc-purchase";
+import { isValidElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const owner = "ad000000-0000-4000-8000-000000000001";
 const branch = "ad000000-0000-4000-8000-000000000002";
@@ -193,6 +195,128 @@ function row(event: queue.SyncEvent, done = false): RubberQueueRow {
     result: done ? { status: "synced", commandId: event.payload.commandId, id: server,
       serverBillNo: "S-CENTRAL", revisionNo: 1, serverReceivedAt: "2026-10-28T00:00:01Z" } : null };
 }
+
+type QueuePage = { rows: RubberQueueRow[]; counts: { pending: number; attention: number }; notices?: RubberQueueRow[] };
+function queueStatusHarness(data: QueuePage, fetch: (url: string, init?: RequestInit) => Promise<Response>) {
+  type Page = QueuePage;
+  let readPage!: (options: { signal: AbortSignal }) => Promise<Page>;
+  const state: unknown[] = [];
+  const refs: { current: unknown }[] = [];
+  const openedDrafts: RubberBill[] = [];
+  const client = new QueryClient();
+  const ModalStub = ({ children }: { children: ReactNode; onClose: () => void }) => children;
+  let cleanup: void | (() => void);
+  let nextState = 0, nextRef = 0, mounted = false;
+  const { RubberCentralQueueStatus } = loadSourceModule<typeof import("../src/components/rubber-bills/RubberCentralQueueStatus")>(
+    "src/components/rubber-bills/RubberCentralQueueStatus.tsx", purchaseContextDependencies({
+      "@/lib/auth-fetch": { authFetch: fetch },
+      react: {
+        useState: (initial: unknown) => {
+          const index = nextState++;
+          if (!(index in state)) state[index] = typeof initial === "function" ? initial() : initial;
+          return [state[index], (value: unknown) => { state[index] = typeof value === "function" ? value(state[index]) : value; }];
+        },
+        useRef: (current: unknown) => {
+          const index = nextRef++;
+          return refs[index] ?? (refs[index] = { current });
+        },
+        useDeferredValue: (value: unknown) => value,
+        useCallback: (callback: unknown) => callback,
+        useEffect: () => {},
+        useLayoutEffect: (effect: () => void | (() => void)) => { if (!mounted) cleanup = effect(); },
+      },
+      "@tanstack/react-query": {
+        useQueryClient: () => client,
+        useQuery: ({ queryKey, queryFn }: { queryKey: unknown[]; queryFn: typeof readPage }) => {
+          if (queryKey[4] === "local") return { data: [] };
+          readPage = queryFn;
+          return { data };
+        },
+      },
+      "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
+      "@/components/shared/AlertDialog": { AlertDialog: () => null },
+      "@/components/shared/ModalShell": { ModalShell: ModalStub },
+    }));
+  const render = () => {
+    nextState = 0;
+    nextRef = 0;
+    const view = RubberCentralQueueStatus({ ownerUserId: owner, locationId: branch, locationName: "สาขา",
+      onCorrect: (bill) => { openedDrafts.push(bill); } });
+    mounted = true;
+    return view;
+  };
+  type Control = { children?: unknown; onClick?: () => void; onClose?: () => void;
+    onChange?: (event: { target: { value: string } }) => void };
+  function findControl(node: unknown, type: string | typeof ModalStub, label?: string): Control | undefined {
+    if (Array.isArray(node)) return node.map(child => findControl(child, type, label)).find(Boolean);
+    if (!isValidElement<Control>(node)) return;
+    if (node.type === type && (label === undefined || [node.props.children].flat().includes(label))) return node.props;
+    return findControl(node.props.children, type, label);
+  }
+  return { render, findControl, readPage: () => readPage({ signal: new AbortController().signal }),
+    setData: (page: Page) => { data = page; }, openedDrafts,
+    close: () => findControl(render(), ModalStub)!.onClose!(), unmount: () => cleanup?.() };
+}
+
+test("completed conflicts appear only when the operator opens queue results", async () => {
+  const event = await fixture();
+  const clientTempId = `request:${server}`;
+  const reference = "L-OLD-CONFLICT";
+  const notice: RubberQueueRow = { ...row(event, true), action: "cancel", clientTempId,
+    reference, errorCode: "REQUEST_CHANGED",
+    result: { status: "discarded", commandId: event.payload.commandId, operation: "cancel", clientTempId } };
+  const counts = { pending: 0, attention: 0 };
+  const h = queueStatusHarness({ rows: [], counts, notices: [notice] }, async (url) => {
+    const params = new URL(url, "http://localhost").searchParams;
+    expect(params.get("includeNotices")).toBe("false");
+    const rows = params.get("history") === "true" && reference.includes(params.get("search") ?? "") ? [notice] : [];
+    return Response.json({ rows, counts, notices: [notice] });
+  });
+  const { render, findControl } = h;
+  const initial = render();
+  expect(renderToStaticMarkup(initial)).not.toContain(reference);
+  findControl(initial, "button", "คิวซิงก์ ")!.onClick!();
+  const opened = render();
+  expect(renderToStaticMarkup(opened)).not.toContain(reference);
+  findControl(opened, "button", "ผลดำเนินการ")!.onClick!();
+  const search = findControl(render(), "input")!.onChange!;
+  for (const term of ["missing", "OLD-CONFLICT"]) {
+    search({ target: { value: term } });
+    render();
+    const data = await h.readPage();
+    h.setData(data);
+    expect(data).not.toHaveProperty("notices");
+    expect(renderToStaticMarkup(render()).includes(reference)).toBe(term === "OLD-CONFLICT");
+  }
+  h.close();
+  render();
+  h.setData(await h.readPage());
+  findControl(render(), "button", "คิวซิงก์ ")!.onClick!();
+  expect(renderToStaticMarkup(render())).not.toContain(reference);
+});
+
+for (const action of ["stay", "close", "leave"] as const) test(`a late queue draft opens only while its queue is active (${action})`, async () => {
+  const event = await fixture();
+  const draftRow = { ...row(event), state: "correction_required" as const };
+  let resolveDraft!: (response: Response) => void;
+  let signal: AbortSignal | null | undefined;
+  const h = queueStatusHarness({ rows: [draftRow], counts: { pending: 1, attention: 1 } }, async (_url, init) => {
+    signal = init?.signal;
+    return new Promise(resolve => { resolveDraft = resolve; });
+  });
+  h.findControl(h.render(), "button", "คิวซิงก์ ")!.onClick!();
+  h.findControl(h.render(), "button", "แก้ไขร่าง")!.onClick!();
+  if (action === "close") h.close();
+  if (action === "leave") h.unmount();
+  resolveDraft(Response.json({
+    commandId: draftRow.commandId, clientTempId: draftRow.clientTempId,
+    actorUserId: owner, locationId: branch, payload: event.payload,
+  }));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(h.openedDrafts).toHaveLength(action === "stay" ? 1 : 0);
+  if (action !== "stay") expect(signal?.aborted).toBe(true);
+});
+
 function runner(fetch: (url: string, init?: RequestInit) => Promise<Response>, session = async () => true,
   acknowledge = completion.acknowledgeRubberCommand,
   invalidate: (...args: Parameters<typeof invalidateMoneyFlowLocation>) => Promise<unknown> = async () => {},
@@ -208,6 +332,18 @@ function runner(fetch: (url: string, init?: RequestInit) => Promise<Response>, s
   }), { navigator: { onLine: true } });
 }
 const client = { invalidateQueries: async () => {} } as never;
+
+test("Realtime receipt recovery checks only its selected branch and product", async () => {
+  const visible = await fixture(), elsewhere = await fixture(otherBranch), otherProduct = await fixture();
+  for (const event of [visible, elsewhere, otherProduct]) await queue.updateSyncEvent({ ...event, centralAccepted: true,
+    payload: { ...event.payload, ...(event === otherProduct ? { productType: "cassava" } : {}) },
+    nextAttemptAt: Date.now() + 900_000 } as queue.SyncEvent);
+  const reads: string[] = [];
+  const sync = runner(async url => { reads.push(url); return Response.json(row(visible, true)); });
+  await sync.runRubberCentralQueue(client, owner, true, { locationId: branch, productType: "rubber" });
+  expect(reads).toHaveLength(1);
+  expect((await sync.rubberOwnerWork(owner)).map(event => event.id)).toEqual([elsewhere.id, otherProduct.id]);
+});
 
 for (const locations of [[branch, otherBranch], undefined, ["invalid-branch"]]) {
   test(`confirmed purchase correction refreshes affected branches only: ${JSON.stringify(locations)}`, async () => {
@@ -749,6 +885,37 @@ for (const failure of ["response", "network"] as const) {
   });
 }
 
+async function independentBill(sequence: number) {
+  const event = await fixture();
+  event.payload = { ...event.payload, localBillNo: String(sequence).padStart(4, "0") + "-261028-D01",
+    billNumbering: { version: 1, issuerId: owner, date: "2026-10-28", sequence },
+    inputMethod: "manual", billType: "บิลเครื่องชั่งเล็ก", formulaVersion: 2, deductionTotal: 0,
+    purchaseFsc: { kind: "legacy", documents: [], sixCuts: false, basePrice: 20, rate: 1.5,
+      price: 21.5, settingsRevision: 0, notice: DEFAULT_FSC_NOTICE },
+    items: [{ itemType: "weigh", netWeight: 10, unitPrice: 5, totalAmount: 50 }] };
+  await queue.updateSyncEvent(event);
+  return event;
+}
+
+test("lost response allows independent numbered bills but blocks shared bases and stock deductions", async () => {
+  const first = await independentBill(1);
+  const second = await independentBill(2);
+  const duplicate = await independentBill(1);
+  const stock = await independentBill(3);
+  await queue.updateSyncEvent({ ...stock, payload: { ...stock.payload, items: [{ itemType: "stock_deduction" }] } });
+  const sent: string[] = [];
+  const sync = runner(async (_, init) => {
+    sent.push(JSON.parse(String(init?.body)).clientTempId);
+    return Response.json({}, { status: 503 });
+  });
+  await sync.runRubberCentralQueue(client, owner);
+  expect(sent).toEqual([first.id, second.id]);
+  const third = await independentBill(4);
+  await sync.runRubberCentralQueue(client, owner);
+  expect(sent).toEqual([first.id, second.id, third.id]);
+  expect((await sync.rubberOwnerWork(owner)).find(e => e.id === duplicate.id)?.serverSubmissionAttempted).toBeFalsy();
+});
+
 test("an unconfirmed admission still defers later commands in the same branch", async () => {
   await fixture();
   await fixture();
@@ -758,6 +925,44 @@ test("an unconfirmed admission still defers later commands in the same branch", 
   expect(calls).toBe(1);
   expect(await sync.rubberOwnerWork(owner)).toHaveLength(2);
 });
+
+test("a slow reply does not stop independent bills and at most four uploads overlap", async () => {
+  const events = await Promise.all([1, 2, 3, 4, 5].map(independentBill));
+  const sent: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const sync = runner(async (_, init) => {
+    const id = JSON.parse(String(init?.body)).clientTempId;
+    sent.push(id);
+    if (sent.length <= 4) await gate;
+    return Response.json(row(events.find(event => event.id === id)!));
+  });
+  const work = sync.runRubberCentralQueue(client, owner);
+  try { await expect.poll(() => sent.length, { timeout: 1_000 }).toBe(4); }
+  finally { release(); await work; }
+  expect(sent).toHaveLength(5);
+});
+
+for (const product of ["cassava", "dried_cassava"]) test(`independent ${product} forms pass an unknown earlier receipt`, async () => {
+  const first = await independentBill(1), second = await independentBill(2);
+  for (const event of [first, second]) await queue.updateSyncEvent({ ...event, payload: {
+    ...event.payload, productType: product, purchaseFsc: undefined } });
+  let calls = 0;
+  await runner(async () => { calls++; return Response.json({}, { status: 503 }); }).runRubberCentralQueue(client, owner);
+  expect(calls).toBe(2);
+});
+
+for (const patch of [{ inputMethod: "ocr" }, { currencyPayment: { mode: "baht" } },
+  { purchaseFsc: { kind: "fsc" } }, { operation: "update" }]) {
+  test(`related purchase work stays ordered: ${JSON.stringify(patch)}`, async () => {
+    await independentBill(1);
+    const later = await independentBill(2);
+    await queue.updateSyncEvent({ ...later, payload: { ...later.payload, ...patch } });
+    let calls = 0;
+    await runner(async () => { calls++; return Response.json({}, { status: 503 }); }).runRubberCentralQueue(client, owner);
+    expect(calls).toBe(1);
+  });
+}
 
 test("an unconfirmed admission does not block receipt reads for admitted commands", async () => {
   const first = await fixture();

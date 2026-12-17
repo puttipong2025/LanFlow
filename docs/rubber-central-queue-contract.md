@@ -1,5 +1,11 @@
 # Rubber central command queue
 
+Local candidate 2026-12-17 follows ADR 0139–0141. Additive manual device-numbered weighing creates with distinct bases may have four overlapping uploads, provided neither references OCR, FSC premium pricing, currency payment, stock deductions, debt, or another bill operation. Valid normal/legacy bill-mode metadata and the current Thai weighing type are supported. Unknown relationships remain ordered. Overlapping session probes share only their in-flight response; no authorization result is cached after completion.
+
+Only a protected worker executing a create accepted strictly before the branch's overdue lock time may bypass that overdue lock. Active cash counting always stops movement. Post-lock admissions, edit/delete/approval operations, direct writes and other financial modules keep their existing rules. Cash-paused jobs use 15-minute recovery and are made due when unlocked or when counting ends. The server makes bounded immediate attempts after these API operations even if the initiating page closes.
+
+The visible branch/product uses private Realtime signals and authenticated API rereads. Idle recovery is 60 seconds with a subscription and 10 seconds without one. Branch/product/account changes and hiding the page remove the subscription. Other queued branches continue through the existing uploader and worker. See `docs/purchase-queue-20261217-verification.md` for measurements and rollout status.
+
 Implementation scope: Rubber Bill create/update/delete and explicit manager approve/cancel commands. The existing business calculation, command generation, approval, OCR and report guards remain authoritative. Configuration writes remain immediate so admission can validate the current policy; local weighing tickets, taking/reviewing images, exports/branch receipts and PDF handoff retain their existing workflows.
 
 ## Command and actor boundary
@@ -57,7 +63,7 @@ Printing eligibility and already-issued local PDFs are unchanged.
 
 Branch-scoped read RPCs return bounded pages and counts to authorized users, with conditional action APIs. Local-only and central rows deduplicate by command ID. A shared owner-level uploader/reconciler and bounded branch feed refresh keep other devices current; no timer per branch.
 
-Keep errors local to the action and durable minimal outcomes separate from runnable commands. An off-branch command cannot open a toast, service overlay, cash-lock screen or PDF, or change the selected branch. Minimal terminal notices remain visible through the branch queue without retaining rejected proposal payloads solely for notification.
+Keep errors local to the action and durable minimal outcomes separate from runnable commands. An off-branch command cannot open a toast, service overlay, cash-lock screen or PDF, or change the selected branch. Operators can review completed results in the queue's Results tab. The queue shows pending work by default.
 
 Eligible new offline/online bills and online edits start a frozen local-reference PDF after durable local acceptance, before central completion. Local approval-required/unknown eligibility blocks that share; Server approval and authorization remain authoritative. Serialize origin-tab handoffs, recheck the current account/branch scope, and skip permanently after scope leave. Central completion has no PDF trigger. Cancelled/failed PDF never replays business or starts a retrospective share. Manual confirmed Server receipt printing remains. See [ADR 0087](adr/0087-immediate-local-rubber-receipt.md) and the [local verification ledger](rubber-immediate-pdf-verification.md).
 

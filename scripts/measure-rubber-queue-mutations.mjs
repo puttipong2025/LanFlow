@@ -8,11 +8,12 @@ const rounds = Number(process.env.RUBBER_BASELINE_ROUNDS ?? 5);
 if (!Number.isInteger(rounds) || rounds < 2 || rounds > 100) throw new Error('Use 2–100 rounds');
 const revision = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
 const container = process.env.RUBBER_BENCHMARK_CONTAINER ?? 'supabase_db_webapp';
-if (!['supabase_db_webapp','lanflow-rubber-realdata-20261029'].includes(container)) throw new Error('Unsupported Local benchmark container');
-const role = container === 'supabase_db_webapp' ? 'postgres' : 'supabase_admin';
+if (!['supabase_db_webapp','supabase_db_lanflow-queue-1217-local','lanflow-rubber-realdata-20261029'].includes(container)) throw new Error('Unsupported Local benchmark container');
+const role = container === 'lanflow-rubber-realdata-20261029' ? 'supabase_admin' : 'postgres';
 const actorCandidate = process.env.RUBBER_BENCHMARK_ACTOR_CANDIDATE === '1';
 const actorSql = actorCandidate ? readFileSync('supabase/migrations/20261030020000_rubber_queue_actor_statement_lookup.sql','utf8') : '';
 const statement = `begin;
+set local time zone 'Asia/Bangkok';
 set local statement_timeout='300s';
 ${actorSql}
 create temp table measurements(scenario text,n integer,round integer,admission_ms numeric,execution_ms numeric);
@@ -109,7 +110,9 @@ const summary = Object.entries(groups).map(([scenario, rows]) => ({ scenario, sa
   executionP95Ms: percentile(rows.map(r=>Number(r.execution_ms)),.95),
   executionMaxMs: Math.max(...rows.map(r=>Number(r.execution_ms))) }));
 mkdirSync('output',{recursive:true});
-const path = container === 'supabase_db_webapp' ? 'output/rubber-queue-mutation-baseline.json' : 'output/rubber-realdata-mutation-baseline.json';
+const path = container === 'supabase_db_lanflow-queue-1217-local'
+  ? 'output/rubber-queue-1217-mutations.json' : container === 'supabase_db_webapp'
+    ? 'output/rubber-queue-mutation-baseline.json' : 'output/rubber-realdata-mutation-baseline.json';
 writeFileSync(path, JSON.stringify({ environment:'Local Docker, one rollback transaction; no network/commit/cron timing', container, revision, actorCandidate,
   rounds, samples, summary },null,2));
 console.log(JSON.stringify({ path, samples: samples.length, summary },null,2));

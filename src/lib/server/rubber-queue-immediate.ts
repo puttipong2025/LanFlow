@@ -1,8 +1,10 @@
 import "server-only";
 import postgres from "postgres";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 let connection: ReturnType<typeof postgres> | undefined;
-let running = false;
+let activeAttempt: Promise<boolean> | undefined;
+let following = 0;
 
 function queueConnection() {
   const raw = process.env.RUBBER_QUEUE_DATABASE_URL;
@@ -12,7 +14,8 @@ function queueConnection() {
   const local = ["127.0.0.1", "localhost"].includes(api.hostname);
   if (!["postgres:", "postgresql:"].includes(database.protocol)) return undefined;
   if (local) {
-    if (!["127.0.0.1", "localhost"].includes(database.hostname) || database.port !== "55422") return undefined;
+    const port = api.port === "57461" ? "57462" : api.port === "55421" ? "55422" : undefined;
+    if (!port || !["127.0.0.1", "localhost"].includes(database.hostname) || database.port !== port) return undefined;
   } else {
     const project = api.hostname.split(".")[0];
     if (!api.hostname.endsWith(".supabase.co") || !(database.hostname === `db.${project}.supabase.co`
@@ -26,8 +29,18 @@ function queueConnection() {
 
 /** Admission has already committed. Failure leaves that durable command for cron. */
 export async function processRubberQueueImmediately(locationId: string): Promise<boolean> {
-  if (running) return false; // Bound load; never build an in-memory worker backlog.
-  running = true;
+  if (activeAttempt) {
+    if (following >= 3) return false;
+    following++;
+    try { while (activeAttempt) await activeAttempt; } finally { following--; }
+  }
+  const attempt = runRubberQueueAttempt(locationId);
+  activeAttempt = attempt;
+  try { return await attempt; }
+  finally { if (activeAttempt === attempt) activeAttempt = undefined; }
+}
+
+async function runRubberQueueAttempt(locationId: string): Promise<boolean> {
   try {
     const sql = queueConnection();
     if (!sql) return false;
@@ -40,5 +53,20 @@ export async function processRubberQueueImmediately(locationId: string): Promise
   } catch {
     // Do not leak connection strings, SQL diagnostics or customer rows.
     return false;
-  } finally { running = false; }
+  }
+}
+
+/** Use after a committed unlock. Each attempt retains its own deadline/commit. */
+export async function drainRubberQueueAfterUnlock(locationId: string): Promise<void> {
+  const deadline = Date.now() + 7_000;
+  for (let n = 0; n < 20 && Date.now() < deadline; n++) {
+    if (!await processRubberQueueImmediately(locationId)) break;
+  }
+}
+
+export async function drainRubberQueueAfterCashSession(client: SupabaseClient, sessionId: string): Promise<void> {
+  try {
+    const { data, error } = await client.from("cash_count_sessions").select("location_id").eq("id", sessionId).maybeSingle();
+    if (!error && data?.location_id) await drainRubberQueueAfterUnlock(data.location_id);
+  } catch { /* Durable due dates and the recovery tick remain authoritative. */ }
 }

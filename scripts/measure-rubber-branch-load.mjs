@@ -18,7 +18,10 @@ assert.ok([40, 80].includes(clients));
 assert.ok(Number.isInteger(cycles) && cycles >= 2 && cycles <= 10);
 assert.equal(interval, 30_000); // Keep the agreed arrival rate, never compress time.
 assert.ok(Number.isInteger(seedCount) && seedCount >= 100 && seedCount <= 1000);
-const sql = postgres('postgres://postgres:postgres@127.0.0.1:55422/postgres', {
+const container = process.env.RUBBER_BENCHMARK_CONTAINER ?? 'supabase_db_webapp';
+assert.ok(['supabase_db_webapp', 'supabase_db_lanflow-queue-1217-local'].includes(container));
+const port = container === 'supabase_db_webapp' ? 55422 : 57462;
+const sql = postgres(`postgres://postgres:postgres@127.0.0.1:${port}/postgres`, {
   max: 16, prepare: false, connect_timeout: 5, idle_timeout: 5,
   connection: { application_name: 'lanflow-rubber-local-load' },
 });
@@ -28,7 +31,7 @@ let before, after, startedAt, metadata;
 const counters = async () => ({
   database: (await sql`select xact_commit, xact_rollback, blks_read, blks_hit
     from pg_stat_database where datname=current_database()`)[0],
-  cpu: execFileSync('docker', ['exec', 'supabase_db_webapp', 'cat', '/sys/fs/cgroup/cpu.stat'],
+  cpu: execFileSync('docker', ['exec', container, 'cat', '/sys/fs/cgroup/cpu.stat'],
     { encoding: 'utf8', windowsHide: true }).trim(),
 });
 async function asActor(scope, run) {
@@ -53,8 +56,6 @@ async function read(scope, feed = false) {
         ${scope.branch}::uuid,'latest','any','',null,null,100) as data`;
       assert.ok(Array.isArray(data.rows) && data.rows.length <= 100);
       assert.ok(data.rows.every(r => r.location_id === scope.branch));
-      const ids = data.rows.filter(r => r.row_kind === 'bill').map(r => r.id);
-      if (ids.length) await tx`select public.get_rubber_bill_evidence_states_for_bills(${scope.branch}::uuid,${ids}::uuid[])`;
       await tx`select public.get_rubber_bill_work_counts(${scope.branch}::uuid)`;
     } else {
       await tx`select public.list_rubber_queue(${scope.branch}::uuid)`;

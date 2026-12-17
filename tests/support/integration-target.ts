@@ -13,7 +13,7 @@ export function assertSafeIntegrationTarget(rawUrl: string): URL {
   if (
     target.protocol !== 'http:' ||
     !LOCAL_SUPABASE_HOSTS.has(target.hostname) ||
-    target.port !== '55421'
+    !['55421', '57461'].includes(target.port)
   ) {
     throw new Error(
       `Integration tests may only mutate the local Supabase API at ${LOCAL_SUPABASE_API_URL}`,

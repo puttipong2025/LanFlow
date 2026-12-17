@@ -86,6 +86,7 @@ export default defineConfig({
     '**/rubber-immediate-pdf.spec.ts',
     "**/rubber-background.spec.ts",
     '**/rubber-central-queue.spec.ts',
+    '**/purchase-queue-realtime.spec.ts',
     '**/rubber-central-queue-route.spec.ts',
     '**/rubber-queue-immediate.spec.ts',
     '**/rubber-approval-action-guards.spec.ts',

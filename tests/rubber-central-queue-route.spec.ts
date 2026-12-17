@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 import { DEFAULT_FSC_NOTICE } from "../src/lib/rubber-bills/fsc-purchase";
+import { NextResponse } from "next/server";
 
 const owner = "ae000000-0000-4000-8000-000000000001";
 const branch = "ae000000-0000-4000-8000-000000000002";
@@ -12,15 +13,29 @@ const accepted = { commandId, actorUserId: owner, locationId: branch, clientTemp
   errorCode: null, result: null, completedAt: null, canRetire: false };
 type Routes = typeof import("../src/app/api/lanflow/rubber-bills/queue/route");
 function route(data: unknown, error: unknown = null, authOk = true,
-  immediate: () => Promise<boolean> = async () => false, refreshed: unknown = data) {
+  immediate: () => Promise<boolean> = async () => false, refreshed: unknown = data,
+  file = "src/app/api/lanflow/rubber-bills/queue/route.ts") {
   let calls = 0; const names: string[] = []; const args: unknown[] = [];
-  const handlers = loadSourceModule<Routes>("src/app/api/lanflow/rubber-bills/queue/route.ts", {
-    "@/lib/server/rubber-queue-immediate": { processRubberQueueImmediately: immediate },
+  const tasks: Array<() => Promise<void>> = [], drained: string[] = [];
+  const handlers = loadSourceModule<Routes>(file, {
+    "next/server": { NextResponse, after: (task: () => Promise<void>) => tasks.push(task) },
+    "@/lib/server/rubber-queue-immediate": { processRubberQueueImmediately: immediate,
+      drainRubberQueueAfterUnlock: async (location: string) => { drained.push(location); } },
     "@/lib/server/auth": { requireAuth: async () => authOk ? { ok: true, auth: { sub: owner },
       supabase: { rpc: async (name: string, params: unknown) => { names.push(name); args.push(params); calls++; return { data: calls === 1 ? data : typeof refreshed === 'function' ? await refreshed() : refreshed, error }; } } } : { ok: false, response: Response.json({}, { status: 401 }) } },
   });
-  return { ...handlers, calls: () => calls, names, args };
+  return { ...handlers, calls: () => calls, names, args, tasks, drained };
 }
+
+test("an attempt that processes an older job schedules a bounded drain for the accepted branch", async () => {
+  const source = process.env.PURCHASE_QUEUE_ROUTE_CONTROL ?? "src/app/api/lanflow/rubber-bills/queue/route.ts";
+  const api = route(accepted, null, true, async () => true, accepted, source);
+  expect((await api.POST(post(payload))).status).toBe(202);
+  expect(api.tasks).toHaveLength(1);
+  expect(api.drained).toEqual([]);
+  await api.tasks[0]();
+  expect(api.drained).toEqual([branch]);
+});
 const post = (value: unknown) => new Request("https://example.test/api/lanflow/rubber-bills/queue", {
   method: "POST", body: JSON.stringify(value), headers: { "Content-Type": "application/json" },
 });
@@ -110,6 +125,11 @@ test("queue pages and admission acknowledgements bind their product", async () =
     const notice = { ...wrong, state: "done", completedAt: accepted.acceptedAt,
       result: { status: "discarded", commandId, clientTempId: "local", operation: "create" } };
     expect((await route(page([], [notice])).GET(request())).status).toBe(503);
+    const summary = await route(page([correct], [notice])).GET(new Request(
+      `https://example.test?locationId=${branch}&includeNotices=false`, { headers },
+    ));
+    expect.soft(summary.status).toBe(200);
+    expect.soft(await summary.json()).toEqual({ rows: [correct], counts: { pending: 1, attention: 0 } });
     const submit = () => new Request("https://example.test", { method: "POST", headers,
       body: JSON.stringify({ ...payload, ...(product === "cassava" ? { productType: product } : {}) }) });
     expect((await route(wrong).POST(submit())).status).toBe(503);

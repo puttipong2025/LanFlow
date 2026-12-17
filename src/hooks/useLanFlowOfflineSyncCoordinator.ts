@@ -10,7 +10,7 @@ import { syncPendingRubberBills } from "@/hooks/useRubberBills";
 import { getPendingEvents } from "@/lib/idb-queue";
 import { runIncomeExpenseBackground } from "@/lib/income-expense/background-sync";
 import { isIncomeExpenseBackgroundCommand } from "@/lib/income-expense/background-command";
-import { planRubberQueueWork, rubberOwnerWork, runRubberCentralQueue, subscribeRubberQueueActivity } from "@/lib/rubber-bills/central-sync";
+import { isCentralRubberEvent, planRubberQueueWork, rubberOwnerWork, runRubberCentralQueue, subscribeRubberQueueActivity } from "@/lib/rubber-bills/central-sync";
 
 const PENDING_SYNC_RETRY_INTERVAL_MS = 30_000;
 
@@ -31,16 +31,15 @@ export function useLanFlowOfflineSyncCoordinator({
 
     const syncCurrentScope = (forceReceiptCheck = false) => {
       if (disposed || !isDeviceOnline()) return;
-      void Promise.allSettled([
-        runIncomeExpenseBackground(queryClient, ownerUserId),
-        runRubberCentralQueue(queryClient, ownerUserId, forceReceiptCheck),
-        syncPendingRubberBills(queryClient, ownerUserId, locationId),
-        syncPendingIncomeExpense(queryClient, ownerUserId, locationId),
-      ]);
+      void syncPendingCurrentScope(forceReceiptCheck);
     };
 
-    const syncPendingCurrentScope = async () => {
+    const syncPendingCurrentScope = async (forceReceiptCheck = false) => {
       if (!isDeviceOnline()) return;
+      const background = Promise.allSettled([
+        runIncomeExpenseBackground(queryClient, ownerUserId),
+        runRubberCentralQueue(queryClient, ownerUserId, forceReceiptCheck),
+      ]);
 
       const [rubberEvents, incomeExpenseEvents] = await Promise.all([
         getPendingEvents({ entity: "rubber_bills", ownerUserId, locationId }).catch(() => []),
@@ -48,10 +47,9 @@ export function useLanFlowOfflineSyncCoordinator({
       ]);
       if (disposed) return;
       const syncTasks: Promise<unknown>[] = [];
-      syncTasks.push(runIncomeExpenseBackground(queryClient, ownerUserId));
-      syncTasks.push(runRubberCentralQueue(queryClient, ownerUserId));
+      syncTasks.push(background);
 
-      if (rubberEvents.some((event) => event.payload.background || event.status === "pending" || event.status === "conflict" || event.failureHttpStatus === undefined)) {
+      if (rubberEvents.some((event) => !isCentralRubberEvent(event) && (event.payload.background || event.status === "pending" || event.status === "conflict" || event.failureHttpStatus === undefined))) {
         syncTasks.push(syncPendingRubberBills(queryClient, ownerUserId, locationId));
       }
       if (incomeExpenseEvents.some((event) => !isIncomeExpenseBackgroundCommand(event) && event.status === "pending")) {

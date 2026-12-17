@@ -14,24 +14,28 @@ const rounds = Number(process.env.RUBBER_PERFORMANCE_ROUNDS ?? 3);
 const detailed = process.env.RUBBER_DETAILED_TIMING === '1';
 if (detailed && mode !== 'candidate') throw new Error('Detailed source-handler probes require candidate mode');
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10) throw new Error('Use 1–10 rounds');
-const sql = (input: string) => execFileSync('docker', ['exec', '-i', 'supabase_db_webapp', 'psql', '-X', '-q', '-At',
+const container = process.env.RUBBER_BENCHMARK_CONTAINER ?? 'supabase_db_webapp';
+if (!['supabase_db_webapp','supabase_db_lanflow-queue-1217-local'].includes(container)) throw new Error('Use isolated Local DB');
+const sql = (input: string) => execFileSync('docker', ['exec', '-i', container, 'psql', '-X', '-q', '-At',
   '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { input, encoding: 'utf8', windowsHide: true }).trim();
 type Sample = { n: number; round: number; batchMs: number; acceptanceMs: number[]; commandIds: string[];
   requests: Record<string, number>; businessMs: number[]; queueToCompleteMs: number[]; commitToUiMs: number[];
+  httpBoundaryMs?: Record<string, number[]>;
   details?: { browser: BrowserTimingEvent[]; server: ServerTiming; pdfCompletedAtMs: number; pdfBytes: number; injectedLock: boolean } };
 const samples: Sample[] = [];
+const readyBatch = process.env.RUBBER_READY_BATCH === "1";
 let savedCron: { command: string; schedule: string; active: boolean };
 test.beforeAll(() => {
   assertSafeIntegrationTarget(process.env.NEXT_PUBLIC_SUPABASE_URL!);
   savedCron = JSON.parse(sql("select row_to_json(j) from (select command,schedule,active from cron.job where jobname='rubber-central-queue')j"));
   if (mode !== 'candidate') sql("select cron.alter_job(jobid,schedule:='10 seconds',command:='set statement_timeout=''8s'';set lock_timeout=''2s'';select private.process_rubber_queue(20)') from cron.job where jobname='rubber-central-queue'");
-  else sql(readFileSync('supabase/migrations/20261029021000_rubber_queue_committed_attempts.sql', 'utf8'));
+  else if (process.env.RUBBER_KEEP_QUEUE_SCHEDULE !== '1') sql(readFileSync('supabase/migrations/20261029021000_rubber_queue_committed_attempts.sql', 'utf8'));
   if (detailed) sql("select cron.alter_job(jobid,active:=false) from cron.job where jobname='rubber-central-queue'");
 });
 test.afterAll(() => {
   if (savedCron) sql(`select cron.alter_job(jobid,schedule:='${savedCron.schedule.replaceAll("'", "''")}',command:='${savedCron.command.replaceAll("'", "''")}',active:=${savedCron.active}) from cron.job where jobname='rubber-central-queue'`);
   mkdirSync('output', { recursive: true });
-  const file = detailed ? 'output/rubber-timing-browser.json' : `output/rubber-performance-${mode}.json`;
+  const file = process.env.RUBBER_PERFORMANCE_OUTPUT ?? (detailed ? 'output/rubber-timing-browser.json' : `output/rubber-performance-${mode}.json`);
   const previous = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).samples as Sample[] : [];
   const combined = [...previous.filter(old => !samples.some(current => current.n === old.n && current.round === old.round)), ...samples];
   writeFileSync(file, JSON.stringify({ mode, rounds,
@@ -44,11 +48,15 @@ for (const n of [1, 5, 10]) for (let round = 0; round < rounds; round++) {
   test(`${mode} save ${n} independent bills round ${round + 1}`, async ({ browser, baseURL }) => {
     test.setTimeout(150_000);
     test.skip(detailed && n !== 1, 'Diagnostic trace binds one command at a time');
-    const branch = crypto.randomUUID(), marker = `PERF-${branch.slice(0, 8)}`;
+    const branch = crypto.randomUUID();
+    let marker = `PERF-${branch.slice(0, 8)}`;
     const context = await browser.newContext({ baseURL, storageState: 'playwright/.auth/super_admin.json' });
     const page = await context.newPage();
+    if (!detailed) await page.addLocatorHandler(page.getByRole("dialog", { name: "แชร์ PDF บิลรับซื้อ", exact: true }),
+      dialog => dialog.getByRole("button", { name: "ปิด", exact: true }).click());
     const requests: Record<string, number> = {};
     const commandIds: string[] = [];
+    let template: Record<string, any> | undefined;
     let diagnostics: ReturnType<typeof rubberServerTiming> | undefined;
     let pdfCompletedAtMs = 0, pdfBytes = 0;
     page.on('request', request => {
@@ -57,7 +65,8 @@ for (const n of [1, 5, 10]) for (let round = 0; round < rounds; round++) {
       const key = `${request.method()} ${url.pathname}`;
       requests[key] = (requests[key] ?? 0) + 1;
       if (url.pathname === '/api/lanflow/rubber-bills/queue' && request.method() === 'POST') {
-        const id = request.postDataJSON()?.commandId;
+        template = request.postDataJSON();
+        const id = template?.commandId;
         if (typeof id === 'string' && !commandIds.includes(id)) commandIds.push(id);
       }
     });
@@ -108,12 +117,13 @@ for (const n of [1, 5, 10]) for (let round = 0; round < rounds; round++) {
       }).toPass({ timeout: 25_000 });
       await page.getByRole('button', { name: 'บิลยาง', exact: true }).click();
       await expect(page.getByRole('button', { name: 'เพิ่มบิลยาง', exact: true })).toBeVisible();
+      if (readyBatch) await page.getByRole("combobox", { name: "จำนวนแถวต่อหน้า" }).selectOption("50");
       const acceptanceMs: number[] = [], clickedAt: number[] = [];
       let batchStart = 0;
-      for (let index = 0; index < n; index++) {
+      for (let index = 0; index < (readyBatch ? 1 : n); index++) {
         await page.getByRole('button', { name: 'เพิ่มบิลยาง', exact: true }).click();
         await confirmCurrentBranchIfRequired(page);
-        const modal = page.getByRole('dialog', { name: 'บิลเครื่องชั่งเล็ก', exact: true });
+        const modal = page.getByRole('dialog', { name: 'บิลปกติ', exact: true });
         await modal.locator('input[placeholder*="ค้นหาชื่อ หรือ รหัสสมาชิก"]').fill(`${marker}-${index}`);
         await page.keyboard.press('Escape');
         const row = modal.locator('table').first().locator('tbody tr').first();
@@ -125,6 +135,44 @@ for (const n of [1, 5, 10]) for (let round = 0; round < rounds; round++) {
         await modal.getByRole('button', { name: 'บันทึกบิล', exact: true }).click();
         await expect(modal).not.toBeVisible({ timeout: 15_000 });
         acceptanceMs.push(performance.now() - started); // Upper bound for local durable acceptance.
+      }
+      if (readyBatch) {
+        await expect.poll(() => page.evaluate(() => new Promise<number>(resolve => {
+          const open = indexedDB.open("lanflow_sync_db");
+          open.onsuccess = () => {
+            const db = open.result, tx = db.transaction("sync_queue", "readonly");
+            const read = tx.objectStore("sync_queue").count();
+            read.onsuccess = () => resolve(read.result);
+            tx.oncomplete = () => db.close();
+          };
+        })), { timeout: 30_000 }).toBe(0);
+        if (!template?.billNumbering) throw new Error("Seed must yield a real numbered proposal");
+        await context.setOffline(true);
+        marker += "-ready";
+        const seed = structuredClone(template);
+        const events = Array.from({ length: n }, (_, index) => {
+          const commandId = crypto.randomUUID(), clientTempId = crypto.randomUUID();
+          const sequence = seed.billNumbering.sequence + index + 1;
+          const payload = { ...seed, commandId, idempotencyKey: commandId, clientTempId,
+            localBillNo: String(sequence).padStart(4, "0") + seed.localBillNo.slice(seed.localBillNo.indexOf("-")),
+            billNumbering: { ...seed.billNumbering, sequence }, customerName: marker + "-" + index };
+          return { id: clientTempId, entity: "rubber_bills", ownerUserId: me.profile.id, locationId: branch,
+            operation: "create", status: "pending", timestamp: Date.now() + index, payload };
+        });
+        await page.evaluate(events => new Promise<void>((resolve, reject) => {
+          const open = indexedDB.open("lanflow_sync_db");
+          open.onsuccess = () => {
+            const db = open.result, tx = db.transaction("sync_queue", "readwrite");
+            for (const event of events) tx.objectStore("sync_queue").add(event);
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onerror = () => reject(tx.error);
+          };
+        }), events);
+        commandIds.length = 0;
+        clickedAt.splice(0, clickedAt.length, ...events.map(() => Date.now()));
+        Object.keys(requests).forEach(key => delete requests[key]);
+        batchStart = performance.now();
+        await context.setOffline(false);
       }
       await expect.poll(() => commandIds.length, { timeout: 30_000 }).toBe(n);
       // Real native IndexedDB acknowledgement, plus final matching DB receipts.
@@ -143,13 +191,23 @@ for (const n of [1, 5, 10]) for (let round = 0; round < rounds; round++) {
       const finishedAt = Date.now();
       const outcomes = JSON.parse(sql(`select jsonb_agg(jsonb_build_object('commandId',command_id,'state',state,'status',result->>'status',
         'completedAt',completed_at,'acceptedAt',accepted_at,'attempts',attempts) order by accepted_at,command_id)
-        from private.rubber_queue_jobs where location_id='${branch}'`)) as Array<{commandId:string;state:string;status:string;completedAt:string;acceptedAt:string;attempts:number}>;
+        from private.rubber_queue_jobs where location_id='${branch}'
+        and command_id in (${commandIds.map(id => `'${id}'::uuid`).join(",")})`)) as Array<{commandId:string;state:string;status:string;completedAt:string;acceptedAt:string;attempts:number}>;
       expect(outcomes).toHaveLength(n);
       expect(outcomes.every(row => row.state === 'done' && row.status === 'synced' && row.attempts === 1)).toBe(true);
       const result: Sample = { n, round, batchMs: performance.now() - batchStart, acceptanceMs, commandIds, requests,
         businessMs: outcomes.map((row, i) => Date.parse(row.completedAt) - clickedAt[i]),
         queueToCompleteMs: outcomes.map(row => Date.parse(row.completedAt) - Date.parse(row.acceptedAt)),
         commitToUiMs: outcomes.map(row => finishedAt - Date.parse(row.completedAt)) };
+      if (process.env.RUBBER_HTTP_TIMING === "1") result.httpBoundaryMs = await page.evaluate(started => {
+        const timings: Record<string, number[]> = {};
+        for (const entry of window.performance.getEntriesByType("resource") as PerformanceResourceTiming[]) {
+          const path = new URL(entry.name).pathname;
+          if (!path.startsWith("/api/") || entry.startTime + window.performance.timeOrigin < started) continue;
+          (timings[path] ??= []).push(entry.duration);
+        }
+        return timings;
+      }, clickedAt[0]);
       if (diagnostics) {
         await expect(page.getByRole('row').filter({ hasText: marker }).getByText('ซิงก์แล้ว', { exact: true })).toBeVisible();
         await page.evaluate(commandId => window.rubberTimingEvents.push({ kind: 'confirmed-ui', commandId,

@@ -13,13 +13,13 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 
-CREATE SCHEMA IF NOT EXISTS IF NOT EXISTS "private";
+CREATE SCHEMA IF NOT EXISTS "private";
 
 
 ALTER SCHEMA "private" OWNER TO "postgres";
 
 
-CREATE SCHEMA IF NOT EXISTS IF NOT EXISTS "public";
+CREATE SCHEMA IF NOT EXISTS "public";
 
 
 ALTER SCHEMA "public" OWNER TO "pg_database_owner";
@@ -322,7 +322,7 @@ SET default_tablespace = '';
 SET default_table_access_method = "heap";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_bills" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_bills" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "client_temp_id" "text",
     "local_bill_no" "text" NOT NULL,
@@ -401,6 +401,7 @@ END - "deduction_total"), (0)::numeric)) STORED,
     "numbering_metadata" "jsonb",
     "product_type" "text" DEFAULT "private"."purchase_product"() NOT NULL,
     "currency_payment" "jsonb",
+    "purchase_fsc" "jsonb",
     CONSTRAINT "rubber_bills_allowance_snapshot_check" CHECK ((("price_allowance_snapshot" IS NULL) OR ("price_allowance_snapshot" >= (0)::numeric))),
     CONSTRAINT "rubber_bills_approval_revision_shape_check" CHECK (((("approval_state" = 'not_required'::"text") AND ("approved_by_name" IS NULL) AND ("approval_revision_no" IS NULL)) OR (("approval_state" = 'approved'::"text") AND ("approved_by_name" IS NOT NULL) AND ("approval_revision_no" = "revision_no")))),
     CONSTRAINT "rubber_bills_approval_state_check" CHECK (("approval_state" = ANY (ARRAY['not_required'::"text", 'approved'::"text"]))),
@@ -1009,6 +1010,74 @@ $$;
 
 
 ALTER FUNCTION "private"."assert_cash_alert_group_row_not_empty"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."assert_fsc_purchase"("payload" "jsonb") RETURNS boolean
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $_$
+declare f jsonb:=nullif(payload->'purchaseFsc','null'::jsonb); old_f jsonb; cfg jsonb; loc uuid:=(payload->>'locationId')::uuid;
+ j private.rubber_queue_jobs; cap numeric; docs jsonb; expected_price numeric;
+begin
+ select purchase_fsc into old_f from public.rubber_bills where client_temp_id=payload->>'clientTempId' and location_id=loc;
+ if payload->>'operation'='delete' then return false; end if;
+ if old_f->>'kind'='fsc' and f is distinct from old_f then raise exception 'FSC_SNAPSHOT_IMMUTABLE'; end if;
+ if f is null then return false; end if;
+ if f ? 'contactPhone' and (
+   jsonb_typeof(f->'contactPhone') is distinct from 'string'
+   or length(f->>'contactPhone')<>10
+   or (f->>'contactPhone') !~ '^[0-9]{10}$'
+ ) then raise exception 'FSC_INVALID'; end if;
+ if private.purchase_product()<>'rubber' or coalesce(payload->>'productType','rubber')<>'rubber' or jsonb_typeof(f)<>'object'
+   or coalesce(f->>'kind','') not in ('legacy','normal','fsc') then raise exception 'FSC_INVALID'; end if;
+ if not private.valid_fsc_notice(f->'notice') or jsonb_typeof(f->'sixCuts') is distinct from 'boolean'
+   or jsonb_typeof(f->'documents') is distinct from 'array'
+   or jsonb_typeof(f->'settingsRevision') is distinct from 'number'
+   or exists(select 1 from unnest(array['basePrice','rate','price']) k
+      where jsonb_typeof(f->k) is distinct from 'number') then raise exception 'FSC_INVALID'; end if;
+ if (f->>'settingsRevision')::numeric not between 0 and 2147483647
+   or trunc((f->>'settingsRevision')::numeric)<>(f->>'settingsRevision')::numeric
+   or exists(select 1 from unnest(array['basePrice','rate','price']) k
+      where (f->>k)::numeric not between 0 and 9999999.99 or round((f->>k)::numeric,2)<>(f->>k)::numeric)
+   or (f->>'basePrice')::numeric+(f->>'rate')::numeric<>(f->>'price')::numeric then raise exception 'FSC_INVALID'; end if;
+ if f->>'kind'<>'fsc' then
+  if jsonb_array_length(f->'documents')>4
+    or exists(select 1 from jsonb_array_elements(f->'documents') d where d not in ('1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb))
+    or (select count(distinct d) from jsonb_array_elements(f->'documents') d)<>jsonb_array_length(f->'documents')
+    then raise exception 'FSC_INVALID'; end if;
+  return false;
+ end if;
+ if not private.rubber_actor_location(loc) then raise exception 'FSC_FORBIDDEN'; end if;
+ docs:=f->'documents';
+ if jsonb_array_length(docs)<2 or jsonb_array_length(docs)>4 or f->'sixCuts' is distinct from 'true'::jsonb
+   or exists(select 1 from jsonb_array_elements(docs) d where d not in ('1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb))
+   or (select count(distinct d) from jsonb_array_elements(docs) d)<>jsonb_array_length(docs)
+   or coalesce((payload->>'priceAdjustmentTarget')::numeric,0)<>0
+   then raise exception 'FSC_DOCUMENTS_INVALID'; end if;
+ if old_f->>'kind' is distinct from 'fsc' then
+  j:=private.rubber_execution_job();
+  if j.command_id is not null and j.location_id=loc then cfg:=j.policy->'fsc';
+  else
+    select jsonb_build_object('mode',rubber_bill_mode,'rate',fsc_rate,'revision',fsc_coupon_revision)
+      into cfg from public.locations where id=loc and is_active;
+  end if;
+  select effective_price_cap into cap from private.resolve_rubber_bill_price_policy_without_quota(loc);
+  if cfg->>'mode' is distinct from 'choice' or f->'settingsRevision' is distinct from cfg->'revision'
+    or f->'basePrice' is distinct from to_jsonb(cap) or f->'rate' is distinct from cfg->'rate'
+    then raise exception 'FSC_SETTINGS_CHANGED'; end if;
+ end if;
+ expected_price:=(f->>'basePrice')::numeric+(f->>'rate')::numeric;
+ if expected_price is null or expected_price<=0 or round(expected_price,2)<>expected_price
+   or f->'price' is distinct from to_jsonb(expected_price)
+   or not exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh')
+   or exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh'
+      and (i->>'unitPrice')::numeric is distinct from expected_price)
+   then raise exception 'FSC_PRICE_INVALID'; end if;
+ return true;
+end $_$;
+
+
+ALTER FUNCTION "private"."assert_fsc_purchase"("payload" "jsonb") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."assert_income_expense_numbering"("payload" "jsonb") RETURNS "void"
@@ -1826,6 +1895,26 @@ end $$;
 ALTER FUNCTION "private"."branch_bonus_review"("p_location" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."broadcast_purchase_queue_change"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  if tg_op='UPDATE' and (new.state,new.error_code,new.result) is not distinct from (old.state,old.error_code,old.result) then
+    return new;
+  end if;
+  begin
+    perform realtime.send('{}'::jsonb,'changed','purchase-queue:'||new.location_id||':'||new.product_type,true);
+  exception when others then
+    null;
+  end;
+  return new;
+end $$;
+
+
+ALTER FUNCTION "private"."broadcast_purchase_queue_change"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."calculate_dashboard_summary"("p_location_id" "uuid") RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -1865,7 +1954,7 @@ CREATE OR REPLACE FUNCTION "private"."calculate_dashboard_summary_before_currenc
       (current_timestamp at time zone 'Asia/Bangkok')::date - 6 as from_date
   ),
   active_bills as (
-    select b.*
+    select b.id,b.location_id,b.bill_date,b.source_rubber_export_id,b.net_weight,b.rubber_value,b.deduction_total,b.net_total,b.product_type,b.record_status
     from public.rubber_bills b
     where b.location_id = p_location_id
       and b.record_status = 'active'
@@ -2670,6 +2759,24 @@ $$;
 ALTER FUNCTION "private"."can_manage_time_payroll_profile"("target_profile_id" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."can_receive_purchase_queue_topic"("p_topic" "text") RETURNS boolean
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $_$
+declare parts text[];
+begin
+  parts:=string_to_array(p_topic,':');
+  if array_length(parts,1)<>3 or parts[1]<>'purchase-queue'
+    or parts[2] !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    or parts[3] not in ('rubber','cassava','dried_cassava') then return false; end if;
+  return private.is_active_user() and private.can_access_location(parts[2]::uuid)
+    and exists(select 1 from public.profiles where id=auth.uid() and role in ('admin','super_admin'));
+end $_$;
+
+
+ALTER FUNCTION "private"."can_receive_purchase_queue_topic"("p_topic" "text") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."can_request_dashboard_refresh"("p_location_id" "uuid") RETURNS boolean
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -3383,11 +3490,8 @@ begin
     values (v_days, v_cutoff, 'running') returning * into v_run;
   end if;
   begin
-    -- Keep existing snapshots only while their policy/calendar still matches.
     if v_run.settings_updated_at is distinct from v_settings.updated_at
       or v_run.cutoff_date <> v_cutoff then
-      -- Counts are presentation metadata, never a prerequisite for deletion.
-      -- A changed policy invalidates the old snapshot without scanning all history.
       v_run.remaining_counts := '{}'::jsonb;
       v_run.counts_as_of := null;
     end if;
@@ -3513,7 +3617,6 @@ begin
     where id = v_run.id;
     return jsonb_build_object('status', 'succeeded', 'runId', v_run.id, 'deletedCounts', v_counts, 'hasMore', v_has_more);
   exception when query_canceled or others then
-    -- The failed batch rolls back; earlier committed batches and their counts survive.
     v_error := 'การล้างรอบนี้ไม่สำเร็จ (SQLSTATE ' || sqlstate || ')';
     update public.history_cleanup_runs
     set status = 'failed', error_message = v_error, has_more = true, completed_at = clock_timestamp()
@@ -3600,49 +3703,57 @@ declare
   v_error_code text;
   v_after bigint;
   v_last bigint;
+  v_through bigint;
+  v_scanned integer;
   v_previous_days integer;
 begin
   if p_batch_size is null or p_batch_size not between 1 and 5000 then
     raise exception 'HISTORY_RETENTION_BATCH_INVALID';
   end if;
-  if not pg_try_advisory_xact_lock(hashtextextended('scheduler-history-cleanup', 0)) then
-    return 0;
-  end if;
+  if not pg_try_advisory_xact_lock(hashtextextended('scheduler-history-cleanup',0)) then return 0; end if;
   select retention_days into v_days from public.history_retention_settings where singleton for key share skip locked;
   if not found then return 0; end if;
   v_cutoff_at := private.history_retention_cutoff_date(v_days)::timestamp at time zone 'Asia/Bangkok';
-  select scan_after_runid, retention_days into v_after, v_previous_days
+  select scan_after_runid,retention_days,scan_through_runid
+  into v_after,v_previous_days,v_through
   from private.scheduler_history_cleanup_status where singleton;
-  if v_days < v_previous_days then v_after := null; end if;
+  if v_days < v_previous_days then v_after := null; v_through := null; end if;
+  if v_through is null or v_after is null then
+    select max(runid) into v_through from cron.job_run_details;
+  end if;
 
   begin
     with scan_window as materialized (
       select runid from cron.job_run_details
-      where runid >= coalesce(v_after, '-9223372036854775808'::bigint)
-        and runid is distinct from v_after
+      where runid >= coalesce(v_after,'-9223372036854775808'::bigint)
+        and runid is distinct from v_after and runid <= v_through
       order by runid limit p_batch_size
     ), doomed as (
       select d.runid from scan_window w cross join lateral (
         select runid from cron.job_run_details
-        where runid = w.runid and status in ('succeeded', 'failed') and start_time < v_cutoff_at
+        where runid=w.runid and status in ('succeeded','failed') and start_time<v_cutoff_at
         for update skip locked
       ) d
     ), deleted as (
       delete from cron.job_run_details t using doomed d where t.runid = d.runid returning 1
     )
-    select (select max(runid) from scan_window), (select count(*) from deleted)
-    into v_last, v_deleted;
+    select (select max(runid) from scan_window),(select count(*) from deleted),
+      (select count(*) from scan_window)
+    into v_last,v_deleted,v_scanned;
+    if v_scanned < p_batch_size or v_last >= v_through then
+      v_last := null; v_through := null;
+    end if;
   exception when query_canceled or others then
-    v_deleted := 0;
-    v_error_code := sqlstate;
-    v_last := v_after;
+    v_deleted := 0; v_error_code := sqlstate; v_last := v_after;
   end;
 
-  insert into private.scheduler_history_cleanup_status(singleton, checked_at, retention_days, deleted_count, error_code, scan_after_runid)
-  values (true, clock_timestamp(), v_days, v_deleted, v_error_code, v_last)
-  on conflict (singleton) do update set checked_at=excluded.checked_at,
-    retention_days=excluded.retention_days, deleted_count=excluded.deleted_count,
-    error_code=excluded.error_code, scan_after_runid=excluded.scan_after_runid;
+  insert into private.scheduler_history_cleanup_status(
+    singleton,checked_at,retention_days,deleted_count,error_code,scan_after_runid,scan_through_runid
+  ) values(true,clock_timestamp(),v_days,v_deleted,v_error_code,v_last,v_through)
+  on conflict(singleton) do update set checked_at=excluded.checked_at,
+    retention_days=excluded.retention_days,deleted_count=excluded.deleted_count,
+    error_code=excluded.error_code,scan_after_runid=excluded.scan_after_runid,
+    scan_through_runid=excluded.scan_through_runid;
   return v_deleted;
 end
 $$;
@@ -3684,6 +3795,46 @@ $$;
 
 
 ALTER FUNCTION "private"."clear_weight_evidence_completion_on_bill_change"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) RETURNS bigint
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare cutoff_at timestamptz; corrections bigint; cancellations bigint;
+begin
+  if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
+  if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
+  cutoff_at:=private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
+  with candidates as (
+    select request_id from private.purchase_correction_results
+    where history_purged_at is null and created_at<cutoff_at
+    order by created_at,request_id limit p_batch_size for update skip locked
+  )
+  update private.purchase_correction_results r set actor_id=null,before_bill=null,after_bill=null,audit=null,
+    history_purged_at=clock_timestamp()
+  from candidates c where r.request_id=c.request_id;
+  get diagnostics corrections=row_count;
+  with candidates as (
+    select bill_id from private.purchase_cancellations
+    where history_purged_at is null and cancelled_at<cutoff_at
+    order by cancelled_at,bill_id limit (p_batch_size-corrections) for update skip locked
+  ), compacted as (
+    update private.purchase_cancellations r set
+      before_bill=(select jsonb_object_agg(key,value) from jsonb_each(r.before_bill)
+        where key=any(array['id','bill_date','server_bill_no','local_bill_no','customer_name','customer_class',
+          'source_rubber_export_id','bill_type','product_type','net_weight','average_price','net_rubber_value','deduction_total','net_total'])),
+      review=jsonb_build_object('inTransfer',r.review->'inTransfer'),history_purged_at=clock_timestamp()
+    from candidates c where r.bill_id=c.bill_id returning r.bill_id
+  ), transfers as (
+    update private.purchase_cancel_transfers t set snapshot='{}' from compacted c where t.bill_id=c.bill_id
+  )
+  select count(*) into cancellations from compacted;
+  return corrections+cancellations;
+end $$;
+
+
+ALTER FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."compact_rubber_queue_history"("p_days" integer, "p_batch_size" integer) RETURNS bigint
@@ -3752,7 +3903,6 @@ begin
     select distinct bill.id,parent.id,to_jsonb(parent) from public.money_transfers parent join public.money_transfers child on child.bundle_parent_id=parent.id
       join public.money_transfer_items i on i.transfer_id=child.id where i.source_id=bill.id and child.record_status='active'
     on conflict do nothing;
-  -- Capture bank/slip evidence while bill values and report membership are intact.
   perform private.restate_purchase_transfer(bill.id);
   if not private.rubber_bill_has_active_transfer(bill.id) then
     insert into private.purchase_cash_baselines(bill_id,baht,kip)
@@ -3765,7 +3915,6 @@ begin
     end if;
     perform private.apply_purchase_cash_difference(p_request_id,zero_bill);
   elsif (review->>'cashBaht')::numeric>0 then
-    -- The transfer owns its historical branch cash. Settlement starts from that amount.
     insert into private.purchase_cash_baselines(bill_id,baht,kip) values(bill.id,(review->>'cashBaht')::numeric,0);
     zero_bill:=bill; zero_bill.net_total:=0; zero_bill.currency_payment:=null;
     perform private.apply_purchase_cash_difference(p_request_id,zero_bill);
@@ -4455,7 +4604,7 @@ CREATE OR REPLACE FUNCTION "private"."current_rubber_bill_payload"("p_bill_id" "
     SET "search_path" TO 'public', 'private'
     AS $$
   select jsonb_build_object(
-    'operation', 'update',
+    'purchaseFsc', b.purchase_fsc, 'operation', 'update',
     'expectedRevisionNo', b.revision_no,
     'clientTempId', b.client_temp_id,
     'idempotencyKey', b.idempotency_key,
@@ -6121,7 +6270,9 @@ begin
       and status='active' and expires_at > clock_timestamp()) then
       raise exception 'CASH_COUNT_ACTIVE: สาขากำลังนับเงิน กรุณารอให้บันทึก ยกเลิก หรือหมดเวลา';
     end if;
-    if coalesce((private.cash_count_lock_state(loc,clock_timestamp())->>'locked')::boolean,false) then
+    if coalesce((private.cash_count_lock_state(loc,clock_timestamp())->>'locked')::boolean,false)
+    and not (tg_table_name in ('rubber_bills','rubber_bill_items','financial_transactions')
+      and private.purchase_admitted_before_cash_lock(loc)) then
       raise exception 'CASH_COUNT_OVERDUE_LOCKED: สาขาเกินกำหนดนับเงิน กรุณานับเงินหรือปลดล็อกชั่วคราว';
     end if;
   end loop;
@@ -6131,6 +6282,25 @@ end $$;
 
 
 ALTER FUNCTION "private"."guard_cash_count_movement"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."guard_fsc_coupon_fields"() RETURNS "trigger"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+begin
+ if current_user not in ('postgres','supabase_admin') then
+   if (tg_op='INSERT' and (new.show_fsc_coupon or new.fsc_coupon_revision<>0 or new.rubber_bill_mode<>'legacy' or new.fsc_rate<>1.5 or new.fsc_notice is not null))
+    or (tg_op='UPDATE' and (new.show_fsc_coupon,new.fsc_coupon_revision,new.rubber_bill_mode,new.fsc_rate,new.fsc_notice)
+     is distinct from (old.show_fsc_coupon,old.fsc_coupon_revision,old.rubber_bill_mode,old.fsc_rate,old.fsc_notice)) then
+     raise exception 'FSC_COUPON_RPC_REQUIRED' using errcode='42501';
+   end if;
+ end if;
+ return new;
+end $$;
+
+
+ALTER FUNCTION "private"."guard_fsc_coupon_fields"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."guard_individual_bonus_history"() RETURNS "trigger"
@@ -6416,6 +6586,23 @@ end $$;
 
 
 ALTER FUNCTION "private"."guard_purchase_cash_returned"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."guard_purchase_fsc"() RETURNS "trigger"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+begin
+ if current_user not in ('postgres','supabase_admin') and
+   ((tg_op='INSERT' and new.purchase_fsc is not null) or
+    (tg_op='UPDATE' and new.purchase_fsc is distinct from old.purchase_fsc)) then
+   raise exception 'FSC_PURCHASE_RPC_REQUIRED' using errcode='42501';
+ end if;
+ return new;
+end $$;
+
+
+ALTER FUNCTION "private"."guard_purchase_fsc"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."guard_purchase_product"() RETURNS "trigger"
@@ -6961,16 +7148,17 @@ ALTER FUNCTION "private"."guard_rubber_export_work_transfer"() OWNER TO "postgre
 CREATE OR REPLACE FUNCTION "private"."guard_sms_phone_change"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
-    AS $$
+    AS $_$
 declare change private.sms_phone_changes%rowtype;
 begin
   if new.phone is not distinct from old.phone and new.phone_change is not distinct from old.phone_change then return new; end if;
   select * into change from private.sms_phone_changes where user_id=old.id for update;
-  if change.user_id is null or change.expires_at<now() or new.phone<>change.phone
+  if change.user_id is null or change.expires_at<=clock_timestamp() or new.phone is null or new.phone is distinct from change.phone
     or not exists(select 1 from public.profiles where id=change.actor_id and role='super_admin' and is_active) then
     raise exception 'PHONE_CHANGE_REQUIRES_SUPER_ADMIN'; end if;
   if new.phone is distinct from old.phone then
-    update public.profiles set phone='0'||substring(new.phone from 3),updated_at=now() where id=new.id;
+    update public.profiles set phone=case when new.phone ~ '^66[0-9]{9}$'
+      then '0'||substring(new.phone from 3) else '+'||new.phone end,updated_at=now() where id=new.id;
     insert into private.sms_account_security(user_id,revoked_before) values(new.id,clock_timestamp())
       on conflict(user_id) do update set revoked_before=clock_timestamp(),generation=private.sms_account_security.generation+1;
     delete from private.sms_login_challenges where user_id=new.id;
@@ -6979,7 +7167,7 @@ begin
     delete from private.sms_phone_changes where user_id=new.id;
   end if;
   return new;
-end $$;
+end $_$;
 
 
 ALTER FUNCTION "private"."guard_sms_phone_change"() OWNER TO "postgres";
@@ -7633,6 +7821,7 @@ begin
       'relationLockReason', 'แก้ไขหรือลบที่บิลรับซื้อต้นทาง',
       'reportLockNo', max(feed_report_lock.report_no)
     )) into v_result
+
     from public.rubber_bills b
     left join lateral (
       select report.report_no
@@ -7645,6 +7834,7 @@ begin
       order by report.created_at desc, report.id desc
       limit 1
     ) feed_report_lock on true
+
     where b.product_type=case when p_source_kind='dried_cassava_daily' then 'dried_cassava' when p_source_kind='cassava_daily' then 'cassava' else 'rubber' end and b.location_id = p_location_id and b.bill_date = p_source_date
       and (b.record_status='active' or exists(select 1 from private.purchase_cancellations cancel where cancel.bill_id=b.id and not (cancel.review->>'inTransfer')::boolean)) and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
       and (private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
@@ -8319,7 +8509,7 @@ $$;
 ALTER FUNCTION "private"."lock_report_locations"("p_location_ids" "uuid"[]) OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_export_payments" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_export_payments" (
     "export_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "contract_version" smallint DEFAULT 1 NOT NULL,
@@ -8459,7 +8649,7 @@ $$;
 ALTER FUNCTION "private"."money_history_source_creator"("p_type" "text", "p_id" "uuid") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."money_transfers" (
+CREATE TABLE IF NOT EXISTS "public"."money_transfers" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "client_temp_id" "text",
     "idempotency_key" "text",
@@ -9748,7 +9938,8 @@ begin
         or not exists(select 1 from public.locations where id=j.location_id and is_active) then
         code:='ACTOR_PERMISSION_PAUSED'; next_state:='paused';
       elsif exists(select 1 from public.cash_count_sessions where location_id=j.location_id and status='active' and expires_at>clock_timestamp())
-        or coalesce((private.cash_count_lock_state(j.location_id,clock_timestamp())->>'locked')::boolean,false) then
+        or (coalesce((private.cash_count_lock_state(j.location_id,clock_timestamp())->>'locked')::boolean,false)
+    and not private.purchase_admitted_before_cash_lock(j.location_id)) then
         code:='CASH_COUNT_PAUSED'; next_state:='paused';
       else
         if j.action in ('approve','cancel') then
@@ -9831,7 +10022,7 @@ begin
     else r:=null; end if;
     update private.rubber_queue_jobs set state=case when terminal then 'done' else next_state end,
       result=r,error_code=code,attempts=attempts+1,version=version+1,
-      next_attempt_at=clock_timestamp()+make_interval(secs=>case when next_state='paused' then 30
+      next_attempt_at=clock_timestamp()+make_interval(secs=>case when next_state='paused' and code='CASH_COUNT_PAUSED' then 900 when next_state='paused' then 30
         else least(300,5*power(2,least(j.attempts,6))::integer) end),
       completed_at=case when terminal then clock_timestamp() end,
       payload=case when terminal then null else payload end
@@ -9863,6 +10054,19 @@ end $$;
 
 
 ALTER FUNCTION "private"."propagate_purchase_global_controls"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."purchase_admitted_before_cash_lock"("p_location" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select coalesce((select j.action='create' and j.location_id=p_location
+    and j.accepted_at < (private.cash_count_lock_state(p_location,clock_timestamp())->>'lockAt')::timestamptz
+    from private.rubber_execution_job() j),false)
+$$;
+
+
+ALTER FUNCTION "private"."purchase_admitted_before_cash_lock"("p_location" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."purchase_bill_locked"("bill" "uuid") RETURNS boolean
@@ -12322,7 +12526,7 @@ begin
     return jsonb_build_object('disposition', 'failed', 'errorMessage', 'Location access denied or invalid identity');
   end if;
   begin
-    v_payload := private.normalize_rubber_bill_calculation_payload(payload);
+    v_payload := private.normalize_rubber_bill_calculation_payload(payload); perform private.assert_fsc_purchase(v_payload);
   exception
     when raise_exception then
       return jsonb_build_object('disposition', 'failed', 'errorMessage', sqlerrm);
@@ -12406,14 +12610,14 @@ begin
   return jsonb_build_object(
     'disposition', case
       when v_non_price_approval then 'approval_required'
-      when v_price_changed and v_max_price is not null and v_max_price > v_policy.effective_price_cap
+      when v_price_changed and v_max_price is not null and v_max_price > v_policy.effective_price_cap and not private.assert_fsc_purchase(v_payload)
         then 'approval_required'
       else 'direct'
     end,
     'priceDecision', case
       when v_non_price_approval then 'not_applicable'
       when not v_price_changed then 'unchanged'
-      when v_max_price is not null and v_max_price > v_policy.effective_price_cap then 'above_cap'
+      when v_max_price is not null and v_max_price > v_policy.effective_price_cap and not private.assert_fsc_purchase(v_payload) then 'above_cap'
       else 'within_cap'
     end,
     'priceChanged', v_price_changed,
@@ -12483,7 +12687,7 @@ $$;
 ALTER FUNCTION "private"."rubber_execution_actor"() OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_queue_jobs" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_queue_jobs" (
     "command_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "actor_user_id" "uuid" NOT NULL,
@@ -12712,7 +12916,7 @@ $$;
 ALTER FUNCTION "private"."rubber_queue_view"("j" "private"."rubber_queue_jobs") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_bill_approval_requests" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_requests" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "operation" "text" NOT NULL,
     "request_status" "text" DEFAULT 'pending'::"text" NOT NULL,
@@ -14052,7 +14256,7 @@ begin
     return jsonb_build_object('status', 'failed', 'errorMessage', 'Location access denied or invalid identity');
   end if;
 
-  payload := private.normalize_rubber_bill_calculation_payload(payload);
+  payload := private.normalize_rubber_bill_calculation_payload(payload); perform private.assert_fsc_purchase(payload);
 
   perform pg_advisory_xact_lock(hashtextextended(v_location_id::text, 0));
 
@@ -14218,7 +14422,7 @@ begin
           'errorMessage', 'ราคายางต้องไม่ติดลบและมีทศนิยมไม่เกิน 5 ตำแหน่ง'
         );
       end if;
-      if v_price_cap is not null and v_price > v_price_cap then
+      if v_price_cap is not null and v_price > v_price_cap and not private.assert_fsc_purchase(payload) then
         v_has_exceeded_cap := true;
       end if;
     end loop;
@@ -14861,6 +15065,29 @@ $$;
 ALTER FUNCTION "private"."try_rubber_bill_submission_fingerprint"("p_payload" "jsonb") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."valid_fsc_notice"("n" "jsonb") RETURNS boolean
+    LANGUAGE "sql" IMMUTABLE
+    SET "search_path" TO ''
+    AS $$
+  with trim_chars(chars) as (
+    values (U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')
+  )
+  select coalesce(jsonb_typeof(n) = 'object' and
+    (select bool_and(coalesce(jsonb_typeof(n->k) = 'string' and length(btrim(n->>k, chars)) between 1 and lim, false))
+      from (values ('headline',120),('intro',120),('documents',1800),('note',200),('deadline',160)) as fields(k,lim))
+    and (not (n ? 'promotion') or coalesce(
+      jsonb_typeof(n->'promotion') = 'object'
+      and n#>>'{promotion,mode}' in ('calculate','text','hidden')
+      and jsonb_typeof(n#>'{promotion,text}') = 'string'
+      and length(n#>>'{promotion,text}') <= 500
+      and (n#>>'{promotion,mode}' <> 'text' or length(btrim(n#>>'{promotion,text}', chars)) > 0), false)), false)
+  from trim_chars;
+$$;
+
+
+ALTER FUNCTION "private"."valid_fsc_notice"("n" "jsonb") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."validate_cash_alert_group_input"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_amount" numeric) RETURNS "uuid"[]
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -15308,6 +15535,21 @@ $$;
 
 
 ALTER FUNCTION "private"."validate_wex_rubber_exports"("p_location_id" "uuid", "p_wex_id" "uuid", "p_rubber_export_ids" "uuid"[]) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."wake_cash_paused_purchase_jobs"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+begin
+  perform private.lock_report_locations(array[new.location_id]);
+  update private.rubber_queue_jobs set next_attempt_at=clock_timestamp(),version=version+1
+    where location_id=new.location_id and state='paused' and error_code='CASH_COUNT_PAUSED';
+  return new;
+end $$;
+
+
+ALTER FUNCTION "private"."wake_cash_paused_purchase_jobs"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."withdrawal_adjustment_blocking_slip"("p_adjustment_id" "uuid") RETURNS TABLE("id" "uuid", "month" "text", "status" "text")
@@ -21276,7 +21518,7 @@ $$;
 ALTER FUNCTION "public"."dissolve_payment_bundle"("p_bundle_id" "uuid", "p_expected_revision" integer) OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."financial_transactions" (
+CREATE TABLE IF NOT EXISTS "public"."financial_transactions" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "profile_id" "uuid" NOT NULL,
     "type" "public"."financial_transaction_type" NOT NULL,
@@ -21328,7 +21570,7 @@ $$;
 ALTER FUNCTION "public"."expense_location_name"("source_row" "public"."financial_transactions") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."payroll_slips" (
+CREATE TABLE IF NOT EXISTS "public"."payroll_slips" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "profile_id" "uuid" NOT NULL,
     "month" "text" NOT NULL,
@@ -24443,18 +24685,20 @@ begin
           max(coalesce(b.client_recorded_at, b.updated_at, b.created_at)) as recorded_at,
           max(b.updated_at) as updated_at, max(b.revision_no) as revision_no,
           max(feed_report_lock.report_no) as report_lock_no
-        from public.rubber_bills b
-        left join lateral (
-          select report.report_no
-          from public.report_items item
-          join public.report_batches report on report.id = item.report_id
-          where item.entity_type = 'rubber_bill'
-            and item.entity_id = b.id
-            and item.active = true
-            and report.status = 'active'
-          order by report.created_at desc, report.id desc
-          limit 1
-        ) feed_report_lock on true
+
+    from public.rubber_bills b
+    left join lateral (
+      select report.report_no
+      from public.report_items item
+      join public.report_batches report on report.id = item.report_id
+      where item.entity_type = 'rubber_bill'
+        and item.entity_id = b.id
+        and item.active = true
+        and report.status = 'active'
+      order by report.created_at desc, report.id desc
+      limit 1
+    ) feed_report_lock on true
+
         where b.location_id = p_location_id and (b.record_status='active' or exists(select 1 from private.purchase_cancellations cancel where cancel.bill_id=b.id and not (cancel.review->>'inTransfer')::boolean)) and (b.net_total > 0 or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
           and (private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id))
           and not exists (
@@ -26189,7 +26433,7 @@ begin
         ) end
       )
       else jsonb_build_object(
-        'row_kind', 'approval_create', 'product_type', r.product_type,
+        'purchase_fsc', r.proposed_payload->'purchaseFsc', 'row_kind', 'approval_create', 'product_type', r.product_type,
         'work_identity', 'approval:' || r.id::text,
         'id', r.id,
         'client_temp_id', r.client_temp_id,
@@ -27834,8 +28078,9 @@ CREATE OR REPLACE FUNCTION "public"."prepare_sms_phone_change"("p_actor" "uuid",
     AS $_$
 begin
   if not exists(select 1 from public.profiles where id=p_actor and role='super_admin' and is_active) then raise exception 'FORBIDDEN'; end if;
-  if p_phone !~ '^66[0-9]{9}$' or exists(select 1 from auth.users where phone=p_phone and id<>p_target) then raise exception 'INVALID_PHONE'; end if;
-  insert into private.sms_phone_changes values(p_target,p_actor,p_phone,now()+interval '1 minute')
+  if p_phone is null or p_phone !~ '^(66[689][0-9]{8}|856(20[0-9]{8}|30[0-9]{7,8}))$'
+    or exists(select 1 from auth.users where phone=p_phone and id<>p_target) then raise exception 'INVALID_PHONE'; end if;
+  insert into private.sms_phone_changes values(p_target,p_actor,p_phone,clock_timestamp()+interval '1 minute')
     on conflict(user_id) do update set actor_id=excluded.actor_id,phone=excluded.phone,expires_at=excluded.expires_at;
 end $_$;
 
@@ -28790,7 +29035,7 @@ $$;
 ALTER FUNCTION "public"."replace_time_tracking_segments"("p_profile_id" "uuid", "p_selections" "jsonb", "p_full_snapshot" "jsonb", "p_comment" "text") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_exports" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_exports" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "export_no" "text" NOT NULL,
     "export_date" "date" NOT NULL,
@@ -28933,7 +29178,7 @@ CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "public"."fina
 ALTER FUNCTION "public"."report_lock_no"("source_row" "public"."financial_transactions") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense" (
+CREATE TABLE IF NOT EXISTS "public"."income_expense" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "client_temp_id" "text",
     "local_bill_no" "text" NOT NULL,
@@ -29031,7 +29276,7 @@ $$;
 ALTER FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_exports") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."stock_entries" (
+CREATE TABLE IF NOT EXISTS "public"."stock_entries" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "server_bill_no" "text",
     "tx_date" "date" NOT NULL,
@@ -29067,7 +29312,7 @@ CREATE OR REPLACE FUNCTION "public"."report_lock_no"("source_row" "public"."stoc
 ALTER FUNCTION "public"."report_lock_no"("source_row" "public"."stock_entries") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_segments" (
+CREATE TABLE IF NOT EXISTS "public"."time_segments" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "profile_id" "uuid" NOT NULL,
     "start_time" timestamp with time zone DEFAULT "now"() NOT NULL,
@@ -29700,7 +29945,7 @@ $$;
 ALTER FUNCTION "public"."review_branch_bonus"("p_location" "uuid") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."report_batches" (
+CREATE TABLE IF NOT EXISTS "public"."report_batches" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "report_no" "text" NOT NULL,
     "report_date" "date" NOT NULL,
@@ -30183,6 +30428,37 @@ $$;
 
 
 ALTER FUNCTION "public"."save_dashboard_stock_alert_threshold"("p_location_id" "uuid", "p_product_id" "uuid", "p_minimum_balance" numeric) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid", "p_enabled" boolean, "p_revision" integer, "p_mode" "text" DEFAULT NULL::"text", "p_rate" numeric DEFAULT NULL::numeric, "p_notice" "jsonb" DEFAULT NULL::"jsonb") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result public.locations%rowtype;
+begin
+ perform 1 from public.profiles where id=auth.uid() for share;
+ if not coalesce(private.is_active_user(),false) or not coalesce(private.can_access_super_admin_features(),false) then
+   raise exception 'FSC_COUPON_FORBIDDEN' using errcode='42501'; end if;
+ if p_enabled is null or p_revision is null or p_revision<0 or
+   (p_mode is not null and p_mode not in ('legacy','normal','choice')) or
+   (p_rate is not null and (p_rate<0 or p_rate>9999 or round(p_rate,2)<>p_rate)) or
+   (p_notice is not null and not private.valid_fsc_notice(p_notice)) then
+   raise exception 'FSC_COUPON_INVALID' using errcode='22023'; end if;
+ perform pg_advisory_xact_lock(hashtextextended(p_location_id::text,0));
+ update public.locations set show_fsc_coupon=p_enabled,fsc_coupon_revision=fsc_coupon_revision+1,
+  rubber_bill_mode=coalesce(p_mode,rubber_bill_mode),fsc_rate=coalesce(p_rate,fsc_rate),fsc_notice=coalesce(p_notice,fsc_notice)
+ where id=p_location_id and is_active and fsc_coupon_revision=p_revision returning * into result;
+ if not found then
+  if not exists(select 1 from public.locations where id=p_location_id and is_active) then
+    raise exception 'FSC_COUPON_NOT_FOUND' using errcode='P0002'; end if;
+  raise exception 'FSC_COUPON_CONFLICT' using errcode='40001';
+ end if;
+ return jsonb_strip_nulls(jsonb_build_object('enabled',result.show_fsc_coupon,'revision',result.fsc_coupon_revision,
+  'mode',result.rubber_bill_mode,'rate',result.fsc_rate,'notice',result.fsc_notice));
+end $$;
+
+
+ALTER FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid", "p_enabled" boolean, "p_revision" integer, "p_mode" "text", "p_rate" numeric, "p_notice" "jsonb") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) RETURNS "jsonb"
@@ -32567,6 +32843,7 @@ begin
       or j.action<>action or j.fingerprint<>fp then raise exception 'COMMAND_MISMATCH'; end if;
     return private.rubber_queue_view(j);
   end if;
+  if action in ('create','update') then perform private.assert_fsc_purchase(normalized); end if;
   if action in ('approve','cancel') then
     select * into req from public.rubber_bill_approval_requests where id=target and location_id=loc and request_status='pending';
     if req.id is null then stale:=true; end if;
@@ -32586,7 +32863,7 @@ begin
     end if;
   end if;
   select to_jsonb(p) into policy from private.resolve_rubber_bill_price_policy_without_quota(loc) p;
-  if policy is null or policy->>'central_price' is null then raise exception 'POLICY_UNAVAILABLE'; end if;
+  policy:=policy || jsonb_build_object('fsc',(select jsonb_build_object('mode',rubber_bill_mode,'rate',fsc_rate,'revision',fsc_coupon_revision) from public.locations where id=loc)); if policy is null or policy->>'central_price' is null then raise exception 'POLICY_UNAVAILABLE'; end if;
   insert into private.rubber_queue_jobs(command_id,location_id,actor_user_id,client_temp_id,action,fingerprint,payload,
     target_request_id,target_fingerprint,reference,policy,state,result,completed_at,error_code)
   values(cmd,loc,auth.uid(),client,action,fp,case when stale then null else normalized end,target,
@@ -33724,9 +34001,9 @@ begin
   if v_result->>'status' = 'synced'
      and v_normalized->>'operation' in ('create', 'update') then
     update public.rubber_bills
-    set price_adjustment_target = (v_normalized->>'priceAdjustmentTarget')::numeric
+    set purchase_fsc = v_normalized->'purchaseFsc', price_adjustment_target = (v_normalized->>'priceAdjustmentTarget')::numeric
     where id = (v_result->>'id')::uuid
-      and price_adjustment_target is distinct from (v_normalized->>'priceAdjustmentTarget')::numeric;
+      and (purchase_fsc is distinct from v_normalized->'purchaseFsc' or price_adjustment_target is distinct from (v_normalized->>'priceAdjustmentTarget')::numeric);
   end if;
   return v_result;
 end;
@@ -35559,7 +35836,7 @@ $$;
 ALTER FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid") OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_bank_evidence" (
+CREATE TABLE IF NOT EXISTS "public"."cash_count_bank_evidence" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "session_id" "uuid" NOT NULL,
     "owner_user_id" "uuid" NOT NULL,
@@ -35584,7 +35861,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_bank_evidence" (
 ALTER TABLE "public"."cash_count_bank_evidence" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_sessions" (
+CREATE TABLE IF NOT EXISTS "public"."cash_count_sessions" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "location_id" "uuid" NOT NULL,
     "cutoff_at" timestamp with time zone NOT NULL,
@@ -35606,7 +35883,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_sessions" (
 ALTER TABLE "public"."cash_count_sessions" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_counts" (
+CREATE TABLE IF NOT EXISTS "public"."cash_counts" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "session_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -35666,7 +35943,7 @@ CREATE OR REPLACE VIEW "private"."abandoned_cash_count_rounds" WITH ("security_i
 ALTER VIEW "private"."abandoned_cash_count_rounds" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."approval_request_replay_guards" (
+CREATE TABLE IF NOT EXISTS "private"."approval_request_replay_guards" (
     "workflow" "text" NOT NULL,
     "request_key" "text" NOT NULL,
     "terminal_status" "text" NOT NULL,
@@ -35680,7 +35957,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."approval_request_replay_guar
 ALTER TABLE "private"."approval_request_replay_guards" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_device_reset_receipts" (
+CREATE TABLE IF NOT EXISTS "private"."bill_device_reset_receipts" (
     "request_id" "uuid" NOT NULL,
     "actor_user_id" "uuid" NOT NULL,
     "snapshot" "text" NOT NULL,
@@ -35696,7 +35973,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_device_reset_receipts" 
 ALTER TABLE "private"."bill_device_reset_receipts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_issuer_device_heads" (
+CREATE TABLE IF NOT EXISTS "private"."bill_issuer_device_heads" (
     "installation_id" "uuid" NOT NULL,
     "generation_id" "uuid" NOT NULL,
     "device_id" "uuid" NOT NULL
@@ -35706,7 +35983,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_issuer_device_heads" (
 ALTER TABLE "private"."bill_issuer_device_heads" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_issuer_devices" (
+CREATE TABLE IF NOT EXISTS "private"."bill_issuer_devices" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "code" "text" NOT NULL,
     "installation_id" "uuid" NOT NULL,
@@ -35720,7 +35997,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_issuer_devices" (
 ALTER TABLE "private"."bill_issuer_devices" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_issuer_global_counter" (
+CREATE TABLE IF NOT EXISTS "private"."bill_issuer_global_counter" (
     "id" boolean DEFAULT true NOT NULL,
     "last_code" bigint NOT NULL,
     "registry_epoch" integer DEFAULT 0 NOT NULL,
@@ -35733,7 +36010,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_issuer_global_counter" 
 ALTER TABLE "private"."bill_issuer_global_counter" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_number_issuer_proofs" (
+CREATE TABLE IF NOT EXISTS "private"."bill_number_issuer_proofs" (
     "digest" "text" NOT NULL,
     CONSTRAINT "bill_number_issuer_proofs_digest_check" CHECK (("digest" ~ '^[a-f0-9]{64}$'::"text"))
 );
@@ -35742,7 +36019,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."bill_number_issuer_proofs" (
 ALTER TABLE "private"."bill_number_issuer_proofs" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_batches" (
+CREATE TABLE IF NOT EXISTS "private"."branch_bonus_batches" (
     "id" "uuid" NOT NULL,
     "actor_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -35754,7 +36031,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_batches" (
 ALTER TABLE "private"."branch_bonus_batches" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_exports" (
+CREATE TABLE IF NOT EXISTS "private"."branch_bonus_exports" (
     "bonus_id" "uuid" NOT NULL,
     "export_id" "uuid" NOT NULL
 );
@@ -35763,7 +36040,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_exports" (
 ALTER TABLE "private"."branch_bonus_exports" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_observations" (
+CREATE TABLE IF NOT EXISTS "private"."branch_bonus_observations" (
     "bonus_id" "uuid" NOT NULL,
     "origin_bonus_id" "uuid" NOT NULL,
     "source_key" "text" NOT NULL,
@@ -35774,7 +36051,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_observations" (
 ALTER TABLE "private"."branch_bonus_observations" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_request_receipts" (
+CREATE TABLE IF NOT EXISTS "private"."branch_bonus_request_receipts" (
     "id" "uuid" NOT NULL,
     "actor_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -35786,7 +36063,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_request_receipt
 ALTER TABLE "private"."branch_bonus_request_receipts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_source_gaps" (
+CREATE TABLE IF NOT EXISTS "private"."branch_bonus_source_gaps" (
     "location_id" "uuid" NOT NULL,
     "business_date" "date" NOT NULL,
     "kind" "text" NOT NULL,
@@ -35797,7 +36074,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_source_gaps" (
 ALTER TABLE "private"."branch_bonus_source_gaps" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."money_transfer_slips" (
+CREATE TABLE IF NOT EXISTS "public"."money_transfer_slips" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "transfer_id" "uuid" NOT NULL,
     "amount" numeric(14,2) DEFAULT 0 NOT NULL,
@@ -35922,7 +36199,7 @@ UNION ALL
 ALTER VIEW "private"."branch_bonus_source_rows" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_sources" (
+CREATE TABLE IF NOT EXISTS "private"."branch_bonus_sources" (
     "bonus_id" "uuid" NOT NULL,
     "origin_bonus_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -35933,7 +36210,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."branch_bonus_sources" (
 ALTER TABLE "private"."branch_bonus_sources" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."browser_approvals" (
+CREATE TABLE IF NOT EXISTS "private"."browser_approvals" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "user_id" "uuid" NOT NULL,
     "secret_hash" "text" NOT NULL,
@@ -35951,7 +36228,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."browser_approvals" (
 ALTER TABLE "private"."browser_approvals" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."browser_session_approvals" (
+CREATE TABLE IF NOT EXISTS "private"."browser_session_approvals" (
     "session_id" "uuid" NOT NULL,
     "browser_id" "uuid" NOT NULL,
     "generation" bigint NOT NULL
@@ -35961,7 +36238,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."browser_session_approvals" (
 ALTER TABLE "private"."browser_session_approvals" OWNER TO "postgres";
 
 
-CREATE SEQUENCE IF NOT EXISTS IF NOT EXISTS "private"."cash_count_number_seq"
+CREATE SEQUENCE IF NOT EXISTS "private"."cash_count_number_seq"
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -35972,7 +36249,7 @@ CREATE SEQUENCE IF NOT EXISTS IF NOT EXISTS "private"."cash_count_number_seq"
 ALTER SEQUENCE "private"."cash_count_number_seq" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."cash_count_retention_scan" (
+CREATE TABLE IF NOT EXISTS "private"."cash_count_retention_scan" (
     "singleton" boolean DEFAULT true NOT NULL,
     "after_id" "uuid",
     CONSTRAINT "cash_count_retention_scan_singleton_check" CHECK ("singleton")
@@ -35997,7 +36274,7 @@ CREATE TABLE IF NOT EXISTS "private"."purchase_cancellations" (
 ALTER TABLE "private"."purchase_cancellations" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_cash_baselines" (
+CREATE TABLE IF NOT EXISTS "private"."purchase_cash_baselines" (
     "bill_id" "uuid" NOT NULL,
     "baht" numeric NOT NULL,
     "kip" numeric NOT NULL,
@@ -36008,7 +36285,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_cash_baselines" (
 ALTER TABLE "private"."purchase_cash_baselines" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."money_transfer_items" (
+CREATE TABLE IF NOT EXISTS "public"."money_transfer_items" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "transfer_id" "uuid" NOT NULL,
     "source_type" "text" NOT NULL,
@@ -36080,7 +36357,7 @@ UNION ALL
 ALTER VIEW "private"."currency_cash_sources" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."currency_submission_identities" (
+CREATE TABLE IF NOT EXISTS "private"."currency_submission_identities" (
     "domain" "text" NOT NULL,
     "command_key" "text" NOT NULL,
     "actor_id" "uuid" NOT NULL,
@@ -36093,7 +36370,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."currency_submission_identiti
 ALTER TABLE "private"."currency_submission_identities" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."dashboard_money_event_projection" (
+CREATE TABLE IF NOT EXISTS "private"."dashboard_money_event_projection" (
     "source_type" "text" NOT NULL,
     "source_id" "uuid" NOT NULL,
     "event_key" "text" NOT NULL,
@@ -36104,7 +36381,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."dashboard_money_event_projec
 ALTER TABLE "private"."dashboard_money_event_projection" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."document_number_counters" (
+CREATE TABLE IF NOT EXISTS "private"."document_number_counters" (
     "document_kind" "text" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "document_date" "date" NOT NULL,
@@ -36121,7 +36398,7 @@ ALTER TABLE "private"."document_number_counters" OWNER TO "postgres";
 COMMENT ON TABLE "private"."document_number_counters" IS 'Durable per-location/date RPT, REX, and WEX sequence state that survives source deletion.';
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_export_payment_cancel_requests" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_export_payment_cancel_requests" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "export_id" "uuid",
     "location_id" "uuid" NOT NULL,
@@ -36156,7 +36433,7 @@ CREATE OR REPLACE VIEW "private"."expired_rex_payment_cancels" WITH ("security_i
 ALTER VIEW "private"."expired_rex_payment_cancels" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_background_commands" (
+CREATE TABLE IF NOT EXISTS "private"."income_expense_background_commands" (
     "command_id" "uuid" NOT NULL,
     "actor_user_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -36172,7 +36449,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_background_co
 ALTER TABLE "private"."income_expense_background_commands" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_create_receipts" (
+CREATE TABLE IF NOT EXISTS "private"."income_expense_create_receipts" (
     "client_temp_id" "text" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "actor_user_id" "uuid" NOT NULL,
@@ -36184,7 +36461,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_create_receip
 ALTER TABLE "private"."income_expense_create_receipts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_number_bindings" (
+CREATE TABLE IF NOT EXISTS "private"."income_expense_number_bindings" (
     "client_temp_id" "text" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "base_number" "text" NOT NULL,
@@ -36196,7 +36473,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_number_bindin
 ALTER TABLE "private"."income_expense_number_bindings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_suffix_counters" (
+CREATE TABLE IF NOT EXISTS "private"."income_expense_suffix_counters" (
     "location_id" "uuid" NOT NULL,
     "base_number" "text" NOT NULL,
     "last_suffix" bigint NOT NULL
@@ -36206,7 +36483,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."income_expense_suffix_counte
 ALTER TABLE "private"."income_expense_suffix_counters" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."individual_bonus_days" (
+CREATE TABLE IF NOT EXISTS "private"."individual_bonus_days" (
     "bonus_id" "uuid" NOT NULL,
     "profile_id" "uuid" NOT NULL,
     "work_date" "date" NOT NULL,
@@ -36217,7 +36494,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."individual_bonus_days" (
 ALTER TABLE "private"."individual_bonus_days" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."individual_bonus_exports" (
+CREATE TABLE IF NOT EXISTS "private"."individual_bonus_exports" (
     "bonus_id" "uuid" NOT NULL,
     "export_id" "uuid" NOT NULL
 );
@@ -36226,7 +36503,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."individual_bonus_exports" (
 ALTER TABLE "private"."individual_bonus_exports" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."individual_bonus_receipts" (
+CREATE TABLE IF NOT EXISTS "private"."individual_bonus_receipts" (
     "id" "uuid" NOT NULL,
     "actor_id" "uuid" NOT NULL,
     "fingerprint" "text" NOT NULL,
@@ -36237,7 +36514,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."individual_bonus_receipts" (
 ALTER TABLE "private"."individual_bonus_receipts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."kip_rate_history" (
+CREATE TABLE IF NOT EXISTS "private"."kip_rate_history" (
     "location_id" "uuid" NOT NULL,
     "revision" integer NOT NULL,
     "rate" numeric(14,4) NOT NULL,
@@ -36250,7 +36527,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."kip_rate_history" (
 ALTER TABLE "private"."kip_rate_history" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."legacy_bill_issuer_refs" (
+CREATE TABLE IF NOT EXISTS "private"."legacy_bill_issuer_refs" (
     "id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "code" "text" NOT NULL
@@ -36260,7 +36537,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."legacy_bill_issuer_refs" (
 ALTER TABLE "private"."legacy_bill_issuer_refs" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."master_data_commands" (
+CREATE TABLE IF NOT EXISTS "private"."master_data_commands" (
     "actor_id" "uuid" NOT NULL,
     "request_key" "text" NOT NULL,
     "kind" "text" NOT NULL,
@@ -36273,7 +36550,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."master_data_commands" (
 ALTER TABLE "private"."master_data_commands" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."master_data_sequences" (
+CREATE TABLE IF NOT EXISTS "private"."master_data_sequences" (
     "kind" "text" NOT NULL,
     "year_prefix" "text" NOT NULL,
     "last_value" bigint NOT NULL
@@ -36283,7 +36560,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."master_data_sequences" (
 ALTER TABLE "private"."master_data_sequences" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."money_transfer_delete_context" (
+CREATE TABLE IF NOT EXISTS "private"."money_transfer_delete_context" (
     "backend_pid" integer NOT NULL,
     "transaction_id" bigint NOT NULL,
     "transfer_id" "uuid" NOT NULL
@@ -36293,7 +36570,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."money_transfer_delete_contex
 ALTER TABLE "private"."money_transfer_delete_context" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_approval_group_locations" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_approval_group_locations" (
     "group_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
@@ -36318,7 +36595,7 @@ CREATE OR REPLACE VIEW "private"."purchase_approval_group_locations" AS
 ALTER VIEW "private"."purchase_approval_group_locations" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_approval_groups" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_approval_groups" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "edit_window_minutes" integer NOT NULL,
     "configured_price" numeric(12,2),
@@ -36362,7 +36639,7 @@ CREATE OR REPLACE VIEW "private"."purchase_approval_groups" AS
 ALTER VIEW "private"."purchase_approval_groups" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_bill_approval_settings" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_bill_approval_settings" (
     "id" boolean DEFAULT true NOT NULL,
     "edit_window_minutes" integer DEFAULT 30 NOT NULL,
     "configured_price" numeric(12,2),
@@ -36459,7 +36736,7 @@ CREATE OR REPLACE VIEW "private"."purchase_approval_settings" AS
 ALTER VIEW "private"."purchase_approval_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_cancel_transfers" (
+CREATE TABLE IF NOT EXISTS "private"."purchase_cancel_transfers" (
     "bill_id" "uuid" NOT NULL,
     "transfer_id" "uuid" NOT NULL,
     "snapshot" "jsonb" NOT NULL
@@ -36467,17 +36744,6 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_cancel_transfers" (
 
 
 ALTER TABLE "private"."purchase_cancel_transfers" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_correction_context" (
-    "backend_pid" integer NOT NULL,
-    "transaction_id" bigint NOT NULL,
-    "entity_type" "text" NOT NULL,
-    "entity_id" "uuid" NOT NULL
-);
-
-
-ALTER TABLE "private"."purchase_correction_context" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "private"."purchase_correction_results" (
@@ -36497,7 +36763,35 @@ CREATE TABLE IF NOT EXISTS "private"."purchase_correction_results" (
 ALTER TABLE "private"."purchase_correction_results" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_correction_settlements" (
+CREATE OR REPLACE VIEW "private"."purchase_change_history" WITH ("security_invoker"='true') AS
+ SELECT 'correction'::"text" AS "kind",
+    "purchase_correction_results"."request_id" AS "id",
+    "purchase_correction_results"."created_at" AS "finished_at"
+   FROM "private"."purchase_correction_results"
+  WHERE ("purchase_correction_results"."history_purged_at" IS NULL)
+UNION ALL
+ SELECT 'cancellation'::"text" AS "kind",
+    "purchase_cancellations"."bill_id" AS "id",
+    "purchase_cancellations"."cancelled_at" AS "finished_at"
+   FROM "private"."purchase_cancellations"
+  WHERE ("purchase_cancellations"."history_purged_at" IS NULL);
+
+
+ALTER VIEW "private"."purchase_change_history" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."purchase_correction_context" (
+    "backend_pid" integer NOT NULL,
+    "transaction_id" bigint NOT NULL,
+    "entity_type" "text" NOT NULL,
+    "entity_id" "uuid" NOT NULL
+);
+
+
+ALTER TABLE "private"."purchase_correction_context" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."purchase_correction_settlements" (
     "request_id" "uuid" NOT NULL,
     "currency" "text" NOT NULL,
     "bill_id" "uuid" NOT NULL,
@@ -36510,7 +36804,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_correction_settleme
 ALTER TABLE "private"."purchase_correction_settlements" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_transfer_report_evidence" (
+CREATE TABLE IF NOT EXISTS "private"."purchase_transfer_report_evidence" (
     "report_id" "uuid" NOT NULL,
     "transfer_id" "uuid" NOT NULL,
     "snapshot" "jsonb" NOT NULL
@@ -36520,7 +36814,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_transfer_report_evi
 ALTER TABLE "private"."purchase_transfer_report_evidence" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_transfer_supplements" (
+CREATE TABLE IF NOT EXISTS "private"."purchase_transfer_supplements" (
     "slip_id" "uuid" NOT NULL,
     "transfer_id" "uuid" NOT NULL,
     "created_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL
@@ -36530,7 +36824,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."purchase_transfer_supplement
 ALTER TABLE "private"."purchase_transfer_supplements" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_weight_alert_group_locations" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_weight_alert_group_locations" (
     "group_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
@@ -36555,7 +36849,7 @@ CREATE OR REPLACE VIEW "private"."purchase_weight_alert_group_locations" AS
 ALTER VIEW "private"."purchase_weight_alert_group_locations" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_weight_alert_groups" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_weight_alert_groups" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "threshold_kg" integer NOT NULL,
     "updated_by_user_id" "uuid",
@@ -36589,7 +36883,7 @@ CREATE OR REPLACE VIEW "private"."purchase_weight_alert_groups" AS
 ALTER VIEW "private"."purchase_weight_alert_groups" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rex_payment_cancel_results" (
+CREATE TABLE IF NOT EXISTS "private"."rex_payment_cancel_results" (
     "request_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "request_status" "text" NOT NULL,
@@ -36600,7 +36894,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rex_payment_cancel_results" 
 ALTER TABLE "private"."rex_payment_cancel_results" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rex_payment_cancel_retention_scan" (
+CREATE TABLE IF NOT EXISTS "private"."rex_payment_cancel_retention_scan" (
     "singleton" boolean DEFAULT true NOT NULL,
     "after_decided_at" timestamp with time zone,
     "after_id" "uuid",
@@ -36612,7 +36906,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rex_payment_cancel_retention
 ALTER TABLE "private"."rex_payment_cancel_retention_scan" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_issuer_counters" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_bill_issuer_counters" (
     "location_id" "uuid" NOT NULL,
     "last_code" bigint NOT NULL
 );
@@ -36621,7 +36915,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_issuer_counters"
 ALTER TABLE "private"."rubber_bill_issuer_counters" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_issuer_heads" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_bill_issuer_heads" (
     "location_id" "uuid" NOT NULL,
     "installation_id" "uuid" NOT NULL,
     "generation_id" "uuid" NOT NULL,
@@ -36632,7 +36926,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_issuer_heads" (
 ALTER TABLE "private"."rubber_bill_issuer_heads" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_issuers" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_bill_issuers" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "location_id" "uuid" NOT NULL,
     "code" "text" NOT NULL,
@@ -36653,7 +36947,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_issuers" (
 ALTER TABLE "private"."rubber_bill_issuers" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_number_bindings" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_bill_number_bindings" (
     "client_temp_id" "text" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "base_number" "text" NOT NULL,
@@ -36665,7 +36959,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_number_bindings"
 ALTER TABLE "private"."rubber_bill_number_bindings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_suffix_counters" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_bill_suffix_counters" (
     "location_id" "uuid" NOT NULL,
     "base_number" "text" NOT NULL,
     "last_suffix" bigint NOT NULL
@@ -36675,7 +36969,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_bill_suffix_counters"
 ALTER TABLE "private"."rubber_bill_suffix_counters" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_command_contexts" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_command_contexts" (
     "location_id" "uuid" NOT NULL,
     "client_temp_id" "text" NOT NULL,
     "generation" bigint DEFAULT 0 NOT NULL,
@@ -36687,7 +36981,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_command_contexts" (
 ALTER TABLE "private"."rubber_command_contexts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_command_receipts" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_command_receipts" (
     "command_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "client_temp_id" "text" NOT NULL,
@@ -36703,7 +36997,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_command_receipts" (
 ALTER TABLE "private"."rubber_command_receipts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_export_payment_control" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_export_payment_control" (
     "id" boolean DEFAULT true NOT NULL,
     "enabled" boolean DEFAULT false NOT NULL,
     CONSTRAINT "rubber_export_payment_control_id_check" CHECK ("id")
@@ -36713,7 +37007,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_export_payment_contro
 ALTER TABLE "private"."rubber_export_payment_control" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_export_weight_context" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_export_weight_context" (
     "backend_pid" integer NOT NULL,
     "transaction_id" bigint NOT NULL,
     "export_id" "uuid" NOT NULL
@@ -36723,7 +37017,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_export_weight_context
 ALTER TABLE "private"."rubber_export_weight_context" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_queue_execution" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_queue_execution" (
     "backend_pid" integer NOT NULL,
     "transaction_id" bigint NOT NULL,
     "command_id" "uuid" NOT NULL
@@ -36733,7 +37027,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_queue_execution" (
 ALTER TABLE "private"."rubber_queue_execution" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_queue_heads" (
+CREATE TABLE IF NOT EXISTS "private"."rubber_queue_heads" (
     "location_id" "uuid" NOT NULL,
     "client_temp_id" "text" NOT NULL,
     "version" bigint DEFAULT 0 NOT NULL
@@ -36743,13 +37037,14 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."rubber_queue_heads" (
 ALTER TABLE "private"."rubber_queue_heads" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."scheduler_history_cleanup_status" (
+CREATE TABLE IF NOT EXISTS "private"."scheduler_history_cleanup_status" (
     "singleton" boolean DEFAULT true NOT NULL,
     "checked_at" timestamp with time zone NOT NULL,
     "retention_days" integer NOT NULL,
     "deleted_count" integer NOT NULL,
     "error_code" "text",
     "scan_after_runid" bigint,
+    "scan_through_runid" bigint,
     CONSTRAINT "scheduler_history_cleanup_status_deleted_count_check" CHECK (("deleted_count" >= 0)),
     CONSTRAINT "scheduler_history_cleanup_status_singleton_check" CHECK ("singleton")
 );
@@ -36758,7 +37053,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."scheduler_history_cleanup_st
 ALTER TABLE "private"."scheduler_history_cleanup_status" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_account_security" (
+CREATE TABLE IF NOT EXISTS "private"."sms_account_security" (
     "user_id" "uuid" NOT NULL,
     "required" boolean DEFAULT false NOT NULL,
     "generation" bigint DEFAULT 0 NOT NULL,
@@ -36776,7 +37071,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_account_security" (
 ALTER TABLE "private"."sms_account_security" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_ip_budgets" (
+CREATE TABLE IF NOT EXISTS "private"."sms_ip_budgets" (
     "bucket_hash" "text" NOT NULL,
     "window_started_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "sends" integer DEFAULT 0 NOT NULL
@@ -36786,7 +37081,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_ip_budgets" (
 ALTER TABLE "private"."sms_ip_budgets" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_login_challenges" (
+CREATE TABLE IF NOT EXISTS "private"."sms_login_challenges" (
     "session_id" "uuid" NOT NULL,
     "user_id" "uuid" NOT NULL,
     "generation" bigint NOT NULL,
@@ -36803,7 +37098,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_login_challenges" (
 ALTER TABLE "private"."sms_login_challenges" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_phone_changes" (
+CREATE TABLE IF NOT EXISTS "private"."sms_phone_changes" (
     "user_id" "uuid" NOT NULL,
     "actor_id" "uuid" NOT NULL,
     "phone" "text" NOT NULL,
@@ -36814,7 +37109,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_phone_changes" (
 ALTER TABLE "private"."sms_phone_changes" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_security_audit" (
+CREATE TABLE IF NOT EXISTS "private"."sms_security_audit" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "actor_id" "uuid" NOT NULL,
     "target_id" "uuid" NOT NULL,
@@ -36828,7 +37123,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."sms_security_audit" (
 ALTER TABLE "private"."sms_security_audit" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."time_payroll_employment_boundaries" (
+CREATE TABLE IF NOT EXISTS "private"."time_payroll_employment_boundaries" (
     "profile_id" "uuid" NOT NULL,
     "last_end_action_on" "date" NOT NULL,
     "recorded_at" timestamp with time zone NOT NULL,
@@ -36839,7 +37134,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "private"."time_payroll_employment_boun
 ALTER TABLE "private"."time_payroll_employment_boundaries" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."stock_products" (
+CREATE TABLE IF NOT EXISTS "public"."stock_products" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "name" "text" NOT NULL,
     "unit" "text" DEFAULT 'ถัง'::"text" NOT NULL,
@@ -36897,7 +37192,7 @@ CREATE OR REPLACE VIEW "public"."acid_stock_entries" WITH ("security_invoker"='t
 ALTER VIEW "public"."acid_stock_entries" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_sale_lines" (
+CREATE TABLE IF NOT EXISTS "public"."income_expense_sale_lines" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "income_expense_id" "uuid" NOT NULL,
     "income_sale_item_id" "uuid" NOT NULL,
@@ -36918,7 +37213,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_sale_lines" (
 ALTER TABLE "public"."income_expense_sale_lines" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_bill_items" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_bill_items" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "bill_id" "uuid" NOT NULL,
     "item_type" "text" NOT NULL,
@@ -37012,7 +37307,7 @@ UNION ALL
 ALTER VIEW "public"."acid_stock_movements" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."admin_account_audit_logs" (
+CREATE TABLE IF NOT EXISTS "public"."admin_account_audit_logs" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "request_id" "uuid",
     "actor_user_id" "uuid" NOT NULL,
@@ -37033,7 +37328,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."admin_account_audit_logs" (
 ALTER TABLE "public"."admin_account_audit_logs" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."branch_bonuses" (
+CREATE TABLE IF NOT EXISTS "public"."branch_bonuses" (
     "id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "period_start" "date" NOT NULL,
@@ -37051,7 +37346,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."branch_bonuses" (
 ALTER TABLE "public"."branch_bonuses" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."branch_create_guard_settings" (
+CREATE TABLE IF NOT EXISTS "public"."branch_create_guard_settings" (
     "singleton" boolean DEFAULT true NOT NULL,
     "confirmation_minutes" integer DEFAULT 15 NOT NULL,
     CONSTRAINT "branch_create_guard_settings_confirmation_minutes_check" CHECK ((("confirmation_minutes" >= 1) AND ("confirmation_minutes" <= 120))),
@@ -37062,7 +37357,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."branch_create_guard_settings"
 ALTER TABLE "public"."branch_create_guard_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."branch_transfer_delete_requests" (
+CREATE TABLE IF NOT EXISTS "public"."branch_transfer_delete_requests" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "transfer_id" "uuid",
     "location_id" "uuid" NOT NULL,
@@ -37090,7 +37385,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."branch_transfer_delete_reques
 ALTER TABLE "public"."branch_transfer_delete_requests" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."business_cache_settings" (
+CREATE TABLE IF NOT EXISTS "public"."business_cache_settings" (
     "id" boolean DEFAULT true NOT NULL,
     "interval_minutes" integer,
     "revision" integer DEFAULT 1 NOT NULL,
@@ -37105,7 +37400,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."business_cache_settings" (
 ALTER TABLE "public"."business_cache_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_alert_group_locations" (
+CREATE TABLE IF NOT EXISTS "public"."cash_alert_group_locations" (
     "group_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
@@ -37115,7 +37410,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_alert_group_locations" (
 ALTER TABLE "public"."cash_alert_group_locations" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_alert_groups" (
+CREATE TABLE IF NOT EXISTS "public"."cash_alert_groups" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "threshold_amount" numeric NOT NULL,
     "updated_by_user_id" "uuid",
@@ -37130,7 +37425,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_alert_groups" (
 ALTER TABLE "public"."cash_alert_groups" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_alert_groups" (
+CREATE TABLE IF NOT EXISTS "public"."cash_count_alert_groups" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "due_days" integer NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
@@ -37149,7 +37444,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_alert_groups" (
 ALTER TABLE "public"."cash_count_alert_groups" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_alert_members" (
+CREATE TABLE IF NOT EXISTS "public"."cash_count_alert_members" (
     "location_id" "uuid" NOT NULL,
     "group_id" "uuid" NOT NULL,
     "joined_at" timestamp with time zone DEFAULT "now"() NOT NULL,
@@ -37163,7 +37458,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_count_alert_members" (
 ALTER TABLE "public"."cash_count_alert_members" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_transfer_delete_requests" (
+CREATE TABLE IF NOT EXISTS "public"."cash_transfer_delete_requests" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "transfer_id" "uuid",
     "source_location_id" "uuid" NOT NULL,
@@ -37196,7 +37491,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."cash_transfer_delete_requests
 ALTER TABLE "public"."cash_transfer_delete_requests" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customer_bank_accounts" (
+CREATE TABLE IF NOT EXISTS "public"."customer_bank_accounts" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "customer_id" "uuid" NOT NULL,
     "bank_name" "text" NOT NULL,
@@ -37210,7 +37505,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customer_bank_accounts" (
 ALTER TABLE "public"."customer_bank_accounts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customer_contacts" (
+CREATE TABLE IF NOT EXISTS "public"."customer_contacts" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "customer_id" "uuid" NOT NULL,
     "phone" "text" NOT NULL,
@@ -37221,7 +37516,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customer_contacts" (
 ALTER TABLE "public"."customer_contacts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customer_farms" (
+CREATE TABLE IF NOT EXISTS "public"."customer_farms" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "customer_id" "uuid" NOT NULL,
     "owner_name" "text",
@@ -37234,7 +37529,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customer_farms" (
 ALTER TABLE "public"."customer_farms" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customers" (
+CREATE TABLE IF NOT EXISTS "public"."customers" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "legacy_rec_id" "text",
     "legacy_member_id" "text",
@@ -37270,7 +37565,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."customers" (
 ALTER TABLE "public"."customers" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_alert_thresholds" (
+CREATE TABLE IF NOT EXISTS "public"."dashboard_alert_thresholds" (
     "location_id" "uuid" NOT NULL,
     "purchase_average_min" numeric(14,2) DEFAULT 30000,
     "net_cash_min" numeric(14,2) DEFAULT 30000 NOT NULL,
@@ -37287,7 +37582,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_alert_thresholds" (
 ALTER TABLE "public"."dashboard_alert_thresholds" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_branch_snapshots" (
+CREATE TABLE IF NOT EXISTS "public"."dashboard_branch_snapshots" (
     "location_id" "uuid" NOT NULL,
     "status" "text" DEFAULT 'dirty'::"text" NOT NULL,
     "source_version" bigint DEFAULT 1 NOT NULL,
@@ -37319,7 +37614,7 @@ ALTER TABLE "public"."dashboard_branch_snapshots" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."dashboard_branch_snapshots"."last_source_transaction_id" IS 'Internal source-write dedupe token, not a scheduling clock or source version.';
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_money_events" (
+CREATE TABLE IF NOT EXISTS "public"."dashboard_money_events" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "location_id" "uuid" NOT NULL,
     "source_type" "text" NOT NULL,
@@ -37347,7 +37642,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_money_events" (
 ALTER TABLE "public"."dashboard_money_events" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_refresh_settings" (
+CREATE TABLE IF NOT EXISTS "public"."dashboard_refresh_settings" (
     "id" boolean DEFAULT true NOT NULL,
     "interval_minutes" integer DEFAULT 10 NOT NULL,
     "last_rollover_date" "date" DEFAULT ((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Bangkok'::"text"))::"date" NOT NULL,
@@ -37367,7 +37662,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_refresh_settings" (
 ALTER TABLE "public"."dashboard_refresh_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_stock_alert_thresholds" (
+CREATE TABLE IF NOT EXISTS "public"."dashboard_stock_alert_thresholds" (
     "location_id" "uuid" NOT NULL,
     "product_id" "uuid" NOT NULL,
     "minimum_balance" numeric(14,2) NOT NULL,
@@ -37382,7 +37677,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."dashboard_stock_alert_thresho
 ALTER TABLE "public"."dashboard_stock_alert_thresholds" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."document_deletion_audits" (
+CREATE TABLE IF NOT EXISTS "public"."document_deletion_audits" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "document_kind" "text" NOT NULL,
     "source_id" "uuid" NOT NULL,
@@ -37412,7 +37707,7 @@ ALTER TABLE "public"."document_deletion_audits" OWNER TO "postgres";
 COMMENT ON TABLE "public"."document_deletion_audits" IS 'Permanent minimal audit for hard-deleted RPT, REX, Cash Count, and WEX aggregates; never stores child or business-detail snapshots.';
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."export_vehicle_weigh_bill_reservations" (
+CREATE TABLE IF NOT EXISTS "public"."export_vehicle_weigh_bill_reservations" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "wex_id" "uuid" NOT NULL,
     "rubber_export_id" "uuid" NOT NULL,
@@ -37429,7 +37724,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."export_vehicle_weigh_bill_res
 ALTER TABLE "public"."export_vehicle_weigh_bill_reservations" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."export_vehicle_weigh_bills" (
+CREATE TABLE IF NOT EXISTS "public"."export_vehicle_weigh_bills" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "wex_no" "text" NOT NULL,
     "wex_date" "date" NOT NULL,
@@ -37454,7 +37749,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."export_vehicle_weigh_bills" (
 ALTER TABLE "public"."export_vehicle_weigh_bills" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."export_vehicle_weigh_lines" (
+CREATE TABLE IF NOT EXISTS "public"."export_vehicle_weigh_lines" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "wex_id" "uuid" NOT NULL,
     "sequence_no" integer NOT NULL,
@@ -37494,7 +37789,7 @@ COMMENT ON COLUMN "public"."export_vehicle_weigh_lines"."outbound_weight" IS 'Ze
 COMMENT ON COLUMN "public"."export_vehicle_weigh_lines"."net_weight" IS 'Server-derived zero while checkout is pending, otherwise outbound_weight minus inbound_weight.';
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."history_cleanup_runs" (
+CREATE TABLE IF NOT EXISTS "public"."history_cleanup_runs" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "retention_days" integer NOT NULL,
     "cutoff_date" "date" NOT NULL,
@@ -37523,7 +37818,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."history_cleanup_runs" (
 ALTER TABLE "public"."history_cleanup_runs" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."history_retention_change_audits" (
+CREATE TABLE IF NOT EXISTS "public"."history_retention_change_audits" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "actor_user_id" "uuid" NOT NULL,
     "actor_name" "text" NOT NULL,
@@ -37540,7 +37835,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."history_retention_change_audi
 ALTER TABLE "public"."history_retention_change_audits" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."history_retention_settings" (
+CREATE TABLE IF NOT EXISTS "public"."history_retention_settings" (
     "singleton" boolean DEFAULT true NOT NULL,
     "retention_days" integer DEFAULT 15 NOT NULL,
     "updated_by" "uuid",
@@ -37554,7 +37849,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."history_retention_settings" (
 ALTER TABLE "public"."history_retention_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_approval_keywords" (
+CREATE TABLE IF NOT EXISTS "public"."income_expense_approval_keywords" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "keyword" "text" NOT NULL,
     "match_mode" "text" DEFAULT 'contains'::"text" NOT NULL,
@@ -37576,7 +37871,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_approval_keywo
 ALTER TABLE "public"."income_expense_approval_keywords" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_approval_requests" (
+CREATE TABLE IF NOT EXISTS "public"."income_expense_approval_requests" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "request_status" "text" DEFAULT 'pending'::"text" NOT NULL,
     "requested_operation" "text" NOT NULL,
@@ -37613,7 +37908,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_approval_reque
 ALTER TABLE "public"."income_expense_approval_requests" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_approval_settings" (
+CREATE TABLE IF NOT EXISTS "public"."income_expense_approval_settings" (
     "id" boolean DEFAULT true NOT NULL,
     "applies_to" "text" DEFAULT 'both'::"text" NOT NULL,
     "approval_min_amount" numeric(12,2),
@@ -37632,7 +37927,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_expense_approval_setti
 ALTER TABLE "public"."income_expense_approval_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_sale_items" (
+CREATE TABLE IF NOT EXISTS "public"."income_sale_items" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "name" "text" NOT NULL,
     "is_active" boolean DEFAULT true NOT NULL,
@@ -37650,7 +37945,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."income_sale_items" (
 ALTER TABLE "public"."income_sale_items" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."individual_bonuses" (
+CREATE TABLE IF NOT EXISTS "public"."individual_bonuses" (
     "id" "uuid" NOT NULL,
     "profile_id" "uuid" NOT NULL,
     "snapshot" "jsonb" NOT NULL,
@@ -37662,7 +37957,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."individual_bonuses" (
 ALTER TABLE "public"."individual_bonuses" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."locations" (
+CREATE TABLE IF NOT EXISTS "public"."locations" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "name" "text" NOT NULL,
     "code" "text",
@@ -37680,15 +37975,23 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."locations" (
     "show_kip_ui" boolean DEFAULT false NOT NULL,
     "kip_exchange_rate" numeric(14,4),
     "kip_ui_revision" integer DEFAULT 0 NOT NULL,
+    "show_fsc_coupon" boolean DEFAULT false NOT NULL,
+    "fsc_coupon_revision" integer DEFAULT 0 NOT NULL,
+    "rubber_bill_mode" "text" DEFAULT 'legacy'::"text" NOT NULL,
+    "fsc_rate" numeric(6,2) DEFAULT 1.50 NOT NULL,
+    "fsc_notice" "jsonb",
     CONSTRAINT "kip_exchange_rate_positive" CHECK ((("kip_exchange_rate" > (0)::numeric) AND ("kip_exchange_rate" <= (999999)::numeric))),
-    CONSTRAINT "locations_purchase_ui_revision_check" CHECK (("purchase_ui_revision" >= 0))
+    CONSTRAINT "locations_fsc_coupon_revision_check" CHECK (("fsc_coupon_revision" >= 0)),
+    CONSTRAINT "locations_fsc_rate_check" CHECK ((("fsc_rate" >= (0)::numeric) AND ("fsc_rate" <= (9999)::numeric))),
+    CONSTRAINT "locations_purchase_ui_revision_check" CHECK (("purchase_ui_revision" >= 0)),
+    CONSTRAINT "locations_rubber_bill_mode_check" CHECK (("rubber_bill_mode" = ANY (ARRAY['legacy'::"text", 'normal'::"text", 'choice'::"text"])))
 );
 
 
 ALTER TABLE "public"."locations" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."money_transfer_cash_details" (
+CREATE TABLE IF NOT EXISTS "public"."money_transfer_cash_details" (
     "transfer_id" "uuid" NOT NULL,
     "sent_coin_1_count" integer NOT NULL,
     "sent_coin_2_count" integer NOT NULL,
@@ -37760,7 +38063,7 @@ END) STORED,
 ALTER TABLE "public"."money_transfer_cash_details" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."profiles" (
+CREATE TABLE IF NOT EXISTS "public"."profiles" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "phone" "text" NOT NULL,
     "name" "text" NOT NULL,
@@ -37794,7 +38097,7 @@ COMMENT ON COLUMN "public"."profiles"."current_password_plaintext" IS 'Current p
 COMMENT ON COLUMN "public"."profiles"."current_password_auth_version" IS 'Opaque UUID mirrored in Auth user metadata and paired with current_password_plaintext for stale-copy detection.';
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."report_items" (
+CREATE TABLE IF NOT EXISTS "public"."report_items" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "report_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -37810,7 +38113,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."report_items" (
 ALTER TABLE "public"."report_items" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_bill_item_evidence_files" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_bill_item_evidence_files" (
     "bill_item_id" "uuid" NOT NULL,
     "role" "text" NOT NULL,
     "completion_id" "uuid" NOT NULL,
@@ -37831,7 +38134,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_bill_item_evidence_fil
 ALTER TABLE "public"."rubber_bill_item_evidence_files" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_bill_ocr_sources" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_bill_ocr_sources" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "owner_user_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -37874,7 +38177,7 @@ ALTER TABLE "public"."rubber_bill_ocr_sources" OWNER TO "postgres";
 COMMENT ON TABLE "public"."rubber_bill_ocr_sources" IS 'Private staged and attached provenance for Rubber Bills created from OCR.';
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_export_items" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_export_items" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "export_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -37911,7 +38214,7 @@ COMMENT ON COLUMN "public"."rubber_export_items"."carried_age_hours" IS 'Nullabl
 COMMENT ON COLUMN "public"."rubber_export_items"."rubber_value_amount" IS 'Immutable source bill rubber value snapshot; distinct from actual paid_amount.';
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_export_weight_adjustments" (
+CREATE TABLE IF NOT EXISTS "public"."rubber_export_weight_adjustments" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "export_id" "uuid" NOT NULL,
     "export_no" "text" NOT NULL,
@@ -37931,7 +38234,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."rubber_export_weight_adjustme
 ALTER TABLE "public"."rubber_export_weight_adjustments" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."stock_entry_approval_requests" (
+CREATE TABLE IF NOT EXISTS "public"."stock_entry_approval_requests" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "request_status" "text" DEFAULT 'pending'::"text" NOT NULL,
     "request_type" "text" DEFAULT 'delete_stock_entry'::"text" NOT NULL,
@@ -37990,7 +38293,7 @@ CREATE OR REPLACE VIEW "public"."stock_movements" WITH ("security_invoker"='true
 ALTER VIEW "public"."stock_movements" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."stock_product_approval_requests" (
+CREATE TABLE IF NOT EXISTS "public"."stock_product_approval_requests" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "request_status" "text" DEFAULT 'pending'::"text" NOT NULL,
     "request_type" "text" NOT NULL,
@@ -38018,7 +38321,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."stock_product_approval_reques
 ALTER TABLE "public"."stock_product_approval_requests" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."telegram_badge_settings" (
+CREATE TABLE IF NOT EXISTS "public"."telegram_badge_settings" (
     "id" boolean DEFAULT true NOT NULL,
     "enabled" boolean DEFAULT false NOT NULL,
     "chat_id" "text",
@@ -38052,7 +38355,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."telegram_badge_settings" (
 ALTER TABLE "public"."telegram_badge_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_payroll_active_periods" (
+CREATE TABLE IF NOT EXISTS "public"."time_payroll_active_periods" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "profile_id" "uuid" NOT NULL,
     "start_on" "date" NOT NULL,
@@ -38072,7 +38375,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_payroll_active_periods" 
 ALTER TABLE "public"."time_payroll_active_periods" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_payroll_attendance_exceptions" (
+CREATE TABLE IF NOT EXISTS "public"."time_payroll_attendance_exceptions" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "profile_id" "uuid" NOT NULL,
     "work_date" "date" NOT NULL,
@@ -38088,7 +38391,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_payroll_attendance_excep
 ALTER TABLE "public"."time_payroll_attendance_exceptions" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_payroll_settings" (
+CREATE TABLE IF NOT EXISTS "public"."time_payroll_settings" (
     "singleton" boolean DEFAULT true NOT NULL,
     "mode" "text" DEFAULT 'EXCEPTIONS'::"text" NOT NULL,
     "workday_end_time" time without time zone DEFAULT '16:00:00'::time without time zone NOT NULL,
@@ -38106,7 +38409,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_payroll_settings" (
 ALTER TABLE "public"."time_payroll_settings" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_tracking_audit_logs" (
+CREATE TABLE IF NOT EXISTS "public"."time_tracking_audit_logs" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "admin_id" "uuid" NOT NULL,
     "action" "text" NOT NULL,
@@ -38122,7 +38425,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_tracking_audit_logs" (
 ALTER TABLE "public"."time_tracking_audit_logs" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_tracking_resume_schedules" (
+CREATE TABLE IF NOT EXISTS "public"."time_tracking_resume_schedules" (
     "profile_id" "uuid" NOT NULL,
     "payroll_slip_id" "uuid" NOT NULL,
     "resume_at" timestamp with time zone NOT NULL,
@@ -38134,7 +38437,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."time_tracking_resume_schedule
 ALTER TABLE "public"."time_tracking_resume_schedules" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staff_bank_accounts" (
+CREATE TABLE IF NOT EXISTS "public"."transport_staff_bank_accounts" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "staff_id" "uuid" NOT NULL,
     "bank_name" "text" NOT NULL,
@@ -38148,7 +38451,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staff_bank_accounts
 ALTER TABLE "public"."transport_staff_bank_accounts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staff_contacts" (
+CREATE TABLE IF NOT EXISTS "public"."transport_staff_contacts" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "staff_id" "uuid" NOT NULL,
     "phone" "text" NOT NULL,
@@ -38159,7 +38462,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staff_contacts" (
 ALTER TABLE "public"."transport_staff_contacts" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staff_plates" (
+CREATE TABLE IF NOT EXISTS "public"."transport_staff_plates" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "staff_id" "uuid" NOT NULL,
     "plate_number" "text" NOT NULL,
@@ -38170,7 +38473,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staff_plates" (
 ALTER TABLE "public"."transport_staff_plates" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staffs" (
+CREATE TABLE IF NOT EXISTS "public"."transport_staffs" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "client_temp_id" "text",
     "idempotency_key" "text",
@@ -38196,7 +38499,7 @@ CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."transport_staffs" (
 ALTER TABLE "public"."transport_staffs" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS IF NOT EXISTS "public"."user_locations" (
+CREATE TABLE IF NOT EXISTS "public"."user_locations" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "user_id" "uuid" NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -39024,7 +39327,13 @@ CREATE INDEX "individual_bonus_exports_source" ON "private"."individual_bonus_ex
 CREATE INDEX "purchase_cancel_transfers_transfer" ON "private"."purchase_cancel_transfers" USING "btree" ("transfer_id");
 
 
+CREATE INDEX "purchase_cancellation_history_expiry" ON "private"."purchase_cancellations" USING "btree" ("cancelled_at", "bill_id") WHERE ("history_purged_at" IS NULL);
+
+
 CREATE INDEX "purchase_cancellations_report_period" ON "private"."purchase_cancellations" USING "btree" ("location_id", "cancelled_at");
+
+
+CREATE INDEX "purchase_correction_history_expiry" ON "private"."purchase_correction_results" USING "btree" ("created_at", "request_id") WHERE ("history_purged_at" IS NULL);
 
 
 CREATE INDEX "purchase_correction_results_bill" ON "private"."purchase_correction_results" USING "btree" ("bill_id");
@@ -39436,6 +39745,9 @@ CREATE UNIQUE INDEX "transport_staff_bank_accounts_one_primary" ON "public"."tra
 CREATE UNIQUE INDEX "user_locations_one_primary_per_user" ON "public"."user_locations" USING "btree" ("user_id") WHERE ("is_primary" = true);
 
 
+CREATE OR REPLACE TRIGGER "broadcast_purchase_queue_change" AFTER INSERT OR UPDATE ON "private"."rubber_queue_jobs" FOR EACH ROW EXECUTE FUNCTION "private"."broadcast_purchase_queue_change"();
+
+
 CREATE OR REPLACE TRIGGER "stamp_rubber_command_resolution" BEFORE INSERT OR UPDATE ON "private"."rubber_command_receipts" FOR EACH ROW EXECUTE FUNCTION "private"."stamp_rubber_command_resolution"();
 
 
@@ -39682,6 +39994,9 @@ CREATE OR REPLACE TRIGGER "guard_cancelled_purchase_slip" BEFORE DELETE OR UPDAT
 CREATE OR REPLACE TRIGGER "guard_cancelled_purchase_transfer" BEFORE DELETE OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cancelled_purchase_payment"();
 
 
+CREATE OR REPLACE TRIGGER "guard_fsc_coupon_fields" BEFORE INSERT OR UPDATE ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_fsc_coupon_fields"();
+
+
 CREATE OR REPLACE TRIGGER "guard_kip_transfer_source" BEFORE INSERT OR UPDATE OF "source_type", "source_id" ON "public"."money_transfer_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_kip_transfer_source"();
 
 
@@ -39701,6 +40016,9 @@ CREATE OR REPLACE TRIGGER "guard_pending_stock_entry_delete_request" BEFORE INSE
 
 
 CREATE OR REPLACE TRIGGER "guard_purchase_cash_returned" BEFORE INSERT OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_cash_returned"();
+
+
+CREATE OR REPLACE TRIGGER "guard_purchase_fsc" BEFORE INSERT OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_fsc"();
 
 
 CREATE OR REPLACE TRIGGER "guard_purchase_settlement" BEFORE DELETE OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_settlement"();
@@ -39914,6 +40232,12 @@ CREATE OR REPLACE TRIGGER "validate_currency_approval_payload" BEFORE INSERT ON 
 
 
 CREATE OR REPLACE TRIGGER "validate_currency_approval_payload" BEFORE INSERT ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."validate_currency_approval_payload"();
+
+
+CREATE OR REPLACE TRIGGER "wake_purchase_after_cash_session" AFTER UPDATE OF "status" ON "public"."cash_count_sessions" FOR EACH ROW WHEN ((("old"."status" = 'active'::"text") AND ("new"."status" <> 'active'::"text"))) EXECUTE FUNCTION "private"."wake_cash_paused_purchase_jobs"();
+
+
+CREATE OR REPLACE TRIGGER "wake_purchase_after_cash_unlock" AFTER UPDATE OF "unlocked_until" ON "public"."cash_count_alert_members" FOR EACH ROW WHEN ((("new"."unlocked_until" IS DISTINCT FROM "old"."unlocked_until") AND ("new"."unlocked_until" IS NOT NULL))) EXECUTE FUNCTION "private"."wake_cash_paused_purchase_jobs"();
 
 
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."cash_counts" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
@@ -41911,6 +42235,9 @@ GRANT SELECT("product_type") ON TABLE "public"."rubber_bills" TO "authenticated"
 GRANT SELECT("currency_payment") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+GRANT SELECT("purchase_fsc") ON TABLE "public"."rubber_bills" TO "authenticated";
+
+
 REVOKE ALL ON FUNCTION "private"."apply_purchase_cash_difference"("request" "uuid", "bill" "public"."rubber_bills") FROM PUBLIC;
 
 
@@ -41936,6 +42263,9 @@ REVOKE ALL ON FUNCTION "private"."assert_cash_alert_group_not_empty"() FROM PUBL
 
 
 REVOKE ALL ON FUNCTION "private"."assert_cash_alert_group_row_not_empty"() FROM PUBLIC;
+
+
+REVOKE ALL ON FUNCTION "private"."assert_fsc_purchase"("payload" "jsonb") FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."assert_income_expense_numbering"("payload" "jsonb") FROM PUBLIC;
@@ -42010,6 +42340,9 @@ REVOKE ALL ON FUNCTION "private"."branch_bonus_require_manager"("p_location" "uu
 REVOKE ALL ON FUNCTION "private"."branch_bonus_review"("p_location" "uuid") FROM PUBLIC;
 
 
+REVOKE ALL ON FUNCTION "private"."broadcast_purchase_queue_change"() FROM PUBLIC;
+
+
 REVOKE ALL ON FUNCTION "private"."calculate_dashboard_summary"("p_location_id" "uuid") FROM PUBLIC;
 
 
@@ -42062,6 +42395,10 @@ GRANT ALL ON FUNCTION "private"."can_manage_rubber_exports"("p_location_id" "uui
 
 REVOKE ALL ON FUNCTION "private"."can_manage_time_payroll_profile"("target_profile_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_manage_time_payroll_profile"("target_profile_id" "uuid") TO "authenticated";
+
+
+REVOKE ALL ON FUNCTION "private"."can_receive_purchase_queue_topic"("p_topic" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "private"."can_receive_purchase_queue_topic"("p_topic" "text") TO "authenticated";
 
 
 REVOKE ALL ON FUNCTION "private"."can_request_dashboard_refresh"("p_location_id" "uuid") FROM PUBLIC;
@@ -42150,6 +42487,9 @@ REVOKE ALL ON FUNCTION "private"."clear_cash_count_unlock_on_submit"() FROM PUBL
 
 
 REVOKE ALL ON FUNCTION "private"."clear_weight_evidence_completion_on_bill_change"() FROM PUBLIC;
+
+
+REVOKE ALL ON FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."compact_rubber_queue_history"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
@@ -42269,6 +42609,9 @@ REVOKE ALL ON FUNCTION "private"."guard_cancelled_purchase_payment"() FROM PUBLI
 REVOKE ALL ON FUNCTION "private"."guard_cash_count_movement"() FROM PUBLIC;
 
 
+REVOKE ALL ON FUNCTION "private"."guard_fsc_coupon_fields"() FROM PUBLIC;
+
+
 REVOKE ALL ON FUNCTION "private"."guard_individual_bonus_history"() FROM PUBLIC;
 
 
@@ -42290,6 +42633,9 @@ REVOKE ALL ON FUNCTION "private"."guard_pending_work_request"() FROM PUBLIC;
 REVOKE ALL ON FUNCTION "private"."guard_purchase_cash_returned"() FROM PUBLIC;
 
 
+REVOKE ALL ON FUNCTION "private"."guard_purchase_fsc"() FROM PUBLIC;
+
+
 REVOKE ALL ON FUNCTION "private"."guard_purchase_settlement"() FROM PUBLIC;
 
 
@@ -42303,6 +42649,9 @@ REVOKE ALL ON FUNCTION "private"."guard_rex_payment_source"() FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."guard_rubber_export_work_transfer"() FROM PUBLIC;
+
+
+REVOKE ALL ON FUNCTION "private"."guard_sms_phone_change"() FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."guard_time_payroll_payment_source"() FROM PUBLIC;
@@ -42503,6 +42852,9 @@ REVOKE ALL ON FUNCTION "private"."process_rubber_queue"("p_limit" integer) FROM 
 
 
 REVOKE ALL ON FUNCTION "private"."process_rubber_queue_batch"("p_limit" integer, "p_location_id" "uuid") FROM PUBLIC;
+
+
+REVOKE ALL ON FUNCTION "private"."purchase_admitted_before_cash_lock"("p_location" "uuid") FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."purchase_bill_locked"("bill" "uuid") FROM PUBLIC;
@@ -42775,6 +43127,9 @@ REVOKE ALL ON FUNCTION "private"."time_payroll_slip_source_snapshot"("p_profile_
 REVOKE ALL ON FUNCTION "private"."try_rubber_bill_submission_fingerprint"("p_payload" "jsonb") FROM PUBLIC;
 
 
+REVOKE ALL ON FUNCTION "private"."valid_fsc_notice"("n" "jsonb") FROM PUBLIC;
+
+
 REVOKE ALL ON FUNCTION "private"."validate_cash_alert_group_input"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_amount" numeric) FROM PUBLIC;
 
 
@@ -42806,6 +43161,9 @@ REVOKE ALL ON FUNCTION "private"."validate_time_payroll_payment"("p_payment" "js
 
 
 REVOKE ALL ON FUNCTION "private"."validate_wex_rubber_exports"("p_location_id" "uuid", "p_wex_id" "uuid", "p_rubber_export_ids" "uuid"[]) FROM PUBLIC;
+
+
+REVOKE ALL ON FUNCTION "private"."wake_cash_paused_purchase_jobs"() FROM PUBLIC;
 
 
 REVOKE ALL ON FUNCTION "private"."withdrawal_adjustment_blocking_slip"("p_adjustment_id" "uuid") FROM PUBLIC;
@@ -44143,6 +44501,11 @@ GRANT ALL ON FUNCTION "public"."save_dashboard_stock_alert_threshold"("p_locatio
 GRANT ALL ON FUNCTION "public"."save_dashboard_stock_alert_threshold"("p_location_id" "uuid", "p_product_id" "uuid", "p_minimum_balance" numeric) TO "service_role";
 
 
+REVOKE ALL ON FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid", "p_enabled" boolean, "p_revision" integer, "p_mode" "text", "p_rate" numeric, "p_notice" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid", "p_enabled" boolean, "p_revision" integer, "p_mode" "text", "p_rate" numeric, "p_notice" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid", "p_enabled" boolean, "p_revision" integer, "p_mode" "text", "p_rate" numeric, "p_notice" "jsonb") TO "service_role";
+
+
 REVOKE ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) TO "service_role";
@@ -44747,6 +45110,21 @@ GRANT SELECT("kip_exchange_rate") ON TABLE "public"."locations" TO "authenticate
 GRANT SELECT("kip_ui_revision") ON TABLE "public"."locations" TO "authenticated";
 
 
+GRANT SELECT("show_fsc_coupon") ON TABLE "public"."locations" TO "authenticated";
+
+
+GRANT SELECT("fsc_coupon_revision") ON TABLE "public"."locations" TO "authenticated";
+
+
+GRANT SELECT("rubber_bill_mode") ON TABLE "public"."locations" TO "authenticated";
+
+
+GRANT SELECT("fsc_rate") ON TABLE "public"."locations" TO "authenticated";
+
+
+GRANT SELECT("fsc_notice") ON TABLE "public"."locations" TO "authenticated";
+
+
 GRANT ALL ON TABLE "public"."money_transfer_cash_details" TO "service_role";
 GRANT SELECT ON TABLE "public"."money_transfer_cash_details" TO "authenticated";
 
@@ -44895,425 +45273,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "service_role";
 
-
-CREATE OR REPLACE FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) RETURNS bigint
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare cutoff_at timestamptz; corrections bigint; cancellations bigint;
-begin
-  if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
-  if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
-  cutoff_at:=private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
-  -- These rows are terminal results, never the mutable pending request. Only
-  -- metadata is changed; business/replay fields are stable, so no branch fence
-  -- is required. Row locks serialize compactors without blocking financial work.
-  with candidates as (
-    select request_id from private.purchase_correction_results
-    where history_purged_at is null and created_at<cutoff_at
-    order by created_at,request_id limit p_batch_size for update skip locked
-  )
-  update private.purchase_correction_results r set actor_id=null,before_bill=null,after_bill=null,audit=null,
-    history_purged_at=clock_timestamp()
-  from candidates c where r.request_id=c.request_id;
-  get diagnostics corrections=row_count;
-  with candidates as (
-    select bill_id from private.purchase_cancellations
-    where history_purged_at is null and cancelled_at<cutoff_at
-    order by cancelled_at,bill_id limit (p_batch_size-corrections) for update skip locked
-  ), compacted as (
-    update private.purchase_cancellations r set
-      before_bill=(select jsonb_object_agg(key,value) from jsonb_each(r.before_bill)
-        where key=any(array['id','bill_date','server_bill_no','local_bill_no','customer_name','customer_class',
-          'source_rubber_export_id','bill_type','product_type','net_weight','average_price','net_rubber_value','deduction_total','net_total'])),
-      review=jsonb_build_object('inTransfer',r.review->'inTransfer'),history_purged_at=clock_timestamp()
-    from candidates c where r.bill_id=c.bill_id returning r.bill_id
-  ), transfers as (
-    update private.purchase_cancel_transfers t set snapshot='{}' from compacted c where t.bill_id=c.bill_id
-  )
-  select count(*) into cancellations from compacted;
-  return corrections+cancellations;
-end $$;
-
-
-ALTER FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) OWNER TO "postgres";
-
-CREATE OR REPLACE VIEW "private"."purchase_change_history" WITH ("security_invoker"='true') AS
- SELECT 'correction'::"text" AS "kind",
-    "purchase_correction_results"."request_id" AS "id",
-    "purchase_correction_results"."created_at" AS "finished_at"
-   FROM "private"."purchase_correction_results"
-  WHERE ("purchase_correction_results"."history_purged_at" IS NULL)
-UNION ALL
- SELECT 'cancellation'::"text" AS "kind",
-    "purchase_cancellations"."bill_id" AS "id",
-    "purchase_cancellations"."cancelled_at" AS "finished_at"
-   FROM "private"."purchase_cancellations"
-  WHERE ("purchase_cancellations"."history_purged_at" IS NULL);
-
-
-ALTER VIEW "private"."purchase_change_history" OWNER TO "postgres";
-
-CREATE INDEX "purchase_correction_history_expiry" ON "private"."purchase_correction_results" USING "btree" ("created_at", "request_id") WHERE ("history_purged_at" IS NULL);
-
-CREATE INDEX "purchase_cancellation_history_expiry" ON "private"."purchase_cancellations" USING "btree" ("cancelled_at", "bill_id") WHERE ("history_purged_at" IS NULL);
-
-REVOKE ALL ON FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
-
--- Optional presentation footer. No purchase prices, payments or queues change.
-alter table public.locations
-  add column show_fsc_coupon boolean not null default false,
-  add column fsc_coupon_revision integer not null default 0 check (fsc_coupon_revision >= 0);
-grant select(show_fsc_coupon,fsc_coupon_revision) on public.locations to authenticated;
-
-create function private.guard_fsc_coupon_fields() returns trigger
-language plpgsql set search_path = '' as $$
-begin
-  if current_user not in ('postgres','supabase_admin') then
-    if (tg_op='INSERT' and (new.show_fsc_coupon or new.fsc_coupon_revision<>0))
-      or (tg_op='UPDATE' and (new.show_fsc_coupon,new.fsc_coupon_revision)
-        is distinct from (old.show_fsc_coupon,old.fsc_coupon_revision)) then
-      raise exception 'FSC_COUPON_RPC_REQUIRED' using errcode='42501';
-    end if;
-  end if;
-  return new;
-end $$;
-create trigger guard_fsc_coupon_fields before insert or update on public.locations
-for each row execute function private.guard_fsc_coupon_fields();
-revoke all on function private.guard_fsc_coupon_fields() from public,anon,authenticated;
-
-create function public.save_fsc_coupon_settings(p_location_id uuid,p_enabled boolean,p_revision integer)
-returns jsonb language plpgsql security definer set search_path = '' as $$
-declare result public.locations%rowtype;
-begin
-  perform 1 from public.profiles where id=auth.uid() for share;
-  if not coalesce(private.is_active_user(),false) or not coalesce(private.can_access_super_admin_features(),false) then
-    raise exception 'FSC_COUPON_FORBIDDEN' using errcode='42501'; end if;
-  if p_enabled is null or p_revision is null or p_revision<0 then
-    raise exception 'FSC_COUPON_INVALID' using errcode='22023'; end if;
-  update public.locations set show_fsc_coupon=p_enabled,fsc_coupon_revision=fsc_coupon_revision+1
-    where id=p_location_id and is_active and fsc_coupon_revision=p_revision returning * into result;
-  if not found then
-    if not exists(select 1 from public.locations where id=p_location_id and is_active) then
-      raise exception 'FSC_COUPON_NOT_FOUND' using errcode='P0002'; end if;
-    raise exception 'FSC_COUPON_CONFLICT' using errcode='40001';
-  end if;
-  return jsonb_build_object('enabled',result.show_fsc_coupon,'revision',result.fsc_coupon_revision);
-end $$;
-revoke all on function public.save_fsc_coupon_settings(uuid,boolean,integer) from public,anon;
-grant execute on function public.save_fsc_coupon_settings(uuid,boolean,integer) to authenticated;
-
--- 20261217010000_rubber_fsc_purchase
--- FSC eligibility extends the price decision, never the central price cap.
-alter table public.locations
-  add column rubber_bill_mode text not null default 'legacy' check(rubber_bill_mode in ('legacy','normal','choice')),
-  add column fsc_rate numeric(6,2) not null default 1.50 check(fsc_rate between 0 and 9999),
-  add column fsc_notice jsonb;
-alter table public.rubber_bills add column purchase_fsc jsonb;
-grant select(rubber_bill_mode,fsc_rate,fsc_notice) on public.locations to authenticated;
-grant select(purchase_fsc) on public.rubber_bills to authenticated;
-create function private.guard_purchase_fsc() returns trigger
-language plpgsql set search_path='' as $$
-begin
- if current_user not in ('postgres','supabase_admin') and
-   ((tg_op='INSERT' and new.purchase_fsc is not null) or
-    (tg_op='UPDATE' and new.purchase_fsc is distinct from old.purchase_fsc)) then
-   raise exception 'FSC_PURCHASE_RPC_REQUIRED' using errcode='42501';
- end if;
- return new;
-end $$;
-create trigger guard_purchase_fsc before insert or update on public.rubber_bills
- for each row execute function private.guard_purchase_fsc();
-revoke all on function private.guard_purchase_fsc() from public,anon,authenticated;
-
-create function private.valid_fsc_notice(n jsonb) returns boolean
-language sql immutable set search_path='' as $$
- select coalesce(jsonb_typeof(n)='object' and
-   (select count(*)=5 and bool_and(jsonb_typeof(n->k)='string' and length(btrim(n->>k)) between 1 and lim)
-    from (values ('headline',120),('intro',120),('documents',1800),('note',200),('deadline',160)) as fields(k,lim)),false)
-$$;
-create or replace function private.guard_fsc_coupon_fields() returns trigger
-language plpgsql set search_path='' as $$
-begin
- if current_user not in ('postgres','supabase_admin') then
-   if (tg_op='INSERT' and (new.show_fsc_coupon or new.fsc_coupon_revision<>0 or new.rubber_bill_mode<>'legacy' or new.fsc_rate<>1.5 or new.fsc_notice is not null))
-    or (tg_op='UPDATE' and (new.show_fsc_coupon,new.fsc_coupon_revision,new.rubber_bill_mode,new.fsc_rate,new.fsc_notice)
-     is distinct from (old.show_fsc_coupon,old.fsc_coupon_revision,old.rubber_bill_mode,old.fsc_rate,old.fsc_notice)) then
-     raise exception 'FSC_COUPON_RPC_REQUIRED' using errcode='42501';
-   end if;
- end if;
- return new;
-end $$;
-drop function public.save_fsc_coupon_settings(uuid,boolean,integer);
-create function public.save_fsc_coupon_settings(p_location_id uuid,p_enabled boolean,p_revision integer,
- p_mode text default null,p_rate numeric default null,p_notice jsonb default null)
-returns jsonb language plpgsql security definer set search_path='' as $$
-declare result public.locations%rowtype;
-begin
- perform 1 from public.profiles where id=auth.uid() for share;
- if not coalesce(private.is_active_user(),false) or not coalesce(private.can_access_super_admin_features(),false) then
-   raise exception 'FSC_COUPON_FORBIDDEN' using errcode='42501'; end if;
- if p_enabled is null or p_revision is null or p_revision<0 or
-   (p_mode is not null and p_mode not in ('legacy','normal','choice')) or
-   (p_rate is not null and (p_rate<0 or p_rate>9999 or round(p_rate,2)<>p_rate)) or
-   (p_notice is not null and not private.valid_fsc_notice(p_notice)) then
-   raise exception 'FSC_COUPON_INVALID' using errcode='22023'; end if;
- perform pg_advisory_xact_lock(hashtextextended(p_location_id::text,0));
- update public.locations set show_fsc_coupon=p_enabled,fsc_coupon_revision=fsc_coupon_revision+1,
-  rubber_bill_mode=coalesce(p_mode,rubber_bill_mode),fsc_rate=coalesce(p_rate,fsc_rate),fsc_notice=coalesce(p_notice,fsc_notice)
- where id=p_location_id and is_active and fsc_coupon_revision=p_revision returning * into result;
- if not found then
-  if not exists(select 1 from public.locations where id=p_location_id and is_active) then
-    raise exception 'FSC_COUPON_NOT_FOUND' using errcode='P0002'; end if;
-  raise exception 'FSC_COUPON_CONFLICT' using errcode='40001';
- end if;
- return jsonb_strip_nulls(jsonb_build_object('enabled',result.show_fsc_coupon,'revision',result.fsc_coupon_revision,
-  'mode',result.rubber_bill_mode,'rate',result.fsc_rate,'notice',result.fsc_notice));
-end $$;
-revoke all on function public.save_fsc_coupon_settings(uuid,boolean,integer,text,numeric,jsonb) from public,anon;
-grant execute on function public.save_fsc_coupon_settings(uuid,boolean,integer,text,numeric,jsonb) to authenticated;
-
-create function private.assert_fsc_purchase(payload jsonb) returns boolean
-language plpgsql stable security definer set search_path='' as $$
-declare f jsonb:=payload->'purchaseFsc'; old_f jsonb; cfg jsonb; loc uuid:=(payload->>'locationId')::uuid;
- j private.rubber_queue_jobs; cap numeric; docs jsonb; expected_price numeric;
-begin
- select purchase_fsc into old_f from public.rubber_bills where client_temp_id=payload->>'clientTempId' and location_id=loc;
- if payload->>'operation'='delete' then return false; end if;
- if old_f->>'kind'='fsc' and f is distinct from old_f then raise exception 'FSC_SNAPSHOT_IMMUTABLE'; end if;
- if f is null then return false; end if;
- if private.purchase_product()<>'rubber' or coalesce(payload->>'productType','rubber')<>'rubber' or jsonb_typeof(f)<>'object'
-   or coalesce(f->>'kind','') not in ('legacy','normal','fsc') then raise exception 'FSC_INVALID'; end if;
- if f->>'kind'<>'fsc' then return false; end if;
- if not private.rubber_actor_location(loc) then raise exception 'FSC_FORBIDDEN'; end if;
- docs:=f->'documents';
- if jsonb_typeof(docs) is distinct from 'array' then raise exception 'FSC_DOCUMENTS_INVALID'; end if;
- if jsonb_array_length(docs)<2 or jsonb_array_length(docs)>4 or f->'sixCuts' is distinct from 'true'::jsonb
-   or not private.valid_fsc_notice(f->'notice')
-   or exists(select 1 from jsonb_array_elements(docs) d where d not in ('1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb))
-   or (select count(distinct d) from jsonb_array_elements(docs) d)<>jsonb_array_length(docs)
-   or coalesce((payload->>'priceAdjustmentTarget')::numeric,0)<>0
-   then raise exception 'FSC_DOCUMENTS_INVALID'; end if;
- if old_f->>'kind' is distinct from 'fsc' then
-  j:=private.rubber_execution_job();
-  if j.command_id is not null and j.location_id=loc then cfg:=j.policy->'fsc';
-  else
-    select jsonb_build_object('mode',rubber_bill_mode,'rate',fsc_rate,'revision',fsc_coupon_revision)
-      into cfg from public.locations where id=loc and is_active;
-  end if;
-  select effective_price_cap into cap from private.resolve_rubber_bill_price_policy_without_quota(loc);
-  if cfg->>'mode' is distinct from 'choice' or f->'settingsRevision' is distinct from cfg->'revision'
-    or f->'basePrice' is distinct from to_jsonb(cap) or f->'rate' is distinct from cfg->'rate'
-    then raise exception 'FSC_SETTINGS_CHANGED'; end if;
- end if;
- expected_price:=(f->>'basePrice')::numeric+(f->>'rate')::numeric;
- if expected_price is null or expected_price<=0 or round(expected_price,2)<>expected_price
-   or f->'price' is distinct from to_jsonb(expected_price)
-   or not exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh')
-   or exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh'
-      and (i->>'unitPrice')::numeric is distinct from expected_price)
-   then raise exception 'FSC_PRICE_INVALID'; end if;
- return true;
-end $$;
-revoke all on function private.assert_fsc_purchase(jsonb),private.valid_fsc_notice(jsonb) from public,anon,authenticated;
-
-do $patch$
-declare body text; original text; f regprocedure;
-begin
- -- Both admission and execution use the same exact-price predicate.
- foreach f in array array['private.rubber_bill_submission_decision(jsonb)'::regprocedure,
-   'private.sync_rubber_bill_approval_20260823010000(jsonb)'::regprocedure] loop
-  original:=pg_get_functiondef(f); body:=original;
-  if f='private.rubber_bill_submission_decision(jsonb)'::regprocedure then
-    body:=replace(body,'v_payload := private.normalize_rubber_bill_calculation_payload(payload);',
-      'v_payload := private.normalize_rubber_bill_calculation_payload(payload); perform private.assert_fsc_purchase(v_payload);');
-    body:=replace(body,'v_max_price > v_policy.effective_price_cap','v_max_price > v_policy.effective_price_cap and not private.assert_fsc_purchase(v_payload)');
-  else
-    body:=replace(body,'payload := private.normalize_rubber_bill_calculation_payload(payload);',
-      'payload := private.normalize_rubber_bill_calculation_payload(payload); perform private.assert_fsc_purchase(payload);');
-    body:=replace(body,'v_price > v_price_cap then','v_price > v_price_cap and not private.assert_fsc_purchase(payload) then');
-  end if;
-  if body=original then raise exception 'FSC_PATCH_ANCHOR_MISSING %',f; end if;
-  execute body;
- end loop;
- select oid::regprocedure into f from pg_proc where pronamespace='public'::regnamespace
-   and proname like 'submit_rubber_queue%' and prosrc like '%select to_jsonb(p) into policy%' ;
- if f is null then raise exception 'FSC_QUEUE_ENTRY_MISSING'; end if;
- body:=pg_get_functiondef(f);
- body:=replace(body,'if action in (''approve'',''cancel'') then' || chr(10) || '    select * into req',
-   'if action in (''create'',''update'') then perform private.assert_fsc_purchase(normalized); end if;' || chr(10) ||
-   '  if action in (''approve'',''cancel'') then' || chr(10) || '    select * into req');
- body:=replace(body,'if policy is null or policy->>''central_price'' is null then',
-  'policy:=policy || jsonb_build_object(''fsc'',(select jsonb_build_object(''mode'',rubber_bill_mode,''rate'',fsc_rate,''revision'',fsc_coupon_revision) from public.locations where id=loc));' ||
-   ' if policy is null or policy->>''central_price'' is null then');
- execute body;
- -- Preserve the document metadata inside the existing bill transaction.
- body:=pg_get_functiondef('public.sync_rubber_bill_core_20260725010000(jsonb)'::regprocedure);
- body:=replace(body,'set price_adjustment_target =','set purchase_fsc = v_normalized->''purchaseFsc'', price_adjustment_target =');
- body:=replace(body,'and price_adjustment_target is distinct from (v_normalized->>''priceAdjustmentTarget'')::numeric;',
-  'and (purchase_fsc is distinct from v_normalized->''purchaseFsc'' or price_adjustment_target is distinct from (v_normalized->>''priceAdjustmentTarget'')::numeric);');
- execute body;
- body:=pg_get_functiondef('private.current_rubber_bill_payload(uuid)'::regprocedure);
- body:=replace(body,'''operation'', ''update'',','''purchaseFsc'', b.purchase_fsc, ''operation'', ''update'',');
- execute body;
- -- Pending creations must retain the same type when reopened from the feed.
- body:=pg_get_functiondef('public.get_rubber_bill_feed_before_currency(uuid,text,text,text,timestamptz,text,integer)'::regprocedure);
- body:=replace(body,'else jsonb_build_object(' || chr(10) || '        ''row_kind'', ''approval_create'',',
-  'else jsonb_build_object(' || chr(10) || '        ''purchase_fsc'', r.proposed_payload->''purchaseFsc'', ''row_kind'', ''approval_create'',');
- execute body;
-end $patch$;
-
--- 20261217011000_fsc_notice_required_fields
--- bool_and ignores NULL inputs. Every required notice field must pass on its own.
-create or replace function private.valid_fsc_notice(n jsonb) returns boolean
-language sql immutable set search_path='' as $$
- select coalesce(jsonb_typeof(n)='object' and
-   (select bool_and(coalesce(jsonb_typeof(n->k)='string' and length(btrim(n->>k)) between 1 and lim,false))
-    from (values ('headline',120),('intro',120),('documents',1800),('note',200),('deadline',160)) as fields(k,lim)),false)
-$$;
-revoke all on function private.valid_fsc_notice(jsonb) from public,anon,authenticated;
-
--- 20261217012000_fsc_snapshot_validation
--- Validate optional snapshots for every bill kind, including direct RPC calls.
-create or replace function private.assert_fsc_purchase(payload jsonb) returns boolean
-language plpgsql stable security definer set search_path='' as $$
-declare f jsonb:=nullif(payload->'purchaseFsc','null'::jsonb); old_f jsonb; cfg jsonb; loc uuid:=(payload->>'locationId')::uuid;
- j private.rubber_queue_jobs; cap numeric; docs jsonb; expected_price numeric;
-begin
- select purchase_fsc into old_f from public.rubber_bills where client_temp_id=payload->>'clientTempId' and location_id=loc;
- if payload->>'operation'='delete' then return false; end if;
- if old_f->>'kind'='fsc' and f is distinct from old_f then raise exception 'FSC_SNAPSHOT_IMMUTABLE'; end if;
- if f is null then return false; end if;
- if private.purchase_product()<>'rubber' or coalesce(payload->>'productType','rubber')<>'rubber' or jsonb_typeof(f)<>'object'
-   or coalesce(f->>'kind','') not in ('legacy','normal','fsc') then raise exception 'FSC_INVALID'; end if;
- if not private.valid_fsc_notice(f->'notice') or jsonb_typeof(f->'sixCuts') is distinct from 'boolean'
-   or jsonb_typeof(f->'documents') is distinct from 'array'
-   or jsonb_typeof(f->'settingsRevision') is distinct from 'number'
-   or exists(select 1 from unnest(array['basePrice','rate','price']) k
-      where jsonb_typeof(f->k) is distinct from 'number') then raise exception 'FSC_INVALID'; end if;
- if (f->>'settingsRevision')::numeric not between 0 and 2147483647
-   or trunc((f->>'settingsRevision')::numeric)<>(f->>'settingsRevision')::numeric
-   or exists(select 1 from unnest(array['basePrice','rate','price']) k
-      where (f->>k)::numeric not between 0 and 9999999.99 or round((f->>k)::numeric,2)<>(f->>k)::numeric)
-   or (f->>'basePrice')::numeric+(f->>'rate')::numeric<>(f->>'price')::numeric then raise exception 'FSC_INVALID'; end if;
- if f->>'kind'<>'fsc' then
-  if jsonb_array_length(f->'documents')>4
-    or exists(select 1 from jsonb_array_elements(f->'documents') d where d not in ('1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb))
-    or (select count(distinct d) from jsonb_array_elements(f->'documents') d)<>jsonb_array_length(f->'documents')
-    then raise exception 'FSC_INVALID'; end if;
-  return false;
- end if;
- if not private.rubber_actor_location(loc) then raise exception 'FSC_FORBIDDEN'; end if;
- docs:=f->'documents';
- if jsonb_array_length(docs)<2 or jsonb_array_length(docs)>4 or f->'sixCuts' is distinct from 'true'::jsonb
-   or exists(select 1 from jsonb_array_elements(docs) d where d not in ('1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb))
-   or (select count(distinct d) from jsonb_array_elements(docs) d)<>jsonb_array_length(docs)
-   or coalesce((payload->>'priceAdjustmentTarget')::numeric,0)<>0
-   then raise exception 'FSC_DOCUMENTS_INVALID'; end if;
- if old_f->>'kind' is distinct from 'fsc' then
-  j:=private.rubber_execution_job();
-  if j.command_id is not null and j.location_id=loc then cfg:=j.policy->'fsc';
-  else
-    select jsonb_build_object('mode',rubber_bill_mode,'rate',fsc_rate,'revision',fsc_coupon_revision)
-      into cfg from public.locations where id=loc and is_active;
-  end if;
-  select effective_price_cap into cap from private.resolve_rubber_bill_price_policy_without_quota(loc);
-  if cfg->>'mode' is distinct from 'choice' or f->'settingsRevision' is distinct from cfg->'revision'
-    or f->'basePrice' is distinct from to_jsonb(cap) or f->'rate' is distinct from cfg->'rate'
-    then raise exception 'FSC_SETTINGS_CHANGED'; end if;
- end if;
- expected_price:=(f->>'basePrice')::numeric+(f->>'rate')::numeric;
- if expected_price is null or expected_price<=0 or round(expected_price,2)<>expected_price
-   or f->'price' is distinct from to_jsonb(expected_price)
-   or not exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh')
-   or exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh'
-      and (i->>'unitPrice')::numeric is distinct from expected_price)
-   then raise exception 'FSC_PRICE_INVALID'; end if;
- return true;
-end $$;
-revoke all on function private.assert_fsc_purchase(jsonb) from public,anon,authenticated;
-
--- 20261217015000_align_fsc_notice_whitespace
-create or replace function private.valid_fsc_notice(n jsonb) returns boolean
-language sql immutable set search_path = '' as $$
-  -- Match the whitespace that String.trim() removes on the receipt and settings routes.
-  with trim_chars(chars) as (
-    values (U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')
-  )
-  select coalesce(jsonb_typeof(n) = 'object' and
-    (select bool_and(coalesce(jsonb_typeof(n->k) = 'string' and length(btrim(n->>k, chars)) between 1 and lim, false))
-      from (values ('headline',120),('intro',120),('documents',1800),('note',200),('deadline',160)) as fields(k,lim))
-    and (not (n ? 'promotion') or coalesce(
-      jsonb_typeof(n->'promotion') = 'object'
-      and n#>>'{promotion,mode}' in ('calculate','text','hidden')
-      and jsonb_typeof(n#>'{promotion,text}') = 'string'
-      and length(n#>>'{promotion,text}') <= 500
-      and (n#>>'{promotion,mode}' <> 'text' or length(btrim(n#>>'{promotion,text}', chars)) > 0), false)), false)
-  from trim_chars;
-$$;
-revoke all on function private.valid_fsc_notice(jsonb) from public, anon, authenticated;
-
--- 20261217016000_fsc_contact_phone
--- Keep legacy snapshots without a phone valid; validate optional contact text at every RPC entry.
-create or replace function private.assert_fsc_purchase(payload jsonb) returns boolean
-language plpgsql stable security definer set search_path='' as $$
-declare f jsonb:=nullif(payload->'purchaseFsc','null'::jsonb); old_f jsonb; cfg jsonb; loc uuid:=(payload->>'locationId')::uuid;
- j private.rubber_queue_jobs; cap numeric; docs jsonb; expected_price numeric;
-begin
- select purchase_fsc into old_f from public.rubber_bills where client_temp_id=payload->>'clientTempId' and location_id=loc;
- if payload->>'operation'='delete' then return false; end if;
- if old_f->>'kind'='fsc' and f is distinct from old_f then raise exception 'FSC_SNAPSHOT_IMMUTABLE'; end if;
- if f is null then return false; end if;
- if f ? 'contactPhone' and (
-   jsonb_typeof(f->'contactPhone') is distinct from 'string'
-   or length(f->>'contactPhone')<>10
-   or (f->>'contactPhone') !~ '^[0-9]{10}$'
- ) then raise exception 'FSC_INVALID'; end if;
- if private.purchase_product()<>'rubber' or coalesce(payload->>'productType','rubber')<>'rubber' or jsonb_typeof(f)<>'object'
-   or coalesce(f->>'kind','') not in ('legacy','normal','fsc') then raise exception 'FSC_INVALID'; end if;
- if not private.valid_fsc_notice(f->'notice') or jsonb_typeof(f->'sixCuts') is distinct from 'boolean'
-   or jsonb_typeof(f->'documents') is distinct from 'array'
-   or jsonb_typeof(f->'settingsRevision') is distinct from 'number'
-   or exists(select 1 from unnest(array['basePrice','rate','price']) k
-      where jsonb_typeof(f->k) is distinct from 'number') then raise exception 'FSC_INVALID'; end if;
- if (f->>'settingsRevision')::numeric not between 0 and 2147483647
-   or trunc((f->>'settingsRevision')::numeric)<>(f->>'settingsRevision')::numeric
-   or exists(select 1 from unnest(array['basePrice','rate','price']) k
-      where (f->>k)::numeric not between 0 and 9999999.99 or round((f->>k)::numeric,2)<>(f->>k)::numeric)
-   or (f->>'basePrice')::numeric+(f->>'rate')::numeric<>(f->>'price')::numeric then raise exception 'FSC_INVALID'; end if;
- if f->>'kind'<>'fsc' then
-  if jsonb_array_length(f->'documents')>4
-    or exists(select 1 from jsonb_array_elements(f->'documents') d where d not in ('1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb))
-    or (select count(distinct d) from jsonb_array_elements(f->'documents') d)<>jsonb_array_length(f->'documents')
-    then raise exception 'FSC_INVALID'; end if;
-  return false;
- end if;
- if not private.rubber_actor_location(loc) then raise exception 'FSC_FORBIDDEN'; end if;
- docs:=f->'documents';
- if jsonb_array_length(docs)<2 or jsonb_array_length(docs)>4 or f->'sixCuts' is distinct from 'true'::jsonb
-   or exists(select 1 from jsonb_array_elements(docs) d where d not in ('1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb))
-   or (select count(distinct d) from jsonb_array_elements(docs) d)<>jsonb_array_length(docs)
-   or coalesce((payload->>'priceAdjustmentTarget')::numeric,0)<>0
-   then raise exception 'FSC_DOCUMENTS_INVALID'; end if;
- if old_f->>'kind' is distinct from 'fsc' then
-  j:=private.rubber_execution_job();
-  if j.command_id is not null and j.location_id=loc then cfg:=j.policy->'fsc';
-  else
-    select jsonb_build_object('mode',rubber_bill_mode,'rate',fsc_rate,'revision',fsc_coupon_revision)
-      into cfg from public.locations where id=loc and is_active;
-  end if;
-  select effective_price_cap into cap from private.resolve_rubber_bill_price_policy_without_quota(loc);
-  if cfg->>'mode' is distinct from 'choice' or f->'settingsRevision' is distinct from cfg->'revision'
-    or f->'basePrice' is distinct from to_jsonb(cap) or f->'rate' is distinct from cfg->'rate'
-    then raise exception 'FSC_SETTINGS_CHANGED'; end if;
- end if;
- expected_price:=(f->>'basePrice')::numeric+(f->>'rate')::numeric;
- if expected_price is null or expected_price<=0 or round(expected_price,2)<>expected_price
-   or f->'price' is distinct from to_jsonb(expected_price)
-   or not exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh')
-   or exists(select 1 from jsonb_array_elements(payload->'items') i where i->>'itemType'='weigh'
-      and (i->>'unitPrice')::numeric is distinct from expected_price)
-   then raise exception 'FSC_PRICE_INVALID'; end if;
- return true;
-end $$;
-revoke all on function private.assert_fsc_purchase(jsonb) from public,anon,authenticated;
+-- Application receive policy on the managed Realtime schema, read from Cloud catalog.
+CREATE POLICY "purchase_queue_receive" ON "realtime"."messages" FOR SELECT TO "authenticated" USING (((extension = 'broadcast'::text) AND private.can_receive_purchase_queue_topic(realtime.topic())));

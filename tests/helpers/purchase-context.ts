@@ -3,7 +3,8 @@ import { purchaseProductHeaders, purchaseProductText, type PurchaseProduct } fro
 // Hook-unit harnesses already replace React/Query. Provide their product-context boundary explicitly.
 export function purchaseContextDependencies(dependencies: Record<string, any>, product: PurchaseProduct = "rubber") {
   const fetcher = dependencies["@/lib/auth-fetch"]?.authFetch;
-  return { ...dependencies, "@/lib/purchase-product-context": {
+  return { "@/hooks/usePurchaseQueueRealtime": { usePurchaseQueueRealtime: () => false },
+    ...dependencies, "@/lib/purchase-product-context": {
     usePurchaseProduct: () => product,
     usePurchaseCopy: () => (text: string) => purchaseProductText(text, product),
     usePurchaseFetch: () => (url: string, init?: RequestInit, options?: unknown) => fetcher(url,

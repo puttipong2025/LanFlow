@@ -1,4 +1,5 @@
 import { readPurchaseProduct } from "@/lib/purchase-product";
+import { independentAdmissions } from "./independent-admissions";
 import { parseFscSettings, rememberFscSettings } from "./fsc-settings";
 import type { QueryClient } from "@tanstack/react-query";
 import { authFetch, canSyncCurrentSession } from "@/lib/auth-fetch";
@@ -20,6 +21,7 @@ export const RUBBER_QUEUE_ENDPOINT = "/api/lanflow/rubber-bills/queue";
 const flight = createScopedSingleFlight();
 const requestedOwners = new Set<string>();
 const receiptCheckOwners = new Set<string>();
+const receiptCheckScopes = new Map<string, Set<string>>();
 const activityListeners = new Map<string, Set<() => void>>();
 export function subscribeRubberQueueActivity(owner: string, listener: () => void) {
   const listeners = activityListeners.get(owner) ?? new Set<() => void>();
@@ -84,25 +86,36 @@ export async function acceptRubberManagerCommand(ownerUserId: string, locationId
   return { queued: true };
 }
 
-export async function runRubberCentralQueue(queryClient: QueryClient, ownerUserId: string, forceReceiptCheck = false) {
+export async function runRubberCentralQueue(queryClient: QueryClient, ownerUserId: string, forceReceiptCheck = false,
+  receiptScope?: { locationId: string; productType: PurchaseProduct }) {
   for (const listener of activityListeners.get(ownerUserId) ?? []) listener();
   requestedOwners.add(ownerUserId);
-  if (forceReceiptCheck) receiptCheckOwners.add(ownerUserId);
+  if (forceReceiptCheck) {
+    const alreadyForced = receiptCheckOwners.has(ownerUserId);
+    receiptCheckOwners.add(ownerUserId);
+    if (!receiptScope) receiptCheckScopes.delete(ownerUserId);
+    else if (!alreadyForced || receiptCheckScopes.has(ownerUserId)) {
+      const scopes = receiptCheckScopes.get(ownerUserId) ?? new Set<string>();
+      scopes.add(`${receiptScope.locationId}:${receiptScope.productType}`);
+      receiptCheckScopes.set(ownerUserId, scopes);
+    }
+  }
   return flight(ownerUserId, async () => {
     for (let round = 0; round < 3 && requestedOwners.delete(ownerUserId); round++) {
-      await runRubberCentralQueueRound(queryClient, ownerUserId, receiptCheckOwners.delete(ownerUserId));
+      const scopes = receiptCheckScopes.get(ownerUserId);
+      receiptCheckScopes.delete(ownerUserId);
+      await runRubberCentralQueueRound(queryClient, ownerUserId, receiptCheckOwners.delete(ownerUserId), scopes);
     }
   });
 }
 
-export function planRubberQueueWork(work: CentralEvent[], now: number, forceReceiptCheck = false) {
-  const unresolvedAdmissions = new Map<string, CentralEvent>();
+export function planRubberQueueWork(work: CentralEvent[], now: number, forceReceiptCheck = false, receiptScopes?: Set<string>) {
+  const unresolvedAdmissions = new Map<string, CentralEvent[]>();
   for (const event of work) {
     if (event.status !== "pending" || event.centralAccepted || !event.serverSubmissionAttempted) continue;
-    const previous = unresolvedAdmissions.get(event.locationId);
-    if (!previous || (event.queueId ?? Infinity) < (previous.queueId ?? Infinity)) {
-      unresolvedAdmissions.set(event.locationId, event);
-    }
+    const previous = unresolvedAdmissions.get(event.locationId) ?? [];
+    previous.push(event);
+    unresolvedAdmissions.set(event.locationId, previous);
   }
   const waitingAdmissions = new Set<string>();
   let nextPendingAttemptAt: number | undefined;
@@ -110,7 +123,9 @@ export function planRubberQueueWork(work: CentralEvent[], now: number, forceRece
     if (isUnsubmittedRubberPreparationFailure(event)) return false;
     const due = (event.nextAttemptAt ?? 0) <= now;
     const unresolved = unresolvedAdmissions.get(event.locationId);
-    if (!event.centralAccepted && unresolved && unresolved !== event) {
+    if (!event.centralAccepted && unresolved?.some(prior => prior !== event
+        && (!event.serverSubmissionAttempted || (prior.queueId ?? 0) < (event.queueId ?? Infinity))
+        && !independentAdmissions(prior, event))) {
       if (due) waitingAdmissions.add(event.locationId);
       return false;
     }
@@ -118,29 +133,32 @@ export function planRubberQueueWork(work: CentralEvent[], now: number, forceRece
       const attemptAt = event.nextAttemptAt ?? 0;
       nextPendingAttemptAt = Math.min(nextPendingAttemptAt ?? attemptAt, attemptAt);
     }
-    return due || (forceReceiptCheck && event.centralAccepted && event.status === "pending");
+    return due || (forceReceiptCheck && event.centralAccepted && event.status === "pending"
+      && (!receiptScopes || receiptScopes.has(`${event.locationId}:${event.payload.productType ?? "rubber"}`)));
   });
   return { events, unresolvedAdmissions, waitingAdmissions, nextPendingAttemptAt };
 }
 
-async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId: string, forceReceiptCheck: boolean) {
+async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId: string, forceReceiptCheck: boolean, receiptScopes?: Set<string>) {
     if (!ownerUserId || !navigator.onLine) return;
     const work = await rubberOwnerWork(ownerUserId);
-    const { events, unresolvedAdmissions, waitingAdmissions } = planRubberQueueWork(work, Date.now(), forceReceiptCheck);
+    const { events, unresolvedAdmissions, waitingAdmissions } = planRubberQueueWork(work, Date.now(), forceReceiptCheck, receiptScopes);
     events.sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0));
     const changed = new Set<string>();
     const localStatusChanges = new Set<string>();
     const unavailableBranches = new Set<string>();
-    const deferredAdmissions = new Set<string>();
-    for (let snapshot of fairRubberQueueRound(events)) {
-      if (!navigator.onLine) break;
+    const deferredAdmissions: CentralEvent[] = [];
+    let aborted = false;
+    const processEvent = async (snapshot: CentralEvent) => {
+      if (aborted || !navigator.onLine) { aborted = true; return; }
       if (unavailableBranches.has(snapshot.locationId)
-        || (!snapshot.centralAccepted && deferredAdmissions.has(snapshot.locationId))) continue;
+        || (!snapshot.centralAccepted && deferredAdmissions.some(prior =>
+          prior.locationId === snapshot.locationId && !independentAdmissions(prior, snapshot)))) return;
       if (!await canSyncCurrentSession(ownerUserId, snapshot.locationId, { background: true })) {
-        if (!await canSyncCurrentSession(ownerUserId, undefined, { background: true })) break;
+        if (!await canSyncCurrentSession(ownerUserId, undefined, { background: true })) { aborted = true; return; }
         unavailableBranches.add(snapshot.locationId);
         await reconcileSyncEventsIfCurrent([snapshot], { ...snapshot, nextAttemptAt: Date.now() + 30_000 } as CentralEvent);
-        continue;
+        return;
       }
       if (snapshot.payload.localContextPending === true) {
         try {
@@ -148,11 +166,11 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
           const payload = await prepareRubberBillCommand(snapshot.payload, ownerUserId,
             { commandId: snapshot.payload.commandId, completingLocal: true });
           const prepared = { ...snapshot, payload, errorMessage: undefined, failureCode: undefined, failureHttpStatus: undefined };
-          if (!await reconcileSyncEventsIfCurrent([snapshot], prepared)) continue;
+          if (!await reconcileSyncEventsIfCurrent([snapshot], prepared)) return;
           if (snapshot.errorMessage) localStatusChanges.add(snapshot.locationId);
           snapshot = prepared;
         } catch (error) {
-          deferredAdmissions.add(snapshot.locationId);
+          deferredAdmissions.push(snapshot);
           const permanent = error instanceof RubberPreparationError && !snapshot.serverSubmissionAttempted && !snapshot.centralAccepted;
           const next: CentralEvent = { ...snapshot, nextAttemptAt: Date.now() + 15000,
             status: permanent ? "failed" : "pending", serverSubmissionAttempted: snapshot.serverSubmissionAttempted ?? false,
@@ -160,19 +178,19 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
             errorMessage: permanent ? error.message : "รอเตรียมข้อมูลบิล ระบบจะลองใหม่อัตโนมัติ" };
           if (await reconcileSyncEventsIfCurrent([snapshot], next)
             && (snapshot.status !== next.status || snapshot.errorMessage !== next.errorMessage)) changed.add(snapshot.locationId);
-          continue;
+          return;
         }
       }
       // The marked immutable snapshot survives lost admission responses.
       let event: CentralEvent = { ...snapshot, serverSubmissionAttempted: true };
-      if (!await reconcileSyncEventsIfCurrent([snapshot], event)) continue;
+      if (!await reconcileSyncEventsIfCurrent([snapshot], event)) return;
       // An unresolved submission can affect admission order. Reading an
       // already admitted command cannot change that order.
       const deferUnconfirmedAdmission = () => {
-        if (!event.centralAccepted) deferredAdmissions.add(event.locationId);
+        if (!event.centralAccepted) deferredAdmissions.push(event);
       };
       const resumeWaitingAdmissions = () => {
-        if (unresolvedAdmissions.get(event.locationId) === snapshot && waitingAdmissions.has(event.locationId)) {
+        if (unresolvedAdmissions.get(event.locationId)?.includes(snapshot) && waitingAdmissions.has(event.locationId)) {
           requestedOwners.add(ownerUserId);
         }
       };
@@ -184,7 +202,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
           { background: true });
         const row: unknown = await response.json();
         // Account changes during a request never reconcile/print into another session.
-        if (!await canSyncCurrentSession(ownerUserId, undefined, { background: true })) break;
+        if (!await canSyncCurrentSession(ownerUserId, undefined, { background: true })) { aborted = true; return; }
         if (response.ok && matchesRubberQueueEvent(row, event)) {
           if (row.state === "done" && row.result) {
             const manager = event.payload.queueAction;
@@ -197,7 +215,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
               // transaction fails, recovery reads the same server receipt.
               const accepted: CentralEvent = { ...event, centralAccepted: true, status: "pending",
                 nextAttemptAt: Date.now() + 15_000 };
-              if (!await reconcileSyncEventsIfCurrent([event], accepted)) continue;
+              if (!await reconcileSyncEventsIfCurrent([event], accepted)) return;
               if (!event.centralAccepted) changed.add(event.locationId);
               event = accepted;
               resumeWaitingAdmissions();
@@ -229,12 +247,12 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
               deferUnconfirmedAdmission();
               await reconcileSyncEventsIfCurrent([event], { ...event, nextAttemptAt: Date.now() + 15_000 } as CentralEvent);
             }
-            continue;
+            return;
           }
           const correction = row.state === "correction_required";
           const now = Date.now();
           const delay = row.state === "paused" || row.state === "retry_wait"
-            ? Math.max(2_000, Math.min(30_000, Date.parse(row.nextAttemptAt) - now)) : 2_000;
+            ? Math.max(2_000, Math.min(row.errorCode === "CASH_COUNT_PAUSED" ? 900_000 : 30_000, Date.parse(row.nextAttemptAt) - now)) : 2_000;
           const next: CentralEvent = { ...event, centralAccepted: true, status: correction ? "failed" : "pending",
             serverSubmissionAttempted: !correction, failureHttpStatus: correction ? 400 : undefined,
             errorMessage: row.state === "queued" ? "เซิร์ฟเวอร์รับแล้ว รอประมวลผล" : rubberQueueMessage(row),
@@ -256,7 +274,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
               resumeWaitingAdmissions(); changed.add(event.locationId);
               notifyRubberManagerOutcome(event, "ราคาเกินเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ", false);
             }
-            continue;
+            return;
           }
           if (matchesRejection && response.status === 409 && !event.centralAccepted
             && (action === "approve" || action === "cancel") && row.errorCode === "REQUEST_CHANGED"
@@ -266,7 +284,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
               changed.add(event.locationId);
               notifyRubberManagerOutcome(event, "คำขอเปลี่ยนแล้ว กรุณาตรวจรายการล่าสุด", false);
             }
-            continue;
+            return;
           }
           if (matchesRejection && [400, 409].includes(response.status) && event.payload.billNumbering !== undefined
             && row.errorCode === "NUMBERING_REJECTED" && row.operation === event.operation) {
@@ -277,7 +295,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
               resumeWaitingAdmissions();
               changed.add(event.locationId);
             }
-            continue;
+            return;
           }
           if (matchesRejection && !event.centralAccepted && [400, 403, 409].includes(response.status)
             && row.errorCode === "FSC_REJECTED" && row.operation === event.operation
@@ -297,7 +315,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
               }
               resumeWaitingAdmissions(); changed.add(event.locationId);
             }
-            continue;
+            return;
           }
           deferUnconfirmedAdmission();
           const attempts = (event.attempts ?? 0) + 1;
@@ -308,7 +326,21 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
         deferUnconfirmedAdmission();
         await reconcileSyncEventsIfCurrent([event], { ...event, nextAttemptAt: Date.now() + 15_000 } as CentralEvent);
       }
+    };
+    const running = new Map<CentralEvent, Promise<void>>();
+    let failure: unknown;
+    for (const event of fairRubberQueueRound(events)) {
+      if (aborted) break;
+      if ([...running.keys()].some(prior => !independentAdmissions(prior, event))) {
+        await Promise.all(running.values());
+      }
+      if (running.size >= 4) await Promise.race(running.values());
+      const task = processEvent(event).catch(error => { failure = error; aborted = true; })
+        .finally(() => { running.delete(event); });
+      running.set(event, task);
     }
+    await Promise.all(running.values());
+    if (failure) throw failure;
     for (const locationId of localStatusChanges) {
       if (!changed.has(locationId)) await queryClient.invalidateQueries({ queryKey: ["rubberBillLocalState", ownerUserId, locationId] });
     }

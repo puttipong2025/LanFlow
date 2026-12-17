@@ -1,10 +1,10 @@
 import { isPurchasePayloadProduct, purchaseProductIssue, requestPurchaseProduct } from "@/lib/purchase-product";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { fscPurchaseIssue, parseFscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { requireAuth } from "@/lib/server/auth";
 import { isIsoTimestamp, isJsonObject, isSafePositiveInteger, isUuid } from "@/lib/server/management-route-error";
 import { isRubberQueueDraft, isRubberQueueRow, isRubberQueueSubmission } from "@/lib/rubber-bills/central-queue-contract";
-import { processRubberQueueImmediately } from "@/lib/server/rubber-queue-immediate";
+import { drainRubberQueueAfterUnlock, processRubberQueueImmediately } from "@/lib/server/rubber-queue-immediate";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { isPostgresText, sameUuid } from "@/lib/validation/primitives";
 
@@ -38,6 +38,7 @@ export async function GET(request: Request) {
     const draftCommandId = params.get("draftCommandId")?.toLowerCase() ?? null;
     const beforeId = params.get("beforeId")?.toLowerCase() ?? null;
     const search = params.get("search") ?? "";
+    const includeNotices = params.get("includeNotices") !== "false";
     if (!isUuid(locationId) || (commandId !== null && !isUuid(commandId))
       || (before !== null && !isIsoTimestamp(before)) || (draftCommandId !== null && !isUuid(draftCommandId))
       || (beforeId !== null && (before === null || !isUuid(beforeId)))
@@ -63,9 +64,10 @@ export async function GET(request: Request) {
       || !data.rows.every(row => isRubberQueueRow(row) && row.locationId === locationId && isPurchasePayloadProduct(row.productType, product))
       || !isJsonObject(data.counts) || !Number.isSafeInteger(data.counts.pending) || Number(data.counts.pending) < 0
       || !Number.isSafeInteger(data.counts.attention) || Number(data.counts.attention) < 0
-      || (data.notices !== undefined && (!Array.isArray(data.notices) || data.notices.length > 5
+      || (includeNotices && data.notices !== undefined && (!Array.isArray(data.notices) || data.notices.length > 5
         || !data.notices.every(row => isRubberQueueRow(row) && row.locationId === locationId && row.state === "done"
           && isPurchasePayloadProduct(row.productType, product))))) return failure();
+    else if (!includeNotices) return NextResponse.json({ rows: data.rows, counts: data.counts }, { headers });
     return NextResponse.json(data, { headers });
   } catch { return failure(); }
 }
@@ -130,6 +132,10 @@ export async function POST(request: Request) {
           && refreshed.data.clientTempId === data.clientTempId && refreshed.data.action === data.action) receipt = refreshed.data;
       }
     } catch { /* Admission is already committed; cron and receipt polling retain ownership. */ }
+    if (receipt.state === "queued") {
+      try { after(() => drainRubberQueueAfterUnlock(receipt.locationId)); }
+      catch { /* Hosts without an after context retain the cron recovery path. */ }
+    }
     return NextResponse.json(receipt, { status: receipt.state === "done" ? 200 : 202, headers });
   } catch { return failure(); }
 }
