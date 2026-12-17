@@ -14,6 +14,11 @@ function bundle(file) {
   const localRequire = createRequire(file), deps = {};
   for (const match of code.matchAll(/require\(["']([^"']+)["']\)/g)) {
     const name = match[1];
+    if (name === "@/lib/auth-fetch" || name === "@tanstack/react-query") {
+      deps[name] = records.length;
+      records.push([name === "@/lib/auth-fetch" ? "exports.authFetch=async()=>({ok:true,json:async()=>({settings:window.fscSettings})});" : "exports.useQueryClient=()=>({invalidateQueries:async()=>{}});", {}]);
+      continue;
+    }
     let resolved;
     if (name.startsWith("@/") || name.startsWith(".")) {
       const base = name.startsWith("@/") ? path.resolve("src", name.slice(2)) : path.resolve(path.dirname(file), name);
@@ -27,8 +32,9 @@ function bundle(file) {
 }
 const component=bundle("src/components/rubber-bills/FscBillChoice.tsx"), react=bundle(createRequire(import.meta.url).resolve("react")), dom=bundle(createRequire(import.meta.url).resolve("react-dom/client"));
 const display=bundle("src/components/rubber-bills/bill-display.ts"), printer=bundle("src/lib/rubber-bills/print-receipt.ts");
+const admin=bundle("src/components/admin/BranchFscCouponSettings.tsx");
 const loader="var process={env:{NODE_ENV:'production'}};var global=globalThis;var cache={};var modules={"+records.map(([code,deps],i)=>i+":[function(require,module,exports){"+code+"},"+JSON.stringify(deps)+"]").join(",")+"};function req(id){if(cache[id])return cache[id].exports;var module=cache[id]={exports:{}};var pair=modules[id];pair[0](name=>req(pair[1][name]),module,module.exports);return module.exports;}";
-const tailwind = (await import("node:child_process")).execFileSync("node",["node_modules/tailwindcss/lib/cli.js","-i","src/app/globals.css","--content","src/components/rubber-bills/FscBillChoice.tsx,src/components/shared/ModalShell.tsx"],{maxBuffer:8e6}).toString();
+const tailwind = (await import("node:child_process")).execFileSync("node",["node_modules/tailwindcss/lib/cli.js","-i","src/app/globals.css","--content","src/components/rubber-bills/FscBillChoice.tsx,src/components/shared/ModalShell.tsx,src/components/admin/BranchFscCouponSettings.tsx"],{maxBuffer:8e6}).toString();
 fs.mkdirSync("output/fsc-verification",{recursive:true});
 const browser=await chromium.launch();
 const page=await browser.newPage();
@@ -63,19 +69,34 @@ for (const width of [600,601,640,800]) {
  if(JSON.stringify(choice)!==JSON.stringify({fsc:true,documents:[3,4]}))throw new Error("wrong selection");
 }
 fs.writeFileSync("output/fsc-verification/browser.json",JSON.stringify(results,null,2));
+await page.setViewportSize({width:600,height:1024});
+await page.setContent('<style>'+tailwind+'</style><div id="root"></div>');
+await page.addScriptTag({content:loader+`;window.fscSettings={enabled:false,revision:1,mode:'normal',rate:1.5};req(${dom}).createRoot(document.getElementById('root')).render(req(${react}).createElement(req(${admin}).BranchFscCouponSettings,{owner:'owner',location:{id:'branch',name:'สาขาตัวอย่าง',fscSettings:window.fscSettings}}));`});
+await page.getByRole('button',{name:/รูปแบบบิลยาง/}).click();
+await page.getByRole('radio',{name:'ข้อความเอง',exact:true}).check();
+await page.getByLabel('ข้อความในกรอบ',{exact:true}).fill('สมัครสมาชิก FSC\nติดต่อสาขาเพื่อรับสิทธิ์');
+await page.screenshot({path:'output/fsc-verification/promotion-settings.png',fullPage:true});
+await page.getByRole('radio',{name:'บิลเดิม',exact:true}).check();
+if(await page.getByRole('textbox').count())throw new Error('legacy did not fold settings');
+await page.getByRole('radio',{name:'non FSC',exact:true}).check();
+if(await page.getByLabel('ข้อความในกรอบ').inputValue()!=='สมัครสมาชิก FSC\nติดต่อสาขาเพื่อรับสิทธิ์')throw new Error('fold lost text');
+await page.getByRole('radio',{name:'ไม่แสดงกรอบ',exact:true}).check();
+if(await page.getByLabel('ข้อความในกรอบ',{exact:true}).count())throw new Error('hidden kept static text editor');
 await page.addScriptTag({content:loader+";window.display=req("+display+");window.printer=req("+printer+");"});
-for(const kind of ["normal","fsc"]){
- const html=await page.evaluate(kind=>{
+for(const variant of ["normal","text","hidden","fsc"]){
+ const kind=variant==='fsc'?'fsc':'normal';
+ const html=await page.evaluate(({kind,variant})=>{
   const price=kind==="fsc"?21.5:20;
   const notice={headline:"สมัครสมาชิกโครงการ\nยางมาตรฐาน FSC",intro:"เตรียมเอกสาร สมัครสมาชิก FSC",documents:"1. สำเนาบัตรประชาชน\n2. สำเนาสมุดเกษตรกร (1 อย่าง)\nสมุดเขียว / สมุดเหลือง\n3. สำเนาเอกสารสิทธิ์ที่ดิน (1 อย่าง)\nโฉนด / น.ส.3 / ส.ป.ก. / ภ.บ.ท.5\n4. พิกัด X, Y ของแปลงสวนยาง\n5. รูปถ่ายแปลงสวนยาง",note:"ลูกค้าใหม่ยื่นข้อ 1–2 เพื่อสมัครได้",deadline:"หมดเขต 20 ธันวาคม 2569"};
   const bill={id:"local",clientTempId:"local",localBillNo:"DEMO-001",billDate:"2026-12-17",syncStatus:"pending",customerName:"ลูกค้าตัวอย่าง",weighItems:[{id:"w",label:"ชั่ง1",inWeight:1000,outWeight:0,netWeight:1000,price}],deductWeight:0,acidItems:[],debtItems:[],purchaseFsc:{kind,documents:kind==="fsc"?[1,2]:[],sixCuts:kind==="fsc",basePrice:20,rate:1.5,price:21.5,settingsRevision:1,notice}};
+  if(variant==='text'||variant==='hidden')notice.promotion={mode:variant,text:'สมัครสมาชิก FSC\nติดต่อสาขาเพื่อรับสิทธิ์'};
   return window.display.renderRubberBillReceiptHtml(window.display.buildRubberBillReceiptModel(bill));
- },kind);
- fs.writeFileSync("output/fsc-verification/receipt-"+kind+".html",html);
+ },{kind,variant});
+ fs.writeFileSync("output/fsc-verification/receipt-"+variant+".html",html);
  const bytes=await page.evaluate(async html=>Array.from(new Uint8Array(await (await window.printer.createReceiptPdfFile(html,"receipt.pdf")).arrayBuffer())),html);
- fs.writeFileSync("output/fsc-verification/receipt-"+kind+".pdf",Buffer.from(bytes));
+ fs.writeFileSync("output/fsc-verification/receipt-"+variant+".pdf",Buffer.from(bytes));
  await page.setContent(html);
- await page.screenshot({path:"output/fsc-verification/receipt-"+kind+".png",fullPage:true});
+ await page.screenshot({path:"output/fsc-verification/receipt-"+variant+".png",fullPage:true});
 }
 await browser.close();
 console.log(results);

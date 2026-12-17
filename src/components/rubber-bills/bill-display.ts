@@ -1,4 +1,4 @@
-import { parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
+import { DEFAULT_FSC_NOTICE, parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { readPurchaseProduct } from "@/lib/purchase-product";
 import { thaiBahtText } from "@/lib/thai-baht-text";
 import { renderReceiptPayment } from "@/lib/currency/receipt-payment";
@@ -123,7 +123,7 @@ export function buildRubberBillReceiptModel(bill: RubberBill): RubberBillReceipt
   return {
     receiptKind,
     ...(purchase ? { purchaseFsc: purchase } : {}),
-    fscIncrease: purchase?.kind === "normal" ? Math.max(0, applyRubberBillCalculation({ ...bill, priceAdjustmentTarget: 0, weighItems: (bill.weighItems ?? []).map(item => ({ ...item, price: purchase.price })) }).netTotal - applyRubberBillCalculation({ ...bill, weighItems: bill.weighItems ?? [] }).netTotal) : 0,
+    fscIncrease: purchase?.kind === "normal" && (purchase.notice.promotion?.mode ?? "calculate") === "calculate" ? Math.max(0, applyRubberBillCalculation({ ...bill, weighItems: (bill.weighItems ?? []).map(item => ({ ...item, price: Math.round((item.price + purchase.rate) * 100000) / 100000 })) }).netTotal - applyRubberBillCalculation({ ...bill, weighItems: bill.weighItems ?? [] }).netTotal) : 0,
     ...(bill.currencyPayment ? { currencyPayment: bill.currencyPayment } : {}),
     ...(bill.productType !== undefined && bill.productType !== "rubber" ? { productType: readPurchaseProduct(bill.productType) } : {}),
     localReferenceNo: receiptKind === "synced" && !bill.billNumbering ? bill.localBillNo : undefined,
@@ -213,7 +213,7 @@ export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, optio
   const isRubber = !model.productType || model.productType === "rubber";
   const fsc = isRubber && purchase?.kind === "fsc";
   const advertise = isRubber && purchase?.kind === "normal" && !model.sourceExportNo && !model.hasZeroPrice;
-  const combineDate = /^\d{4}-\d{2}-\d{2}$/.test(model.billDate) ? `${model.billDate.slice(8, 10)}/${model.billDate.slice(5, 7)}/${Number(model.billDate.slice(0, 4)) + 543}` : model.billDate;
+  const promotion = purchase?.notice.promotion;
   const language = model.sourceExportNo ? "th" : options.language ?? "th";
   const t = (text: string) => receiptText(language, text);
   const productName = t(model.productType === "dried_cassava" ? "มันแห้ง" : model.productType === "cassava" ? "หัวมัน" : "ยาง");
@@ -271,9 +271,9 @@ ${priceAdjustmentRow}
 ${model.deductions.length > 0 ? `<div class="totals"><strong>${t("รายการหักเงิน")}</strong>${deductionRows}<div class="row"><strong>${t("ยอดหักเงิน")}</strong><strong>${n(model.deductionTotal)}</strong></div></div>` : ""}
 ${model.currencyPayment && !isBranchReceipt ? renderReceiptPayment(model.currencyPayment, "expense", language) : `<div class="row payable"><span>${isBranchReceipt ? "ยอดที่ต้องจ่ายลูกค้า" : t("ยอดรับสุทธิ")}</span><span>${n(model.netTotal)} ${t("บาท")}</span></div><div class="words">(${h(language === "lo" ? laoBahtText(model.netTotal) : model.netTotalText)})</div>`}
 ${fsc && !isBranchReceipt ? '<p style="text-align:center;font-weight:bold">บิลนี้ได้ราคาพิเศษสำหรับผู้สมัครใหม่และสมาชิกเก่าเท่านั้น</p>' : ""}
-${advertise && (model.fscIncrease ?? 0) > 0 ? `<section style="margin-top:8px;border:2px solid;padding:8px;text-align:center"><strong style="font-size:18px">สมัครสมาชิก FSC รับเงินเพิ่ม +${n(model.fscIncrease!)} บาท</strong><p>รวมบิลได้เฉพาะบิลวันที่ ${h(combineDate)} เท่านั้น</p></section>` : ""}
+${advertise && (promotion?.mode === "text" || ((promotion?.mode ?? "calculate") === "calculate" && (model.fscIncrease ?? 0) > 0)) ? `<section style="margin-top:8px;border:2px solid;padding:8px;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere"><strong style="font-size:18px">${promotion?.mode === "text" ? h(promotion.text) : `สมัครสมาชิก FSC รับเงินเพิ่ม +${n(model.fscIncrease!)} บาท`}</strong></section>` : ""}
 <div class="signature"><div>________________<br>${t("ผู้ขาย")}</div><div>________________<br>${t("ผู้รับซื้อ")}</div></div>
 <div class="stamp-space" aria-hidden="true"></div>
-<div class="thank-you">${t("ขอบคุณที่ใช้บริการค่ะ")}</div>${options.fscCouponHtml && !isRubber && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}${advertise ? `<section style="border-top:2px solid;padding-top:8px;font-size:15px;overflow-wrap:anywhere">${Object.entries(purchase!.notice).map(([key, text]) => `<p style="white-space:pre-wrap;${key === "headline" ? "font-weight:bold;text-align:center" : ""}">${h(text)}</p>`).join("")}</section>` : ""}
+<div class="thank-you">${t("ขอบคุณที่ใช้บริการค่ะ")}</div>${options.fscCouponHtml && !isRubber && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}${advertise ? `<section style="border-top:2px solid;padding-top:8px;font-size:15px;overflow-wrap:anywhere">${Object.keys(DEFAULT_FSC_NOTICE).map(key => `<p style="white-space:pre-wrap;${key === "headline" ? "font-weight:bold;text-align:center" : ""}">${h(purchase!.notice[key as keyof typeof DEFAULT_FSC_NOTICE])}</p>`).join("")}</section>` : ""}
 </body></html>`;
 }

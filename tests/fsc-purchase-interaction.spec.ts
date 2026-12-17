@@ -71,7 +71,7 @@ test("choosing a normal bill before policy loads uses the ready policy in its sa
   await nodes(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {}, nativeEvent: {}, currentTarget: { querySelectorAll: () => [] } });
   expect(h.saved()?.netTotal).toBe(20000);
   expect(h.saved()?.purchaseFsc).toMatchObject({ kind: "normal", basePrice: 21, rate: 2, price: 23, settingsRevision: 2 });
-  expect(buildRubberBillReceiptModel(h.saved()!).fscIncrease).toBe(3000);
+  expect(buildRubberBillReceiptModel(h.saved()!).fscIncrease).toBe(2000);
   const payment = modalHarness();
   payment.props.policyStatus = "ready"; payment.props.effectivePriceCap = 20;
   payment.props.selectedLocation = { ...location, fscSettings: { ...location.fscSettings!, mode: "legacy" }, kipSettings: { visible: true, rate: 500, revision: 1 } };
@@ -85,6 +85,31 @@ test("choosing a normal bill before policy loads uses the ready policy in its sa
   expect(payment.render().props.title).toBe("เลือกวิธีจ่าย");
   payment.props.selectedLocation = { ...payment.props.selectedLocation, fscSettings: { ...location.fscSettings!, mode: "choice", revision: 2 } };
   expect(payment.render().props.title).toBe("เลือกวิธีจ่าย");
+});
+test("legacy folds FSC settings and preserves all values when switching back before saving", async () => {
+  const state = runtime(); let posted: any;
+  const notice = { ...DEFAULT_FSC_NOTICE, promotion: { mode: "text" as const, text: "ข้อความทดสอบ\nติดต่อสาขา" } };
+  const api = loadSourceModule<typeof import("../src/components/admin/BranchFscCouponSettings")>("src/components/admin/BranchFscCouponSettings.tsx", {
+    ...state.dependencies, "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async () => {} }) },
+    "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
+    "@/lib/auth-fetch": { authFetch: async (_: string, options: RequestInit) => {
+      if (options.method === "PATCH") { posted = JSON.parse(options.body as string); return Response.json({ settings: { ...posted, revision: 2 } }); }
+      return Response.json({ settings: { ...location.fscSettings, notice, rate: 2 } });
+    } },
+  });
+  const render = () => state.render(() => api.BranchFscCouponSettings({ location, owner: "owner" }));
+  nodes(render()).find(n => n.props.label === "รูปแบบบิลยาง").props.onClick(); await tick(); await tick();
+  expect(nodes(render()).some(n => n.type === "textarea" && n.props.value === notice.promotion.text)).toBe(true);
+  nodes(render()).find(n => n.type === "input" && n.props.value === "legacy").props.onChange();
+  expect(nodes(render()).some(n => n.type === "textarea")).toBe(false);
+  expect(nodes(render()).some(n => n.props["aria-label"] === "ตัวอย่างประกาศ")).toBe(false);
+  expect(nodes(render()).some(n => n.type === "input" && n.props.name === "fscPromotion")).toBe(false);
+  expect(nodes(render()).some(n => n.type === "input" && n.props.type === "checkbox")).toBe(true);
+  nodes(render()).find(n => n.type === "input" && n.props.value === "normal").props.onChange();
+  expect(nodes(render()).find(n => n.type === "textarea" && n.props.value === notice.promotion.text)).toBeTruthy();
+  expect(nodes(render()).find(n => n.type === "input" && n.props.type === "number").props.value).toBe(2);
+  nodes(render()).find(n => n.type === "form").props.onSubmit({ preventDefault() {} }); await tick(); await tick();
+  expect(posted.notice).toEqual(notice); expect(posted.rate).toBe(2); expect(posted.mode).toBe("normal");
 });
 test("lost settings responses reconcile every saved field and preserve a conflicting announcement", async () => {
   for (const changedText of ["หมดเขตใหม่", "  \nหมดเขตใหม่ \n"]) {

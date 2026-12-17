@@ -13,13 +13,14 @@ export function fscPurchaseIssue(value: unknown): { status: number; message: str
     default: return null;
   }
 }
-export type FscNotice = { headline: string; intro: string; documents: string; note: string; deadline: string };
-export const DEFAULT_FSC_NOTICE: FscNotice = {
+export type FscPromotion = { mode: "calculate" | "text" | "hidden"; text: string };
+export type FscNotice = { headline: string; intro: string; documents: string; note: string; deadline: string; promotion?: FscPromotion };
+export const DEFAULT_FSC_NOTICE = {
   headline: "สมัครสมาชิกโครงการ\nยางมาตรฐาน FSC",
   intro: "เตรียมเอกสาร สมัครสมาชิก FSC",
   documents: "1. สำเนาบัตรประชาชน\n2. สำเนาสมุดเกษตรกร (1 อย่าง)\nสมุดเขียว / สมุดเหลือง\n3. สำเนาเอกสารสิทธิ์ที่ดิน (1 อย่าง)\nโฉนด / น.ส.3 / ส.ป.ก. / ภ.บ.ท.5\n4. พิกัด X, Y ของแปลงสวนยาง\n5. รูปถ่ายแปลงสวนยาง",
   note: "ลูกค้าใหม่ยื่นข้อ 1–2 เพื่อสมัครได้", deadline: "หมดเขต 20 ธันวาคม 2569",
-};
+} satisfies FscNotice;
 export type FscPurchase = {
   kind: "legacy" | "normal" | "fsc"; documents: number[]; sixCuts: boolean;
   basePrice: number; rate: number; price: number; settingsRevision: number; notice: FscNotice;
@@ -28,10 +29,15 @@ export function parseFscNotice(value: unknown): FscNotice | null {
   if (!value || typeof value !== "object") return null;
   const v = value as FscNotice;
   const limits = { headline: 120, intro: 120, documents: 1800, note: 200, deadline: 160 };
+  const p = v.promotion;
+  if (p !== undefined && (!p || typeof p !== "object" || Array.isArray(p)
+    || !["calculate", "text", "hidden"].includes(p.mode) || typeof p.text !== "string"
+    || !isPostgresText(p.text) || p.text.length > 500 || (p.mode === "text" && !p.text.trim()))) return null;
   return Object.entries(limits).every(([key, max]) => {
     const text = v[key as keyof FscNotice];
     return typeof text === "string" && isPostgresText(text) && text.trim().length > 0 && text.length <= max;
-  }) ? Object.fromEntries(Object.keys(limits).map(key => [key, v[key as keyof FscNotice].trim()])) as FscNotice : null;
+  }) ? { ...Object.fromEntries(Object.keys(limits).map(key => [key, (v[key as keyof typeof limits]).trim()])),
+    ...(p === undefined ? {} : { promotion: { mode: p.mode, text: p.text.trim() } }) } as FscNotice : null;
 }
 export function parseFscPurchase(value: unknown): FscPurchase | null {
   if (!value || typeof value !== "object") return null;

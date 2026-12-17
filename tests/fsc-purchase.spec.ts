@@ -32,14 +32,41 @@ test("FSC exemption preserves the cap invariant and every other approval rule", 
   expect(parseFscPurchase({ ...fsc, documents: [1, 1] })).toBeNull();
   expect(parseFscPurchase({ ...fsc, documents: [1] })).toBeNull();
 });
-for (const [price, weight, debt, rows, increase] of [[19,1000,0,1,2500],[20,1000,0,1,1500],[21.5,1000,0,1,0],[22,1000,0,1,0],[20,1,0,2,2],[20,1000,20500,1,1000]]) {
+for (const [price, weight, debt, rows, increase] of [[19,1000,0,1,1500],[20,1000,0,1,1500],[21.5,1000,0,1,1500],[22,1000,0,1,1500],[20,1,0,2,2],[20,1000,20500,1,1000]]) {
   test(`real receipt calculation ${price}/${weight}/${debt}/${rows} yields ${increase}`, () => {
     const model = buildRubberBillReceiptModel(bill(price, weight, debt, rows));
     expect(model.fscIncrease).toBe(increase);
     expect(renderRubberBillReceiptHtml(model).includes("สมัครสมาชิก FSC รับเงินเพิ่ม")).toBe(increase > 0);
     expect(renderRubberBillReceiptHtml(model)).not.toContain("คูปองรับเงิน");
+    expect(renderRubberBillReceiptHtml(model)).not.toContain("รวมบิลได้เฉพาะบิลวันที่");
   });
 }
+test("promotion modes calculate from each real price, render escaped text or hide only the frame", () => {
+  const source = bill(19, 1000, 0, 2);
+  source.weighItems![1].price = 22;
+  const before = JSON.stringify(source);
+  expect(buildRubberBillReceiptModel(source).fscIncrease).toBe(3000);
+  for (const mode of ["calculate", "text", "hidden"] as const) {
+    const input = { ...source, purchaseFsc: { ...source.purchaseFsc!, notice: { ...DEFAULT_FSC_NOTICE,
+      promotion: { mode, text: "ข้อความเอง <script>\nสมัครรับสิทธิ์" } } } };
+    const model = buildRubberBillReceiptModel(input), html = renderRubberBillReceiptHtml(model);
+    expect(model.netTotal).toBe(41000);
+    expect(model.fscIncrease).toBe(mode === "calculate" ? 3000 : 0);
+    expect(html).toContain("เตรียมเอกสาร สมัครสมาชิก FSC");
+    expect(html).not.toContain("[object Object]");
+    expect(html).not.toContain("รวมบิลได้เฉพาะบิลวันที่");
+    expect(html.includes("สมัครสมาชิก FSC รับเงินเพิ่ม")).toBe(mode === "calculate");
+    expect(html.includes("ข้อความเอง &lt;script&gt;")).toBe(mode === "text");
+    expect(html).not.toContain("<script>");
+    for (const hidden of [{ ...model, productType: "cassava" as const }, { ...model, sourceExportNo: "REX" }, { ...model, hasZeroPrice: true }]) {
+      expect(renderRubberBillReceiptHtml(hidden)).not.toContain("ข้อความเอง &lt;script&gt;");
+    }
+  }
+  expect(JSON.stringify(source)).toBe(before);
+  for (const promotion of [null, { mode: "bad", text: "text" }, { mode: "text", text: " " }, { mode: "hidden", text: "x".repeat(501) }, { mode: "text", text: "x\u0000" }]) {
+    expect(parseFscNotice({ ...DEFAULT_FSC_NOTICE, promotion })).toBeNull();
+  }
+});
 test("FSC edit recalculates from original price and transports immutable metadata", () => {
   const source = { ...bill(21.5, 900, 350), purchaseFsc: fsc };
   const { payload, calculatedBill } = buildRubberBillRpcPayload(source, "update", 20);
