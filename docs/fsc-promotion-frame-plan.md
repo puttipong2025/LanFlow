@@ -1,6 +1,6 @@
 # ปรับกรอบชวนสมัครท้ายบิล non FSC
 
-สถานะ: พัฒนาและทดสอบในเครื่องแล้ว ยังไม่ติดตั้ง migration หรือ push งานรอบนี้
+สถานะ: push และติดตั้งบน Production แล้ววันที่ 17 ธันวาคม 2026 ร่วมกับชุดแก้ runtime ตาม `docs/production-runtime-fixes-20261217.md`
 
 ## ขอบเขตที่ยืนยัน
 
@@ -38,3 +38,11 @@
 - ฐานข้อมูลแยกผ่านตั้งค่า 18 ข้อ บิล FSC 28 ข้อ และตัวเลือกกรอบ 14 ข้อ รวม 60 ข้อ: `promotion-db.log`
 - ทดสอบ React จริงในเบราว์เซอร์ พับ/คืนค่า/เลือกไม่แสดงกรอบ และสร้าง PDF จากตัวพิมพ์จริงครบ 4 แบบ: `promotion-browser-final.log`, `receipt-normal.pdf`, `receipt-text.pdf`, `receipt-hidden.pdf`, `receipt-fsc.pdf`
 - ระหว่างทดสอบเบราว์เซอร์ปรับ selector ของ label ให้ตรงกับ textarea ที่เติมข้อความแล้ว ไม่ได้เปลี่ยน production เพื่อแก้ข้อผิดพลาดของ harness
+
+## การนำขึ้น Production
+
+- รวมงานใน commit `f80d5005` กับ runtime fixes `0fb06c94` แล้ว push ไป `main` ตามคำยืนยันผู้ใช้
+- ติดตั้ง `20261217013000_fsc_promotion_frame.sql` บน LanFlow `psxwhhwjmolqperxrlzj` แล้ว โดยตรวจแผนให้มีเพียงไฟล์นี้ ไม่มี seed หรือ role เพิ่ม
+- ตรวจบน Cloud แบบอ่านอย่างเดียวผ่าน 7 กรณี และสิทธิ์ของ private helper คงเดิม ไม่ได้แก้ค่าตั้งสาขาหรือสร้างบิลทดสอบบน Production
+- ชุดรวมผ่าน 2,484 tests, SQL ตั้งค่า/บิล/กรอบ/รายงาน 74 ข้อ และ production build พร้อม bundle budget 318.6/320.0 kB
+- Vercel รุ่นรวมงาน `dpl_57AQUFDovDdHsJ1gw2AyNsLquhVV` ขึ้น Ready แล้ว และโดเมน Production ชี้มาที่รุ่นนี้
