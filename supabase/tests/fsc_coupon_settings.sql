@@ -15,8 +15,10 @@ select extensions.throws_ok($$select public.save_fsc_coupon_settings('fc020000-0
 select extensions.throws_ok($$select public.save_fsc_coupon_settings('fc020000-0000-4000-8000-000000000001',null,1)$$,'22023','FSC_COUPON_INVALID','invalid setting rejected');
 select extensions.throws_ok($$select public.save_fsc_coupon_settings('fc020000-0000-4000-8000-000000000099',true,0)$$,'P0002','FSC_COUPON_NOT_FOUND','unknown branch rejected');
 reset role;
-insert into public.profiles(id,phone,name,role,is_active) values('fc010000-0000-4000-8000-000000000003','0899108003','FSC super test','super_admin',true);
-select set_config('request.jwt.claim.sub','fc010000-0000-4000-8000-000000000003',true);
+insert into public.profiles(id,phone,name,role,is_active)
+select 'fc010000-0000-4000-8000-000000000003','0899108003','FSC super test','super_admin',true
+where not exists(select 1 from public.profiles where role='super_admin');
+select set_config('request.jwt.claim.sub',(select id::text from public.profiles where role='super_admin' limit 1),true);
 set local role authenticated;
 select extensions.throws_ok($$update public.locations set show_fsc_coupon=false where id='fc020000-0000-4000-8000-000000000001'$$,'42501','FSC_COUPON_RPC_REQUIRED','even super admin direct table write rejected');
 select set_config('request.jwt.claim.sub','fc010000-0000-4000-8000-000000000001',true);

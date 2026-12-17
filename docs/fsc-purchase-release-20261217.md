@@ -24,3 +24,9 @@ CLI รุ่น 2.107.0 แจ้งเตือนสร้างแคช pg-
 ส่งโค้ด FSC บน main โดยรวมการแก้จากรีวิวถึงรอบหกและเอกสารที่เกี่ยวข้อง เว้นแผนย้าย Supabase region ที่เป็นงานอื่นไว้
 
 การติดตั้ง schema และการ push Git ไม่ใช่หลักฐานว่าเว็บ Production รุ่นใหม่เปิดใช้งานแล้ว ยังต้องตรวจสถานะระบบ deploy แยกต่างหาก และยังค้างตรวจแท็บเล็ต Android 8.7 นิ้วกับเครื่องพิมพ์จริงตาม Daily
+
+## การตรวจ CI หลังส่งงาน
+
+commit `d79bdd7f` ได้ผล Vercel deploy สำเร็จและ web-gate ผ่าน แต่ database-gate ล้มเหลวใน `fsc_coupon_settings.sql` เพราะ fixture สร้าง Super Admin เพิ่มทั้งที่ seed ของ CI มีอยู่แล้ว ชน unique constraint `profiles_only_one_super_admin` หลังทดสอบไป 5 ข้อ ชุดฐานข้อมูลอื่นรวม FSC purchase ผ่าน
+
+แก้เฉพาะ fixture ให้ใช้ Super Admin ที่มีอยู่ และสร้างใหม่เมื่อฐานทดสอบยังไม่มี ทดสอบในฐานแยกทั้งมีและไม่มี Super Admin ผ่านครบ 18 ข้อโดย rollback หลังจบ ไม่เปลี่ยน migration หรือข้อมูล Production หลักฐาน `output/fsc-verification/release-seeded-repro.log`, `release-seeded-fixed.log` และ `release-empty-fixed.log`
