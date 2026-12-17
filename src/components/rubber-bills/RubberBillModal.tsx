@@ -1,5 +1,5 @@
 import { usePurchaseCopy, usePurchaseProduct } from "@/lib/purchase-product-context";
-import { DEFAULT_FSC_NOTICE, parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
+import { DEFAULT_FSC_NOTICE, isFscContactPhone, parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { latestFscSettings } from "@/lib/rubber-bills/fsc-settings";
 import { FscBillChoice } from "./FscBillChoice";
 import { toast } from "sonner";
@@ -507,10 +507,12 @@ export function RubberBillModal({
       toast.error(error instanceof Error ? error.message : "เปิดรูปต้นฉบับจาก OCR ไม่สำเร็จ");
     }
   }
-  if (!typeChosen && !paymentDraft && settings.mode === "choice") return <FscBillChoice policyError={policyStatus === "error"} onRetry={onRetryPolicy} ready={policyStatus === "ready" && effectivePriceCap != null} editing={Boolean(bill)} branch={selectedLocation.name} price={Math.round(((effectivePriceCap ?? 0) + (settings.rate ?? 1.5)) * 100) / 100} onClose={onClose} onChoose={(fsc, documents) => {
+  if (!typeChosen && !paymentDraft && settings.mode === "choice") return <FscBillChoice initialPhone={bill?.purchaseFsc?.contactPhone} policyError={policyStatus === "error"} onRetry={onRetryPolicy} ready={policyStatus === "ready" && effectivePriceCap != null} editing={Boolean(bill)} branch={selectedLocation.name} price={Math.round(((effectivePriceCap ?? 0) + (settings.rate ?? 1.5)) * 100) / 100} onClose={onClose} onChoose={(fsc, documents, contactPhone) => {
+    if (fsc && (policyStatus !== "ready" || effectivePriceCap == null || !isFscContactPhone(contactPhone) || documents.length < 2 || new Set(documents).size !== documents.length || documents.some(n => ![1, 2, 3, 4].includes(n)))) return;
     const rate = settings.rate ?? 1.5, basePrice = effectivePriceCap ?? 0;
     const price = Math.round((basePrice + rate) * 100) / 100;
-    setPurchaseFsc(fsc ? { kind: "fsc", documents, sixCuts: true, basePrice, rate, price, settingsRevision: settings.revision, notice: settings.notice ?? DEFAULT_FSC_NOTICE } : null);
+    if (fsc && (!Number.isFinite(price) || price <= 0)) return;
+    setPurchaseFsc(fsc ? { kind: "fsc", documents, contactPhone, sixCuts: true, basePrice, rate, price, settingsRevision: settings.revision, notice: settings.notice ?? DEFAULT_FSC_NOTICE } : null);
     if (fsc) { setWeighItems(items => items.map(item => ({ ...item, price }))); clearPriceAdjustment(); }
     setTypeChosen(true);
   }} />;
@@ -528,6 +530,7 @@ export function RubberBillModal({
         settings={selectedLocation.kipSettings ?? { visible: false, rate: paymentDraft.currencyPayment?.rate ?? 0, revision: 0 }}
         busy={isSubmitting} error={validationErrors[0]} onBack={() => setPaymentDraft(null)} onConfirm={payment => void confirmPayment(payment)} />}
       <form onSubmit={handleSubmit} className={cn("space-y-0", paymentDraft && "hidden")} noValidate>
+        {isFsc && purchaseFsc.contactPhone && <Field label="เบอร์ติดต่อ FSC" name="fscContactPhone" value={purchaseFsc.contactPhone} readOnly />}
         {bill?.inputMethod === "ocr" && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-river/15 bg-river/5 p-3 text-sm text-river">
             <span className="font-semibold">เพิ่มด้วย OCR · รูปต้นฉบับนี้ไม่ใช่หลักฐานน้ำหนัก</span>

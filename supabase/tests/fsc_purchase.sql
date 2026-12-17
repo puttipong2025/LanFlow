@@ -22,12 +22,16 @@ insert into fsc_test values(jsonb_build_object(
  'createdByUserId','fc170000-0000-4000-8000-000000000002','createdByName','FSC manager','createdByPhone','0899170002',
  'clientRecordedAt',now(),'clientCreatedAt',now(),
  'items',jsonb_build_array(jsonb_build_object('itemType','weigh','title','ชั่ง 1','inWeight',1000,'outWeight',0,'netWeight',1000,'unitPrice',21.5,'totalAmount',21500,'sequenceNo',1)),
- 'purchaseFsc',jsonb_build_object('kind','fsc','documents',jsonb_build_array(3,4),'sixCuts',true,'basePrice',20,'rate',1.5,'price',21.5,'settingsRevision',1,
+ 'purchaseFsc',jsonb_build_object('kind','fsc','contactPhone','0800000000','documents',jsonb_build_array(3,4),'sixCuts',true,'basePrice',20,'rate',1.5,'price',21.5,'settingsRevision',1,
  'notice',jsonb_build_object('headline','สมัคร','intro','เตรียมเอกสาร','documents','เอกสาร','note','ข้อ 1–2','deadline','20 ธันวาคม 2569'))));
 select extensions.is(public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,0,'choice',1.5,
  (select p#>'{purchaseFsc,notice}' from fsc_test))->>'mode','choice','manager sets branch mode');
 select extensions.is((private.rubber_bill_submission_decision(p)->>'effectivePriceCap')::numeric,20::numeric,'real cap remains 20') from fsc_test;
 select extensions.is(private.rubber_bill_submission_decision(p)->>'disposition','direct','exact FSC price eligible') from fsc_test;
+select extensions.lives_ok($q$select private.assert_fsc_purchase(p #- '{purchaseFsc,contactPhone}') from fsc_test$q$,'old callers without a phone remain valid');
+select extensions.throws_ok(format('select private.assert_fsc_purchase(jsonb_set(p,''{purchaseFsc,contactPhone}'',%L::jsonb)) from fsc_test',v::text),
+ 'P0001','FSC_INVALID','invalid contact phone rejected: '||v::text)
+from (values ('null'::jsonb),('1234567890'::jsonb),('"123"'::jsonb),('"08000000000"'::jsonb),('"080000000a"'::jsonb),('"0800000000\n"'::jsonb)) phones(v);
 select extensions.is(private.rubber_bill_submission_decision(p-'purchaseFsc')->>'disposition','approval_required','normal price still needs approval') from fsc_test;
 select extensions.throws_ok($q$select private.assert_fsc_purchase(jsonb_set(p,'{purchaseFsc,documents}','[1,1]')) from fsc_test$q$,'P0001','FSC_DOCUMENTS_INVALID','duplicate documents fail');
 select extensions.throws_ok($q$select private.assert_fsc_purchase(jsonb_set(p,'{items,0,unitPrice}','22')) from fsc_test$q$,'P0001','FSC_PRICE_INVALID','forged price fails');
@@ -44,6 +48,9 @@ select private.process_rubber_queue(20);
 select extensions.is((select result->>'status' from private.rubber_queue_jobs
  where command_id='fc170000-0000-4000-8000-000000000010'),'synced','accepted FSC executes after settings change');
 select extensions.is((select purchase_fsc#>>'{price}' from public.rubber_bills where client_temp_id='fsc-test-17'),'21.5','bill persists original FSC price');
+select extensions.is((select purchase_fsc->>'contactPhone' from public.rubber_bills where client_temp_id='fsc-test-17'),'0800000000','queue persists leading zero');
+select extensions.is((select public.get_rubber_bill_cache_rows(location_id,array[id])#>>'{0,purchase_fsc,contactPhone}' from public.rubber_bills where client_temp_id='fsc-test-17'),'0800000000','cache returns contact phone');
+select extensions.throws_ok($q$select private.assert_fsc_purchase(jsonb_set(p,'{purchaseFsc,contactPhone}','"0800000001"')) from fsc_test$q$,'P0001','FSC_SNAPSHOT_IMMUTABLE','saved phone is immutable');
 select extensions.is((select (public.get_rubber_bill_cache_rows(location_id,array[id])#>>'{0,purchase_fsc,price}') from public.rubber_bills where client_temp_id='fsc-test-17'),'21.5','cache receipt retains FSC snapshot');
 select extensions.is(public.submit_rubber_queue(p || jsonb_build_object(
  'centralQueue',true,'contractVersion',2,'commandId','fc170000-0000-4000-8000-000000000010',
@@ -64,6 +71,7 @@ select public.submit_rubber_queue(p||jsonb_build_object(
  'idempotencyKey','fc170000-0000-4000-8000-000000000011','expectedCommandGeneration',1,'expectedQueueVersion',1)) from fsc_test;
 select private.process_rubber_queue(20);
 select extensions.is((select net_total from public.rubber_bills where client_temp_id='fsc-test-17'),19000::numeric,'FSC edit recomputes 900kg less 350 to 19000 without extra FSC');
+select extensions.is((select purchase_fsc->>'contactPhone' from public.rubber_bills where client_temp_id='fsc-test-17'),'0800000000','edit retains phone');
 select extensions.throws_ok($q$select public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',true,0)$q$,'40001','FSC_COUPON_CONFLICT','CAS enforced');
 select extensions.throws_ok($q$select private.assert_fsc_purchase(p || jsonb_build_object('clientTempId','bad-normal','operation','create','purchaseFsc',jsonb_set(jsonb_set(p->'purchaseFsc','{kind}','"normal"'),'{price}','"broken"'))) from fsc_test$q$,
  'P0001','FSC_INVALID','normal metadata must pass the same structural validation');

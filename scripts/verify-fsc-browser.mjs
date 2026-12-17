@@ -43,7 +43,7 @@ const results=[];
 for (const width of [600,601,640,800]) {
  await page.setViewportSize({width,height:1024});
  await page.setContent('<base href="http://fsc.local/"><style>'+tailwind+'</style><div id="root"></div>');
- await page.addScriptTag({content:loader+";req("+dom+").createRoot(document.getElementById('root')).render(req("+react+").createElement(req("+component+").FscBillChoice,{editing:true,price:21.5,branch:'สาขาตัวอย่าง',ready:true,onClose:()=>{},onChoose:(fsc,documents)=>window.choice={fsc,documents}}));"});
+ await page.addScriptTag({content:loader+";window.choice=undefined;window.closedCount=0;window.retryCount=0;var phoneRoot=req("+dom+").createRoot(document.getElementById('root'));window.renderPhoneChoice=(ready,policyError=false)=>phoneRoot.render(req("+react+").createElement(req("+component+").FscBillChoice,{editing:true,price:21.5,branch:'สาขาตัวอย่าง',ready,policyError,onRetry:()=>window.retryCount++,onClose:()=>window.closedCount++,onChoose:(fsc,documents,contactPhone)=>window.choice={fsc,documents,contactPhone}}));window.renderPhoneChoice(true);"});
  await page.getByRole("button",{name:"เปิดบิล FSC",exact:true}).waitFor();
  await page.evaluate(async()=>{const img=new Image();img.src="/fsc/documents.jpg";await img.decode();});
  const open=page.getByRole("button",{name:"เปิดบิล FSC",exact:true});
@@ -65,8 +65,38 @@ for (const width of [600,601,640,800]) {
  if(overflow.length)throw new Error("document text overflow at "+width);
  results.push({width,overflow});
  await open.click();
+ const phone=page.getByRole('textbox',{name:'เบอร์โทร 10 หลัก'});
+ await phone.waitFor();
+ if(await page.evaluate(()=>Boolean(window.choice)))throw new Error('opened without phone');
+ for(const invalid of ['', '080000000', '08000000000', '080000000a', ' 0800000000']){
+   await phone.fill(invalid);
+   if(!await open.isDisabled())throw new Error('invalid phone enabled '+JSON.stringify({invalid,actual:await phone.inputValue()}));
+ }
+ await phone.fill('0800000000');
+ await page.evaluate(()=>window.renderPhoneChoice(false));
+ await page.getByText('กำลังรอราคาพร้อม',{exact:true}).waitFor();
+ if(!await open.isDisabled())throw new Error('policy loading enabled phone submit');
+ await phone.press('Enter');
+ if(await page.evaluate(()=>Boolean(window.choice)))throw new Error('Enter bypassed policy');
+ await page.evaluate(()=>window.renderPhoneChoice(true,true));
+ await page.getByRole('alert').waitFor();
+ if(!await open.isDisabled())throw new Error('policy error enabled phone submit');
+ await page.getByRole('button',{name:'ลองอีกครั้ง',exact:true}).click();
+ if(await page.evaluate(()=>window.retryCount)!==1)throw new Error('retry not forwarded');
+ await page.evaluate(()=>window.renderPhoneChoice(true));
+ await page.getByRole('alert').waitFor({state:'hidden'});
+ await page.getByRole('button',{name:'ย้อนกลับ',exact:true}).click();
+ if(!await page.getByRole('checkbox',{name:'สิทธิ์ที่ดิน'}).isChecked())throw new Error('lost documents');
+ await open.click();
+ if(await phone.inputValue()!=='0800000000')throw new Error('lost phone');
+ await page.screenshot({path:'output/fsc-verification/phone-'+width+'.png'});
+ await phone.press('Enter');
  const choice=await page.evaluate(()=>window.choice);
- if(JSON.stringify(choice)!==JSON.stringify({fsc:true,documents:[3,4]}))throw new Error("wrong selection");
+ if(JSON.stringify(choice)!==JSON.stringify({fsc:true,documents:[3,4],contactPhone:'0800000000'}))throw new Error("wrong selection");
+ await page.keyboard.press('Tab');
+ if(!await page.evaluate(()=>Boolean(document.activeElement?.closest('dialog'))))throw new Error('focus escaped phone modal');
+ await page.keyboard.press('Escape');
+ if(await page.evaluate(()=>window.closedCount)!==1)throw new Error('Escape did not close phone modal');
 }
 fs.writeFileSync("output/fsc-verification/browser.json",JSON.stringify(results,null,2));
 await page.setViewportSize({width:600,height:1024});

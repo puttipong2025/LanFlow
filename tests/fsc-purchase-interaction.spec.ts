@@ -56,6 +56,36 @@ test("the unselected bill type follows updated branch modes without losing the f
   expect(h.render().props.onChoose).toBeUndefined();
   expect(nodes(h.render()).find(n => n.type === "input" && n.props.name === "customerName").props.value).toBe("Keep this customer");
 });
+test("new FSC guards phone and policy before accepting a name and preserves phone on saved edits", async () => {
+  const h = modalHarness();
+  h.render().props.onChoose(true, [1,2], "0800000000");
+  expect(h.render().props.onChoose).toBeTruthy();
+  h.props.policyStatus = "ready"; h.props.effectivePriceCap = 20;
+  for (const phone of [undefined, "080000000", "0800000000\n"]) {
+    h.render().props.onChoose(true, [1,2], phone);
+    expect(h.render().props.onChoose).toBeTruthy();
+  }
+  h.render().props.onChoose(true, [1,2], "0800000000");
+  let tree = h.render();
+  expect(nodes(tree).find(n => n.props.name === "fscContactPhone").props).toMatchObject({ value: "0800000000", readOnly: true });
+  const input = nodes(tree).find(n => n.type === "input" && n.props.name === "customerName");
+  expect(input.props.value).toBe(""); expect(input.props.readOnly).not.toBe(true);
+  input.props.onChange({ target: { value: "ทอน" } });
+  tree = h.render();
+  nodes(tree).filter(n => n.type?.name === "InlineNumber")[0].props.onChange(1000);
+  tree = h.render();
+  await nodes(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {}, nativeEvent: {}, currentTarget: { querySelectorAll: () => [] } });
+  expect(h.saved()?.customerName).toBe("ทอน");
+  expect(h.saved()?.purchaseFsc?.contactPhone).toBe("0800000000");
+  expect(h.saved()?.netTotal).toBe(21500);
+  for (const phone of [undefined, "0800000000"]) {
+    const edit = modalHarness();
+    edit.props.bill = { ...h.saved()!, purchaseFsc: { ...h.saved()!.purchaseFsc!, ...(phone ? { contactPhone: phone } : {}) } };
+    if (!phone) delete edit.props.bill.purchaseFsc!.contactPhone;
+    expect(edit.render().props.onChoose).toBeUndefined();
+    expect(nodes(edit.render()).find(n => n.type === "input" && n.props.name === "customerName").props.value).toBe("ทอน");
+  }
+});
 test("choosing a normal bill before policy loads uses the ready policy in its saved promotion", async () => {
   const h = modalHarness();
   h.render().props.onChoose(false, []);
@@ -168,7 +198,7 @@ test("the real bill form converts OCR and normal drafts, locks new rows and pres
       onClose() {}, onSave() {},
     }));
     let tree = render();
-    if (variant !== "fsc") { expect(tree.props.onChoose).toBeTruthy(); tree.props.onChoose(true, [3,4]); tree = render(); }
+    if (variant !== "fsc") { expect(tree.props.onChoose).toBeTruthy(); tree.props.onChoose(true, [3,4], "0800000000"); tree = render(); }
     else expect(tree.props.onChoose).toBeUndefined();
     let summary = nodes(tree).find(n => n.props.calculation);
     expect(summary.props.priceLocked).toBe(true);

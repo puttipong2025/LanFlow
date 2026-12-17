@@ -32,7 +32,7 @@ source_version = run(["docker", "exec", container, "psql", "-U", "postgres", "-d
 dump = b"\n".join(line for line in dump.splitlines() if not line.startswith(b"ALTER DEFAULT PRIVILEGES "))
 sql(dump.replace(b"CREATE SCHEMA ", b"CREATE SCHEMA IF NOT EXISTS "))
 for migration in sorted(Path("supabase/migrations").glob("*.sql")):
-    if source_version < migration.name[:14] <= "20261217015000":
+    if source_version < migration.name[:14] <= "20261217016000":
         sql(migration.read_bytes())
         print("Applied", migration.name, flush=True)
 for name in ["fsc_coupon_settings.sql", "fsc_purchase.sql", "fsc_promotion.sql"]:

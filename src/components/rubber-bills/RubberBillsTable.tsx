@@ -201,6 +201,7 @@ export function RubberBillsTable({
                 <td>
                   <div className="flex flex-col items-start gap-1">
                     <span>{proposal?.customerName ?? bill.customerName}</span>
+                    {bill.purchaseFsc?.kind === "fsc" && bill.purchaseFsc.contactPhone && <span className="text-xs text-ink/60 tabular-nums">เบอร์ติดต่อ FSC {bill.purchaseFsc.contactPhone}</span>}
                     {bill.sourceRubberExportId && (
                       <>
                         <span className="rounded-full bg-mint px-2 py-0.5 text-xs font-bold text-ink">รับจากสาขา</span>

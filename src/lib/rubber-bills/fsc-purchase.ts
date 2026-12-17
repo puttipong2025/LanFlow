@@ -24,9 +24,13 @@ export const DEFAULT_FSC_NOTICE = {
   note: "ลูกค้าใหม่ยื่นข้อ 1–2 เพื่อสมัครได้", deadline: "หมดเขต 20 ธันวาคม 2569",
 } satisfies FscNotice;
 export type FscPurchase = {
+  contactPhone?: string;
   kind: "legacy" | "normal" | "fsc"; documents: number[]; sixCuts: boolean;
   basePrice: number; rate: number; price: number; settingsRevision: number; notice: FscNotice;
 };
+export function isFscContactPhone(value: unknown): value is string {
+  return typeof value === "string" && value.length === 10 && /^[0-9]{10}$/.test(value);
+}
 export function parseFscNotice(value: unknown): FscNotice | null {
   if (!isJsonObject(value)) return null;
   const notice = {} as FscNotice;
@@ -50,6 +54,7 @@ export function parseFscNotice(value: unknown): FscNotice | null {
 export function parseFscPurchase(value: unknown): FscPurchase | null {
   if (!value || typeof value !== "object") return null;
   const v = value as FscPurchase, notice = parseFscNotice(v.notice);
+  if (Object.hasOwn(v, "contactPhone") && !isFscContactPhone(v.contactPhone)) return null;
   if (!["legacy", "normal", "fsc"].includes(v.kind) || !notice || typeof v.sixCuts !== "boolean"
     || !Array.isArray(v.documents) || v.documents.some(n => !Number.isInteger(n) || n < 1 || n > 4)
     || new Set(v.documents).size !== v.documents.length || !Number.isInteger(v.settingsRevision) || v.settingsRevision < 0
@@ -57,7 +62,8 @@ export function parseFscPurchase(value: unknown): FscPurchase | null {
     || Math.round((v.basePrice + v.rate) * 100) !== Math.round(v.price * 100)
     || (v.kind === "fsc" && (v.documents.length < 2 || !v.sixCuts))) return null;
   return { kind: v.kind, documents: [...v.documents], sixCuts: v.sixCuts, basePrice: v.basePrice,
-    rate: v.rate, price: v.price, settingsRevision: v.settingsRevision, notice };
+    rate: v.rate, price: v.price, settingsRevision: v.settingsRevision, notice,
+    ...(v.contactPhone === undefined ? {} : { contactPhone: v.contactPhone }) };
 }
 /** Local eligibility only. The server validates the branch and formula independently. */
 export function hasExactFscPrice(bill: Pick<RubberBill, "purchaseFsc" | "weighItems" | "productType">): boolean {

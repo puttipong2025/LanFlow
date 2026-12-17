@@ -8,6 +8,26 @@ import { rubberReceiptEligibility } from "../src/lib/rubber-bills/immediate-rece
 import { buildRubberBillRpcPayload } from "../src/lib/rubber-bills/submission";
 const branch = "fa020000-0000-4000-8000-000000000001";
 const fsc = { kind: "fsc" as const, documents: [3, 4], sixCuts: true, basePrice: 20, rate: 1.5, price: 21.5, settingsRevision: 1, notice: DEFAULT_FSC_NOTICE };
+test("FSC phone survives parse, submission and display data while PDFs keep the customer name", async () => {
+  const purchase = { ...fsc, contactPhone: "0800000000" };
+  expect(parseFscPurchase(purchase)).toEqual(purchase);
+  expect(Object.hasOwn(parseFscPurchase(fsc)!, "contactPhone")).toBe(false);
+  for (const contactPhone of [null, 800000000, "", "080000000", "08000000000", "080000000a", "0800000000\n", " 0800000000"]) {
+    expect(parseFscPurchase({ ...fsc, contactPhone })).toBeNull();
+  }
+  const source = { ...bill(21.5), customerName: "ทอน", purchaseFsc: purchase };
+  const { payload } = buildRubberBillRpcPayload(source, "create", 20);
+  expect(payload.purchaseFsc).toEqual(purchase);
+  expect(payload.customerName).toBe("ทอน");
+  const { rubberBillFromSyncEvent } = await import("../src/lib/rubber-bills/local-feed");
+  const local = rubberBillFromSyncEvent({ id: source.clientTempId, entity: "rubber_bills", operation: "create",
+    ownerUserId: "owner", locationId: branch, status: "pending", timestamp: 1, payload }, "owner")!;
+  expect(local.purchaseFsc).toEqual(purchase);
+  const { mapRubberBillFeedRow } = await import("../src/lib/rubber-bills/map-feed-row");
+  expect(mapRubberBillFeedRow({ purchase_fsc: purchase, items: [], customer_name: "ทอน" }).purchaseFsc).toEqual(purchase);
+  const html = renderRubberBillReceiptHtml(buildRubberBillReceiptModel(source));
+  expect(html).toContain("ทอน"); expect(html).not.toContain("0800000000");
+});
 const policy = { locationId: branch, centralPrice: 19, priceAllowance: 1, effectivePriceCap: 20, editWindowMinutes: 60, priceRuleRevision: 1, nonCurrentDateRequiresApproval: true, groupId: null, ruleSource: "ungrouped" } satisfies EffectiveRubberApprovalSettings;
 function bill(price = 20, weight = 1000, debt = 0, rows = 1): RubberBill {
   return { id: "local", clientTempId: "local", localBillNo: "DEMO-001", billNo: "DEMO-001", locationId: branch,
