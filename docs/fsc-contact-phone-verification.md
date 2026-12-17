@@ -34,6 +34,7 @@
 1. เบราว์เซอร์แรกเติม LF ใน input tel แล้วค่าใน DOM ไม่มี LF เพราะ native control ตัดอักขระขึ้นบรรทัดใหม่ ไม่ใช่ parser รับ LF: ใช้ค่าที่ DOM รองรับใน UI test และยังทดสอบ raw LF ที่ parser/SQL
 2. รันหลายขนาดแล้วพบผล callback รอบก่อนค้างใน harness: แยกตรวจ `window.choice` และ reset ก่อนแต่ละรอบ แก้เฉพาะตัวทดสอบ ไม่เปลี่ยน production flow
 3. ภาพหน้ากรอก 600px พบคำย้อนกลับแตกบรรทัด: เส้นทาง flex ยอมให้ปุ่มหด จึงเพิ่ม shrink-0/whitespace-nowrap ตรวจภาพและเบราว์เซอร์ซ้ำผ่าน
+4. CI บน Linux พบ test ใหม่ dynamic import แล้ว resolver หา alias ใน local-feed/map-feed-row ไม่ได้ แม้ Windows ผ่าน: ทำให้เกิดซ้ำบน node:22-bookworm-slim แบบ mount read-only ก่อนแก้; static import ในชุด feed เดิมผ่าน จึงเปลี่ยนเฉพาะสอง import ของ test เป็น static (ไม่เปลี่ยน production) ชุด FSC 21 ข้อผ่านบน Linux หลังแก้ หลักฐาน `phone-ci-repro-linux.log`, `phone-ci-disproof-linux.log`, `phone-ci-fixed-linux.log`
 
 ## การส่งงาน
 
