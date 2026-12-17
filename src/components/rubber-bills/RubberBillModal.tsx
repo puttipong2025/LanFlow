@@ -80,7 +80,8 @@ export function RubberBillModal({
 
   const settings = latestFscSettings(profile.id, selectedLocation.id, selectedLocation.fscSettings);
   const correctUnsubmittedFsc = bill?.purchaseFsc?.kind === "fsc" && bill.canCorrectSyncFailure === true && bill.serverSubmissionAttempted === false && !bill.serverBillNo && bill.id === bill.clientTempId;
-  const [purchaseFsc, setPurchaseFsc] = useState<FscPurchase | null>(() => correctUnsubmittedFsc ? null : parseFscPurchase(bill?.purchaseFsc));
+  // Validate without normalizing an already accepted, immutable snapshot.
+  const [purchaseFsc, setPurchaseFsc] = useState<FscPurchase | null>(() => correctUnsubmittedFsc || !parseFscPurchase(bill?.purchaseFsc) ? null : bill?.purchaseFsc ?? null);
   const [typeChosen, setTypeChosen] = useState(() => product !== "rubber" || (!correctUnsubmittedFsc && bill?.purchaseFsc?.kind === "fsc"));
   const isFsc = purchaseFsc?.kind === "fsc";
   const [draftClientTempId] = useState(() => bill?.clientTempId ?? makeClientTempId("rubber"));

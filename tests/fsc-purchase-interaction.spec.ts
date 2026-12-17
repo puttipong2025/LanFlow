@@ -86,6 +86,23 @@ test("new FSC guards phone and policy before accepting a name and preserves phon
     expect(nodes(edit.render()).find(n => n.type === "input" && n.props.name === "customerName").props.value).toBe("ทอน");
   }
 });
+for (const variant of ["canonical", "whitespace", "extra"] as const) test(`editing an existing FSC bill preserves its ${variant} snapshot`, async () => {
+    const h = modalHarness();
+    const purchaseFsc = { kind: "fsc" as const, documents: [1, 2], sixCuts: true, basePrice: 20, rate: 1.5, price: 21.5,
+      settingsRevision: 1, contactPhone: "0800000000", notice: { ...DEFAULT_FSC_NOTICE,
+        ...(variant === "whitespace" ? { headline: "  สมัคร FSC\n ", promotion: { mode: "text" as const, text: "  ติดต่อสาขา  " } } : {}) },
+      ...(variant === "extra" ? { sourceVersion: "accepted-v1" } : {}) };
+    h.props.bill = { id: "server", clientTempId: "local", customerName: "ทอน", billDate: "2026-12-17", purchaseFsc,
+      weighItems: [{ id: "w", label: "ชั่ง1", inWeight: 1000, outWeight: 0, netWeight: 1000, price: 21.5 }],
+      deductWeight: 0, acidItems: [], debtItems: [] } as unknown as RubberBill;
+    h.props.policyStatus = "ready"; h.props.effectivePriceCap = 20;
+    const tree = h.render();
+    expect(tree.props.onChoose).toBeUndefined();
+    await nodes(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {}, nativeEvent: {}, currentTarget: { querySelectorAll: () => [] } });
+    expect(h.saved()?.purchaseFsc).toEqual(purchaseFsc);
+    expect(h.saved()?.customerName).toBe("ทอน");
+    expect(h.saved()?.netTotal).toBe(21500);
+});
 test("choosing a normal bill before policy loads uses the ready policy in its saved promotion", async () => {
   const h = modalHarness();
   h.render().props.onChoose(false, []);
