@@ -337,7 +337,7 @@ async function getFeed(request: NextRequest) {
     return NextResponse.json({ error: "cursor ไม่ตรงกับขอบเขตรายการ", code: "CURSOR_SCOPE_MISMATCH" }, { status: 400 });
   }
 
-  const { data, error } = await result.supabase.rpc("get_rubber_bill_operational_feed_v2", {
+  const { data, error, status } = await result.supabase.rpc("get_rubber_bill_operational_feed_v2", {
     p_location_id: locationId,
     p_mode: mode,
     p_document_status: documentStatus,
@@ -346,6 +346,11 @@ async function getFeed(request: NextRequest) {
     p_cursor_work_identity: cursor?.workIdentity ?? null,
     p_page_size: limit,
   });
+  if (error && (status === 0 || status === 502 || status === 503 || status === 504)) {
+    return NextResponse.json({ error: "โหลดรายการบิลยางไม่สำเร็จ กรุณาลองใหม่" }, {
+      status: 503, headers: { "Cache-Control": "private, no-store, max-age=0" },
+    });
+  }
   if (error) {
     console.error("Rubber Bill feed error", error.message);
     return NextResponse.json({ error: "โหลดรายการบิลยางไม่สำเร็จ" }, { status: 500 });

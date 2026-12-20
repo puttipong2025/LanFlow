@@ -1,9 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { HistoryRetentionOverview } from "../src/types/history-retention";
+import { GROUP_LABELS } from "../src/lib/history-retention-groups";
 
-const keys = ["dashboard_money_events", "time_tracking_audit_logs", "admin_account_audit_logs",
-  "income_expense_approval_requests", "cash_transfer_delete_requests", "branch_transfer_delete_requests", "rubber_bill_approval_requests",
-  "stock_entry_approval_requests", "stock_product_approval_requests", "scheduler_run_history", "cleanup_run_history", "sync_queue_history", "abandoned_cash_count_rounds"];
+const keys = Object.keys(GROUP_LABELS);
 function initial(): HistoryRetentionOverview {
   return { currentDays: 15, requestedDays: 15, cutoffDate: "2026-08-20", updatedAt: "2026-09-03T01:00:00Z",
     updatedByName: "manager", totalEligible: 1005,
@@ -115,7 +114,7 @@ test.describe("background history retention UI", () => {
     await page.route(/\/api\/lanflow\/admin\/history-retention(?:\?.*)?$/, async route => {
       if (route.request().method() === "POST") {
         const body = route.request().postDataJSON() as { action: string; retentionDays?: number };
-        if (body.action === "preview") await route.fulfill({ json: { ...state, requestedDays: body.retentionDays } });
+        if (body.action === "preview") await route.fulfill({ json: { ...state, requestedDays: body.retentionDays, cutoffDate: "2026-08-05" } });
         else { commands += 1; state = { ...state, updatedAt: "2026-09-03T02:00:00Z" }; await route.fulfill({ status: 409, json: { error: "การตั้งค่าถูกเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด" } }); }
       } else await route.fulfill({ json: state });
     });

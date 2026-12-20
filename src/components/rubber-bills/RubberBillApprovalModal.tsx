@@ -42,11 +42,13 @@ export function RubberBillApprovalModal({
   profile,
   onClose,
   visibleLocationIds,
+  pendingLocationIds,
 }: {
   locationId: string;
   profile: Profile;
   onClose: () => void;
   visibleLocationIds?: string[];
+  pendingLocationIds?: ReadonlySet<string>;
 }) {
   const copy = usePurchaseCopy();
   const product = usePurchaseProduct();
@@ -70,7 +72,7 @@ export function RubberBillApprovalModal({
     locationId: allLocations ? locationId : locationFilter,
     ownerUserId: profile.id,
   });
-  const queue = useRubberApprovalQueue(profile.id, activeLocations, locationFilter, isOnline);
+  const queue = useRubberApprovalQueue(profile.id, activeLocations, locationFilter, isOnline, pendingLocationIds);
   const [nonCurrentDateRequiresApproval, setNonCurrentDateRequiresApproval] = useState(false);
   const [page, setPage] = useState(1);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
@@ -118,6 +120,7 @@ export function RubberBillApprovalModal({
   const totalPages = Math.max(1, Math.ceil(queue.bills.length / 10));
   const currentPage = Math.min(page, totalPages);
   const visibleRequests = queue.bills.slice((currentPage - 1) * 10, currentPage * 10);
+  // Check one settled page, not every intermediate set of requests as branches arrive.
   const priceAccess = useRubberApprovalPriceAccess(profile.id, visibleRequests.flatMap(request => request.approvalRequestId ? [request.approvalRequestId] : []), isOnline, !canManageSettings && !queue.isLoading);
   function priceBlock(request: RubberBill) {
     if (!isOnline) return "เชื่อมต่ออินเทอร์เน็ตเพื่ออนุมัติ";
@@ -133,7 +136,7 @@ export function RubberBillApprovalModal({
   const approvalBlock = confirmation?.kind === "approve" ? priceBlock(confirmation.bill) : null;
   const needsCancellationReview = confirmation?.kind === "approve" && confirmation.bill.approvalOperation === "delete"
     && !!confirmation.bill.approvalReasons?.includes("locked_correction");
-  const confirmDisabled = Boolean(approvalBlock) || (needsCancellationReview && !cancellationReviewReady);
+  const confirmDisabled = queue.isLoading || Boolean(approvalBlock) || (needsCancellationReview && !cancellationReviewReady);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -233,7 +236,8 @@ export function RubberBillApprovalModal({
   return (
     <ModalShell
       title={canManageSettings ? copy("ตั้งค่าและอนุมัติบิลยาง") : copy("อนุมัติบิลยาง")}
-      subtitle={queue.error || queue.isRetrying ? `โหลดแล้ว ${queue.bills.length} รายการ` : `รออนุมัติ ${queue.bills.length} รายการ`}
+      subtitle={locationsLoading || locationsError || queue.isLoading || queue.error || queue.isRetrying
+        ? `โหลดแล้ว ${queue.bills.length} รายการ` : `รออนุมัติ ${queue.bills.length} รายการ`}
       onClose={onClose}
       closeDisabled={isSaving}
       size="wide"
@@ -262,6 +266,12 @@ export function RubberBillApprovalModal({
           </div>
 
           <div className="space-y-3">
+            {isOnline && !locationsError && queue.isLoading && queue.totalBranches > 0 && (
+              <p role="status" className="text-sm text-ink/70">
+                กำลังโหลด {queue.settledBranches}/{queue.totalBranches} สาขา
+                {queue.bills.length > 0 && " · ดูรายการได้ก่อน ปุ่มดำเนินการจะเปิดหลังโหลดครบและตรวจสิทธิ์แล้ว"}
+              </p>
+            )}
             {isOnline && !queue.isLoading && (queue.error || queue.isRetrying) && (
               <div role={queue.isRetrying ? "status" : "alert"} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-800">
                 <p>{queue.isRetrying ? "กำลังโหลดคิวของสาขาที่ขัดข้อง" : `โหลดคิวอนุมัติไม่ครบ · ${queue.error?.message}`}</p>
@@ -278,9 +288,8 @@ export function RubberBillApprovalModal({
               <p role="alert" className="rounded-md bg-rose-50 px-3 py-4 text-center text-pretty text-sm text-rose-800">
                 {locationsError.message}
               </p>
-            ) : locationsLoading || queue.isLoading ? (
+            ) : locationsLoading || (queue.isLoading && visibleRequests.length === 0) ? (
               <div className="space-y-2" role="status" aria-label="กำลังโหลดงานรออนุมัติ">
-                {queue.totalBranches > 0 && <p className="text-sm text-ink/70">กำลังโหลด {queue.settledBranches}/{queue.totalBranches} สาขา</p>}
                 {[0, 1, 2].map((item) => <div key={item} className="h-24 animate-pulse rounded-md bg-field" />)}
               </div>
             ) : visibleRequests.length === 0 ? (
@@ -301,7 +310,7 @@ export function RubberBillApprovalModal({
                 deductionTotal: request.deductionTotal,
                 netTotal: request.netTotal,
               };
-              const blocked = priceBlock(request);
+              const blocked = queue.isLoading ? null : priceBlock(request);
               return (
                 <article key={request.id} className="rounded-lg border border-black/10 bg-field/20 p-4 text-sm">
                   {actionErrors[`${profile.id}:${request.locationId}:${request.approvalRequestId}`] && (
@@ -314,7 +323,7 @@ export function RubberBillApprovalModal({
                     <div className="flex shrink-0 gap-2 whitespace-nowrap lg:order-last">
                       <button
                         type="button"
-                        disabled={Boolean(blocked) || busyIds.has(request.approvalRequestId ?? "")}
+                        disabled={queue.isLoading || Boolean(blocked) || busyIds.has(request.approvalRequestId ?? "")}
                         aria-describedby={blocked ? `price-block-${request.approvalRequestId}` : undefined}
                         onClick={() => { setCancellationReviewReady(false); setConfirmation({ kind: "approve", bill: request }); }}
                         className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-commit px-3 font-bold text-white disabled:opacity-50"
@@ -326,7 +335,7 @@ export function RubberBillApprovalModal({
                       </button>
                       <button
                         type="button"
-                        disabled={busyIds.has(request.approvalRequestId ?? "")}
+                        disabled={queue.isLoading || busyIds.has(request.approvalRequestId ?? "")}
                         onClick={() => setConfirmation({ kind: "delete", bill: request })}
                         className="focus-ring inline-flex h-11 items-center gap-1.5 rounded-lg bg-rose-600 px-3 font-bold text-white disabled:opacity-50"
                         title="ลบคำขอถาวร"
@@ -364,7 +373,7 @@ export function RubberBillApprovalModal({
                           ["ยอดสุทธิ", `${formatNumber(summary.netTotal)} บาท`],
                         ].map(([label, value]) => <div key={label}><dt className="text-xs text-ink/60">{label}</dt><dd className="mt-1 break-words font-semibold tabular-nums text-ink">{value}</dd></div>)}
                       </dl>
-                      {canManageSettings && request.approvalOperation !== "create" && request.approvalRequestId && (
+                      {!queue.isLoading && canManageSettings && request.approvalOperation !== "create" && request.approvalRequestId && (
                         <PurchaseCorrectionReview requestId={request.approvalRequestId} />
                       )}
                     </div>

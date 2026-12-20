@@ -50,6 +50,30 @@ function feedRouteDependencies(data: unknown) {
   };
 }
 
+for (const [upstreamStatus, expectedStatus] of [[0, 503], [502, 503], [503, 503], [504, 503], [400, 500]]) {
+  test(`feed distinguishes returned upstream failures at status ${upstreamStatus}`, async () => {
+    const deps = feedRouteDependencies(null);
+    const auth = await deps["@/lib/server/auth"].requireAuth();
+    const rpc = async () => ({
+      data: null, error: { message: "private upstream detail", code: "" }, status: upstreamStatus,
+    });
+    const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
+      "src/app/api/lanflow/rubber-bills/feed/route.ts", {
+        "@/lib/server/auth": {
+          ...deps["@/lib/server/auth"], requireAuth: async () => ({ ...auth, supabase: { rpc } }),
+        },
+      },
+    );
+    const response = await route.GET({
+      headers: new Headers(),
+      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}&mode=pending_approval`),
+    } as never);
+    expect(response.status).toBe(expectedStatus);
+    expect(JSON.stringify(await response.json())).not.toContain("private upstream detail");
+    if (expectedStatus === 503) expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+}
+
 function sequencedFeedRouteDependencies(dataByCall: unknown[]) {
   let callIndex = 0;
   const supabase = {

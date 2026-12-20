@@ -7332,7 +7332,14 @@ CREATE OR REPLACE FUNCTION "private"."history_cleanup_summary"() RETURNS "jsonb"
     'countsAsOf', r.counts_as_of, 'batches', r.batches,
     'hasMore', r.has_more, 'errorMessage', r.error_message,
     'startedAt', r.started_at, 'completedAt', r.completed_at
-  ) from public.history_cleanup_runs r order by r.started_at desc, r.id desc limit 1
+  ) from public.history_cleanup_runs r
+  where r.id = coalesce(
+    (select id from public.history_cleanup_runs where status = 'running'),
+    (select id from public.history_cleanup_runs
+     where coalesce(completed_at, started_at) >=
+       (select private.history_retention_cutoff_date()::timestamp at time zone 'Asia/Bangkok')
+     order by started_at desc, id desc limit 1)
+  )
 $$;
 
 
@@ -29477,14 +29484,30 @@ begin
   end if;
   if p_request_id is null then raise exception 'HISTORY_CLEANUP_REQUEST_INVALID'; end if;
   select * into strict v_settings from public.history_retention_settings where singleton for no key update;
+  -- The settings lock serializes both request lookups and job creation with the worker.
   select * into v_run from public.history_cleanup_runs where request_id = p_request_id;
-  if found then return jsonb_build_object('status', v_run.status, 'runId', v_run.id); end if;
+  if not found then
+    select r.* into v_run from private.history_cleanup_joined_requests j
+    join public.history_cleanup_runs r on r.id = j.run_id
+    where j.request_id = p_request_id;
+  end if;
+  if found then
+    -- Keep the duplicate guard even when the retained history is no longer visible.
+    if v_run.status <> 'running' and coalesce(v_run.completed_at, v_run.started_at) <
+      (private.history_retention_cutoff_date(v_settings.retention_days)::timestamp at time zone 'Asia/Bangkok') then
+      raise exception 'HISTORY_RETENTION_CONFLICT';
+    end if;
+    return jsonb_build_object('status', v_run.status, 'runId', v_run.id);
+  end if;
   if p_expected_updated_at is distinct from v_settings.updated_at
     or p_expected_cutoff_date is distinct from private.history_retention_cutoff_date(v_settings.retention_days) then
     raise exception 'HISTORY_RETENTION_CONFLICT';
   end if;
   select * into v_run from public.history_cleanup_runs where status = 'running';
-  if found then return jsonb_build_object('status', v_run.status, 'runId', v_run.id); end if;
+  if found then
+    insert into private.history_cleanup_joined_requests(request_id, run_id) values (p_request_id, v_run.id);
+    return jsonb_build_object('status', v_run.status, 'runId', v_run.id);
+  end if;
   insert into public.history_cleanup_runs(
     request_id, requested_by_user_id, source, retention_days, cutoff_date,
     status, settings_updated_at, remaining_counts, counts_as_of, has_more, completed_at
@@ -30509,6 +30532,25 @@ $$;
 
 
 ALTER FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") RETURNS "jsonb"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+begin
+  if p_retention_days is null or p_retention_days not between 1 and 365 then
+    raise exception 'HISTORY_RETENTION_INVALID';
+  end if;
+  if p_expected_cutoff_date is distinct from private.history_retention_cutoff_date(p_retention_days) then
+    raise exception 'HISTORY_RETENTION_CONFLICT';
+  end if;
+  return public.save_history_retention_settings(p_retention_days, p_expected_updated_at);
+end
+$$;
+
+
+ALTER FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."save_kip_settings"("p_location_id" "uuid", "p_visible" boolean, "p_rate" numeric, "p_revision" integer) RETURNS "jsonb"
@@ -36433,6 +36475,15 @@ CREATE OR REPLACE VIEW "private"."expired_rex_payment_cancels" WITH ("security_i
 ALTER VIEW "private"."expired_rex_payment_cancels" OWNER TO "postgres";
 
 
+CREATE TABLE IF NOT EXISTS "private"."history_cleanup_joined_requests" (
+    "request_id" "uuid" NOT NULL,
+    "run_id" "uuid" NOT NULL
+);
+
+
+ALTER TABLE "private"."history_cleanup_joined_requests" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "private"."income_expense_background_commands" (
     "command_id" "uuid" NOT NULL,
     "actor_user_id" "uuid" NOT NULL,
@@ -38596,6 +38647,10 @@ ALTER TABLE ONLY "private"."document_number_counters"
     ADD CONSTRAINT "document_number_counters_pkey" PRIMARY KEY ("document_kind", "location_id", "document_date");
 
 
+ALTER TABLE ONLY "private"."history_cleanup_joined_requests"
+    ADD CONSTRAINT "history_cleanup_joined_requests_pkey" PRIMARY KEY ("request_id");
+
+
 ALTER TABLE ONLY "private"."income_expense_background_commands"
     ADD CONSTRAINT "income_expense_background_commands_pkey" PRIMARY KEY ("command_id");
 
@@ -39313,6 +39368,9 @@ CREATE INDEX "browser_approvals_pending" ON "private"."browser_approvals" USING 
 
 
 CREATE INDEX "browser_latest_approval" ON "private"."sms_security_audit" USING "btree" ("target_id", "created_at" DESC, "id" DESC) WHERE ("action" = 'browser_approve'::"text");
+
+
+CREATE INDEX "history_cleanup_joined_requests_run_idx" ON "private"."history_cleanup_joined_requests" USING "btree" ("run_id");
 
 
 CREATE INDEX "income_background_pending_request_idx" ON "private"."income_expense_background_commands" USING "btree" ((("result" ->> 'requestId'::"text"))) WHERE (("result" ->> 'outcome'::"text") = 'pending_approval'::"text");
@@ -40687,6 +40745,10 @@ ALTER TABLE ONLY "public"."financial_transactions"
     ADD CONSTRAINT "financial_transactions_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
 
 
+ALTER TABLE ONLY "private"."history_cleanup_joined_requests"
+    ADD CONSTRAINT "history_cleanup_joined_requests_run_id_fkey" FOREIGN KEY ("run_id") REFERENCES "public"."history_cleanup_runs"("id") ON DELETE CASCADE;
+
+
 ALTER TABLE ONLY "public"."history_cleanup_runs"
     ADD CONSTRAINT "history_cleanup_runs_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
 
@@ -41202,6 +41264,9 @@ ALTER TABLE ONLY "public"."user_locations"
 ALTER TABLE "private"."cash_count_retention_scan" ENABLE ROW LEVEL SECURITY;
 
 
+ALTER TABLE "private"."history_cleanup_joined_requests" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "private"."master_data_commands" ENABLE ROW LEVEL SECURITY;
 
 
@@ -41256,7 +41321,7 @@ CREATE POLICY "active users read rubber bill approval settings" ON "public"."rub
 ALTER TABLE "public"."admin_account_audit_logs" ENABLE ROW LEVEL SECURITY;
 
 
-CREATE POLICY "branch transfer delete requests read" ON "public"."branch_transfer_delete_requests" FOR SELECT TO "authenticated" USING (("private"."can_access_super_admin_features"() OR ("requested_by_user_id" = "auth"."uid"())));
+CREATE POLICY "branch transfer delete requests read" ON "public"."branch_transfer_delete_requests" FOR SELECT TO "authenticated" USING ((("private"."can_access_super_admin_features"() OR ("requested_by_user_id" = "auth"."uid"())) AND "private"."history_terminal_row_visible"("request_status", COALESCE("decided_at", "updated_at"))));
 
 
 ALTER TABLE "public"."branch_bonuses" ENABLE ROW LEVEL SECURITY;
@@ -41433,7 +41498,7 @@ CREATE POLICY "financial_transactions_read_self_or_manager" ON "public"."financi
 ALTER TABLE "public"."history_cleanup_runs" ENABLE ROW LEVEL SECURITY;
 
 
-CREATE POLICY "history_cleanup_runs_manager_read" ON "public"."history_cleanup_runs" FOR SELECT TO "authenticated" USING ("private"."can_access_super_admin_features"());
+CREATE POLICY "history_cleanup_runs_manager_read" ON "public"."history_cleanup_runs" FOR SELECT TO "authenticated" USING (("private"."can_access_super_admin_features"() AND (("status" = 'running'::"text") OR (COALESCE("completed_at", "started_at") >= ( SELECT (("private"."history_retention_cutoff_date"())::timestamp without time zone AT TIME ZONE 'Asia/Bangkok'::"text") AS "timezone")))));
 
 
 ALTER TABLE "public"."history_retention_change_audits" ENABLE ROW LEVEL SECURITY;
@@ -44509,6 +44574,11 @@ GRANT ALL ON FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid"
 REVOKE ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) TO "service_role";
+
+
+REVOKE ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."save_kip_settings"("p_location_id" "uuid", "p_visible" boolean, "p_rate" numeric, "p_revision" integer) FROM PUBLIC;

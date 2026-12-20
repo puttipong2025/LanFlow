@@ -88,11 +88,16 @@ async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal, 
 
 export function useRubberApprovalQueue(
   ownerUserId: string, locations: Location[], locationFilter: string, online: boolean,
+  pendingLocationIds?: ReadonlySet<string>,
 ) {
   const product = usePurchaseProduct();
   const fetcher = usePurchaseFetch();
   const loadBranch = useMemo(limitApprovalBranchLoads, []);
-  const branches = locationFilter === "all" ? locations : locations.filter(({ id }) => id === locationFilter);
+  const branches = locations.filter(({ id }) => locationFilter === "all" || id === locationFilter);
+  // Counts can be stale. Prioritize likely work without excluding any branch or changing cache keys.
+  if (pendingLocationIds?.size) {
+    branches.sort((a, b) => Number(pendingLocationIds.has(b.id)) - Number(pendingLocationIds.has(a.id)));
+  }
   return useQueries({
     queries: branches.map(({ id }) => ({
       queryKey: [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), "approvalQueue", ownerUserId, id, product],

@@ -50,25 +50,55 @@ test("the branch loader rejects invalid feed pages and mismatched approval ident
   for (const pages of invalid) await expect(load(pages)).rejects.toThrow("โหลดคิวบิลยาง");
 });
 
-for (const isRetrying of [false, true]) {
-  test(`the combined queue keeps healthy branches actionable during a partial failure (retry=${isRetrying})`, () => {
+test("branch counts prioritize pending locations without filtering stale zeros or crossing cache scopes", () => {
+  const branches = ["a", "b", "c", "d", "e"].map(id => ({ id, active: true, name: id, code: id }));
+  const pending = new Set(["e", "d", "unknown"]);
+  for (const product of ["rubber", "cassava", "dried_cassava"] as const) {
+    const module = loadSourceModule<typeof import("../src/hooks/useRubberApprovalQueue")>(
+      "src/hooks/useRubberApprovalQueue.ts", purchaseContextDependencies({
+        react: { useMemo: (factory: () => unknown) => factory() },
+        "@tanstack/react-query": {
+          useQueries: ({ queries }: { queries: { queryKey: string[] }[] }) =>
+            queries.map(({ queryKey }) => queryKey.slice(-3)),
+        },
+        "@/lib/auth-fetch": {},
+      }, product),
+    );
+    expect(module.useRubberApprovalQueue("owner", branches, "all", true, pending))
+      .toEqual(["d", "e", "a", "b", "c"].map(id => ["owner", id, product]));
+    expect(module.useRubberApprovalQueue("other", branches, "b", true, pending)).toEqual([["other", "b", product]]);
+    expect(module.useRubberApprovalQueue("owner", branches, "all", true))
+      .toEqual(["a", "b", "c", "d", "e"].map(id => ["owner", id, product]));
+  }
+});
+
+for (const state of ["waiting", "preview", "complete", "failed", "retrying"] as const) {
+  test(`combined queue rendering and action guards while ${state}`, () => {
+    const isRetrying = state === "retrying";
+    const isLoading = state === "waiting" || state === "preview";
+    let priceEnabled = false;
     const noop = () => null;
     const module = loadSourceModule<typeof import("../src/components/rubber-bills/RubberBillApprovalModal")>(
       "src/components/rubber-bills/RubberBillApprovalModal.tsx", purchaseContextDependencies({
         "@/components/shared/AlertDialog": { AlertDialog: noop },
-        "@/components/shared/ModalShell": { ModalShell: ({ children }: { children: ReactNode }) => children },
+        "@/components/shared/ModalShell": { ModalShell: ({ children, subtitle }: { children: ReactNode; subtitle: string }) => [subtitle, children] },
         "@/components/rubber-bills/RubberApprovalPolicyPanel": { RubberApprovalPolicyPanel: noop },
         "@/hooks/useLocations": { useLocations: () => ({ locations: [] }) },
         "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
         "@/hooks/useRubberBillApprovals": { useRubberBillApprovals: () => ({}) },
-        "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[]) => ({ data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false }) },
+        "@/hooks/useRubberApprovalPriceAccess": { useRubberApprovalPriceAccess: (_owner: string, ids: string[], _online: boolean, enabled: boolean) => {
+          priceEnabled = enabled;
+          return { data: ids.map(requestId => ({ requestId, maxPrice: 1, priceCap: 42, allowed: true })), isFetching: false, isError: false };
+        } },
         "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({
-          bills: [{ id: "request", approvalRequestId: "request", locationId: "branch",
+          bills: state === "waiting" ? [] : [{ id: "request", approvalRequestId: "request", locationId: "branch",
             customerName: "Healthy branch request", clientCreatedAt: "2026-10-05T00:00:00Z",
             billDate: "2026-10-05", netWeight: 1, price: 1, rubberValue: 1, deductionTotal: 0, netTotal: 1 }],
-          error: isRetrying ? undefined : new Error("Failed branch"),
+          error: state === "failed" ? new Error("Failed branch") : undefined,
           isRetrying,
-          isLoading: false,
+          isLoading,
+          settledBranches: isLoading ? 1 : 3,
+          totalBranches: 3,
         }) },
         "@/lib/rubber-bills/central-sync": { rubberOwnerWork: async () => [] },
       }),
@@ -76,9 +106,28 @@ for (const isRetrying of [false, true]) {
     const markup = renderToStaticMarkup(createElement(module.RubberBillApprovalModal, {
       locationId: "branch", profile: { id: "owner" } as never, onClose: noop,
     }));
+    expect(priceEnabled).toBe(!isLoading);
+    expect(markup).not.toContain("ไม่มีงานรออนุมัติ");
+    if (isLoading) {
+      expect(markup).toContain("กำลังโหลด 1/3 สาขา");
+      if (state === "waiting") {
+        expect(markup).toContain("กำลังโหลดงานรออนุมัติ");
+        return;
+      }
+      expect(markup).toContain("โหลดแล้ว 1 รายการ");
+      expect(markup).toContain("Healthy branch request");
+      expect(markup.match(/<button[^>]*aria-label="อนุมัติ"[^>]*>/)?.[0]).toContain('disabled=""');
+      expect(markup.match(/<button[^>]*aria-label="ลบคำขอถาวร"[^>]*>/)?.[0]).toContain('disabled=""');
+      return;
+    }
     expect(markup).toContain("Healthy branch request");
-    expect(markup).toContain(isRetrying ? "กำลังลองใหม่" : "Failed branch");
     expect(markup).toContain('aria-label="อนุมัติ"');
+    expect(markup.match(/<button[^>]*aria-label="อนุมัติ"[^>]*>/)?.[0]).not.toContain('disabled=""');
+    if (state === "complete") {
+      expect(markup).toContain("รออนุมัติ 1 รายการ");
+      return;
+    }
+    expect(markup).toContain(isRetrying ? "กำลังลองใหม่" : "Failed branch");
     expect(markup).toMatch(isRetrying ? /<button[^>]+disabled=""[^>]*>กำลังลองใหม่<\/button>/ : /<button[^>]*>ลองใหม่<\/button>/);
   });
 }
@@ -209,6 +258,7 @@ test("approval confirmation keeps blocked requests open and still deduplicates s
   let selected = { kind: "approve", bill: { approvalRequestId: "0", locationId: "branch" } };
   let dialog: { onConfirm: () => void; confirmDisabled?: boolean; description?: string };
   let checkingPrice = false;
+  let queueLoading = false;
   let priceAllowed = true;
   let closed = false;
   let release!: () => void;
@@ -242,7 +292,7 @@ test("approval confirmation keeps blocked requests open and still deduplicates s
         data: [{ requestId: selected.bill.approvalRequestId, priceCap: 42, allowed: priceAllowed }],
         isFetching: checkingPrice, isError: false,
       }) },
-      "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({ bills: [] }) },
+      "@/hooks/useRubberApprovalQueue": { useRubberApprovalQueue: () => ({ bills: [], isLoading: queueLoading }) },
       "@/lib/rubber-bills/central-sync": { rubberOwnerWork: async () => [] },
     }));
   const render = (id: string, kind: string, elevated = true) => {
@@ -252,6 +302,14 @@ test("approval confirmation keeps blocked requests open and still deduplicates s
     return dialog;
   };
   expect(render("0", "approve", false).confirmDisabled).toBeFalsy();
+  queueLoading = true;
+  for (const kind of ["approve", "delete"]) {
+    const loading = render("0", kind);
+    expect(loading.confirmDisabled).toBe(true);
+    loading.onConfirm();
+    expect(calls).toEqual([]);
+  }
+  queueLoading = false;
   checkingPrice = true;
   const checking = render("0", "approve", false);
   checking.onConfirm();

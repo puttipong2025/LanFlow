@@ -72,6 +72,9 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
           profile={profile}
           locationId={locationId}
           visibleLocationIds={locations.filter(l => canManageSettings || showsPurchaseProduct(l, open)).map(l => l.id)}
+          pendingLocationIds={new Set(locations
+            .filter(({ id }) => (productCounts.data?.byLocation?.[id]?.[open] ?? 0) > 0)
+            .map(({ id }) => id))}
           onClose={() => setOpen(null)}
         />
         </PurchaseProductProvider>
