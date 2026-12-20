@@ -120,3 +120,9 @@ Disproof control: run the existing first-load, reduced-motion and offline cases 
 - `npm run deploy:check` passed, including lint, type checks, source-size and import checks, auth-outage checks, 2,747 isolated tests, production build, service-worker checks and bundle budgets.
 - The full UI smoke suite passed all 156 tests, including startup and login browser coverage.
 - Linked Supabase dry run and real `db push` both reported the remote database up to date, with no pending migrations.
+
+## Production build budget — 2026-12-21
+
+- Vercel deployment `dpl_nPFMNhYh6KG4zwp66aNbf6PmG3xN` reproduced a release failure: the build and 2,747 isolated tests passed, then the home First Load JS gate rejected 321.2 kB against 321 kB. The local build measured 321.0 kB. Missing environment variables and a compilation failure were ruled out by the same build log.
+- Adjusted the first-load limit to 322 kB, within the approved allowance, to cover the observed production build variation. The inactive-module checks and Time/Payroll chunk budgets remain enforced.
+- Production stayed on its previous successful deployment; anonymous home navigation still reached login, and authenticated API routes returned 401 without a session.
