@@ -12,7 +12,7 @@ import { withBonusLeaveGuard } from "@/lib/branch-bonus/navigation";
 import { ShieldCheck } from "lucide-react";
 import dynamic from "next/dynamic";
 import { toast } from "sonner";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuthContext } from "@/components/AuthProvider";
 
 import type { Location, Profile } from "@/types";
@@ -26,12 +26,14 @@ import { CashCountLockNotice } from "@/components/cash-counts/CashCountLockNotic
 import { CashCountLockScreen } from "@/components/cash-counts/CashCountLockScreen";
 import {
   readBootstrapCache,
+  readBootstrapCacheGeneration,
   clearBusinessBootstrapCache,
   readLastLocationPreference,
   resolveSelectedLocationId,
   writeBootstrapCache,
   writeLastLocationPreference,
 } from "@/lib/lanflow/bootstrap-cache";
+import { bootstrapAccessChanged, fetchBootstrap } from "@/lib/lanflow/bootstrap-request";
 import {
   BRANCH_CONFIRMATION_DEFAULT_MINUTES,
   clearBranchCreateGuardState,
@@ -48,6 +50,7 @@ import {
   canManageTimePayroll,
   canUseMoneyTransfer,
   canUseReports,
+  profileAccessKey,
 } from "@/lib/permissions";
 import {
   getOfflineTabBlockMessage,
@@ -134,17 +137,22 @@ const CashCountModule = dynamic(
   { loading: ModuleLoadingState },
 );
 const BranchBonusModule = dynamic(() => import("@/components/branch-bonus/IndividualBonusModule").then(m => m.IndividualBonusModule), { loading: ModuleLoadingState });
-export function LanFlowApp() {
+type AppReadinessProps = { onReadyChange: (ready: boolean) => void };
+
+export function LanFlowApp({ onReadyChange }: AppReadinessProps) {
   const auth = useAuthContext();
-  if (auth.profile?.role === "user") return <UserTimePayrollApp key={auth.profile.id} />;
-  return <BusinessLanFlowApp key={auth.profile?.id} />;
+  if (auth.profile?.role === "user") return <UserTimePayrollApp onReadyChange={onReadyChange} />;
+  return <BusinessLanFlowApp onReadyChange={onReadyChange} />;
 }
 
-function UserTimePayrollApp() {
+function UserTimePayrollApp({ onReadyChange }: AppReadinessProps) {
   const auth = useAuthContext();
+  const ownerId = auth.profile?.id;
+  const access = profileAccessKey(auth.profile);
   const online = useOnlineStatus();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  useEffect(() => { onReadyChange(!online || state !== "loading"); }, [online, state, onReadyChange]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -155,38 +163,31 @@ function UserTimePayrollApp() {
   }, []);
 
   useEffect(() => {
-    let ignore = false;
-    if (!online || !auth.profile?.id) return;
+    if (!online || !access || !ownerId) return;
+    const controller = new AbortController();
 
-    async function loadUserProfile() {
+    async function loadUserProfile(ownerId: string) {
       setState("loading");
       try {
-        const response = await authFetch("/api/lanflow", { cache: "no-store" });
-        await assertApiResponse(response);
-        const data = await response.json() as { locations: Location[]; profile: Profile };
-        if (data.profile.role !== "user") {
-          window.location.reload();
-          return;
-        }
+        const data = await fetchBootstrap({ ownerId, access, signal: controller.signal, refreshProfile: auth.refreshProfile });
+        if (controller.signal.aborted) return;
 
         clearBusinessBootstrapCache(data.profile.id);
         clearBranchCreateGuardState(data.profile.id);
         // Retain pending work after a downgrade; the User shell has no business
         // sync hooks and every replay must revalidate its owner's business role.
-        if (ignore) return;
         setProfile(data.profile);
         setState("ready");
       } catch (error) {
+        if (controller.signal.aborted) return;
         console.error("User time and payroll bootstrap failed", error);
-        if (!ignore) setState("error");
+        setState("error");
       }
     }
 
-    void loadUserProfile();
-    return () => {
-      ignore = true;
-    };
-  }, [auth.profile?.id, online]);
+    void loadUserProfile(ownerId);
+    return () => controller.abort();
+  }, [access, auth.refreshProfile, online, ownerId]);
 
   const header = (
     <section className="border-b border-mint bg-white shadow-sm">
@@ -216,16 +217,7 @@ function UserTimePayrollApp() {
     );
   }
 
-  if (state === "loading") {
-    return (
-      <main className="min-h-screen bg-sand">
-        {header}
-        <div role="status" className="flex justify-center px-4 py-12 text-sm font-semibold text-ink/65">
-          กำลังตรวจสอบสิทธิ์...
-        </div>
-      </main>
-    );
-  }
+  if (state === "loading") return null;
 
   if (state === "error" || !profile) {
     return (
@@ -266,9 +258,10 @@ function UserTimePayrollApp() {
   );
 }
 
-function BusinessLanFlowApp() {
+function BusinessLanFlowApp({ onReadyChange }: AppReadinessProps) {
   const auth = useAuthContext();
   const authProfileId = auth.profile?.id;
+  const authAccess = profileAccessKey(auth.profile);
   const queueOwnerUserId = authProfileId ?? "";
   
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
@@ -298,6 +291,10 @@ function BusinessLanFlowApp() {
     online,
   });
   const [isLoaded, setIsLoaded] = useState(false);
+  const [bootstrapFailed, setBootstrapFailed] = useState(false);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+  const cacheGeneration = useRef<string | null>(null);
+  useEffect(() => { onReadyChange(isLoaded || bootstrapFailed); }, [isLoaded, bootstrapFailed, onReadyChange]);
   const [confirmationMinutes, setConfirmationMinutes] = useState(
     BRANCH_CONFIRMATION_DEFAULT_MINUTES,
   );
@@ -307,19 +304,18 @@ function BusinessLanFlowApp() {
   const serviceUnavailable = useServiceUnavailable();
 
   useEffect(() => {
-    let ignore = false;
+    const controller = new AbortController();
 
     async function loadDatabaseData() {
-      setIsLoaded(false);
-      setConfirmationMinutes(BRANCH_CONFIRMATION_DEFAULT_MINUTES);
-      setRubberWeightAlertConfig(DEFAULT_RUBBER_WEIGHT_ALERT_CONFIG);
       if (!authProfileId) {
         setIsLoaded(true);
         return;
       }
+      const generation = readBootstrapCacheGeneration(authProfileId);
+      cacheGeneration.current = generation;
 
       if (!isDeviceOnline()) {
-        const cached = readBootstrapCache(authProfileId);
+        const cached = readBootstrapCache(authProfileId, authAccess);
         if (cached) {
           setLocations(cached.locations);
           setProfile(cached.profile);
@@ -332,22 +328,16 @@ function BusinessLanFlowApp() {
           setConfirmationMinutes(cached.confirmationMinutes);
           setRubberWeightAlertConfig(cached.rubberWeightAlertConfig);
         }
-        setIsLoaded(true);
+        setIsLoaded(Boolean(cached));
+        setBootstrapFailed(!cached);
         return;
       }
 
       try {
-        const response = await authFetch("/api/lanflow", { cache: "no-store" });
-        await assertApiResponse(response);
-        const data = await response.json() as {
-          locations: Location[];
-          profile: Profile;
-          confirmationMinutes: number | null;
-          rubberWeightAlertConfig: unknown;
-        };
-        if (ignore) return;
+        const data = await fetchBootstrap({ ownerId: authProfileId, access: authAccess, signal: controller.signal, refreshProfile: auth.refreshProfile });
+        if (controller.signal.aborted) return;
 
-        const cached = readBootstrapCache(authProfileId);
+        const cached = readBootstrapCache(authProfileId, authAccess);
         const nextConfirmationMinutes = resolveBranchConfirmationMinutes(
           data.confirmationMinutes,
           cached?.confirmationMinutes,
@@ -357,16 +347,16 @@ function BusinessLanFlowApp() {
           cached?.rubberWeightAlertConfig,
         );
 
-        setLocations(data.locations);
-        setProfile(data.profile);
-        setConfirmationMinutes(nextConfirmationMinutes);
-        setRubberWeightAlertConfig(nextRubberWeightAlertConfig);
         const locId = resolveSelectedLocationId(
           data.locations,
           data.profile.locationIds,
           readLastLocationPreference(authProfileId),
           data.profile.primaryLocationId ?? null,
         );
+        setLocations(data.locations);
+        setProfile(data.profile);
+        setConfirmationMinutes(nextConfirmationMinutes);
+        setRubberWeightAlertConfig(nextRubberWeightAlertConfig);
         setSelectedLocationId((currentLocationId) =>
           currentLocationId !== locId && !isDeviceOnline()
             ? currentLocationId
@@ -380,12 +370,14 @@ function BusinessLanFlowApp() {
             selectedLocationId: locId,
             confirmationMinutes: nextConfirmationMinutes,
             rubberWeightAlertConfig: nextRubberWeightAlertConfig,
-          });
+          }, generation);
         }
+        setIsLoaded(true);
       } catch (error) {
+        if (controller.signal.aborted) return;
         console.error("LanFlow database load failed", error);
-        const cached = readBootstrapCache(authProfileId);
-        if (cached && !ignore) {
+        const cached = error === bootstrapAccessChanged ? null : readBootstrapCache(authProfileId, authAccess);
+        if (cached) {
           setLocations(cached.locations);
           setProfile(cached.profile);
           setConfirmationMinutes(cached.confirmationMinutes);
@@ -402,17 +394,15 @@ function BusinessLanFlowApp() {
               : cachedLocationId
           );
         }
-      } finally {
-        if (!ignore) setIsLoaded(true);
+        setIsLoaded(Boolean(cached));
+        setBootstrapFailed(!cached);
       }
     }
 
     void loadDatabaseData();
 
-    return () => {
-      ignore = true;
-    };
-  }, [authProfileId]);
+    return () => controller.abort();
+  }, [authProfileId, authAccess, auth.refreshProfile, bootstrapAttempt]);
 
   const canAccessMoneyTransfer = canUseMoneyTransfer(profile);
   const canAccessReports = canUseReports(profile);
@@ -449,7 +439,7 @@ function BusinessLanFlowApp() {
         selectedLocationId,
         confirmationMinutes,
         rubberWeightAlertConfig,
-      });
+      }, cacheGeneration.current);
     }
   }, [selectedLocationId, locations, profile, authProfileId, isLoaded, online, confirmationMinutes, rubberWeightAlertConfig]);
 
@@ -518,15 +508,22 @@ function BusinessLanFlowApp() {
     return totals;
   }, [locations, visibleActionableBadgeCounts, browserApprovals.byLocation]);
 
-  if (!isLoaded || !profile) {
+  if (bootstrapFailed) {
     return (
-      <main className="min-h-screen bg-sand px-4 py-12">
-        <div className="mx-auto w-full max-w-7xl">
-          <ModuleLoadingState />
+      <main className="grid min-h-dvh place-content-center gap-4 bg-sand p-4 text-center">
+        <div role="alert">
+          <h1 className="text-xl font-bold text-ink">โหลดข้อมูลเริ่มต้นไม่สำเร็จ</h1>
+          <p className="mt-2 text-ink/70">{online ? "กรุณาลองโหลดข้อมูลอีกครั้ง" : "กรุณาเชื่อมต่ออินเทอร์เน็ตเพื่อลองใหม่"}</p>
         </div>
+        <button type="button" className="focus-ring rounded-md bg-commit px-4 font-semibold text-white disabled:opacity-50" disabled={!online} onClick={() => {
+          setBootstrapFailed(false);
+          setBootstrapAttempt(attempt => attempt + 1);
+        }}>ลองใหม่</button>
+        <AccountActions online={online} onLogout={auth.logout} />
       </main>
     );
   }
+  if (!isLoaded || !profile) return null;
 
   if (profile.locationIds.length === 0 && canManageTimePayroll(profile)) {
     return (

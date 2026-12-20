@@ -8,14 +8,32 @@ import { locationFscSettings } from "@/lib/rubber-bills/fsc-settings";
 export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
+const BOOTSTRAP_ERROR = { error: "โหลดข้อมูลเริ่มต้นไม่สำเร็จ" };
+
+function bootstrapUnavailable() {
+  return NextResponse.json(BOOTSTRAP_ERROR, {
+    status: 503,
+    headers: { ...NO_STORE_HEADERS, "Retry-After": "3" },
+  });
+}
 
 export async function GET(request: NextRequest) {
   const result = await requireAuth(request, { allowUserLanflow: true });
   if (!result.ok) return result.response;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
 
   try {
-    const confirmationResult = await result.supabase
-      .rpc("get_branch_create_confirmation_minutes");
+    const selfService = result.auth.role === "user";
+    // A query can fail while being built as well as while awaiting its response.
+    const [confirmationResult, alertConfigResult, locationsResult] = await Promise.all([
+      Promise.resolve().then(() => result.supabase.rpc("get_branch_create_confirmation_minutes").abortSignal(signal)),
+      selfService ? null : Promise.resolve().then(() => result.supabase.rpc("get_rubber_weight_alert_config").abortSignal(signal)),
+      selfService ? null : Promise.resolve().then(() => result.supabase.from("locations")
+        .select("*")
+        .eq("is_active", true)
+        .order("created_at", { ascending: true })
+        .abortSignal(signal)),
+    ]);
     const confirmationMinutes = confirmationResult.error
       || typeof confirmationResult.data !== "number"
       || !Number.isInteger(confirmationResult.data)
@@ -41,15 +59,13 @@ export async function GET(request: NextRequest) {
       primaryLocationId: result.auth.primaryLocationId,
     };
 
-    if (result.auth.role === "user") {
+    if (!alertConfigResult || !locationsResult) {
       return NextResponse.json(
         { locations: [], profile, confirmationMinutes, rubberWeightAlertConfig: null },
         { headers: NO_STORE_HEADERS },
       );
     }
 
-    const alertConfigResult = await result.supabase
-      .rpc("get_rubber_weight_alert_config");
     const rubberWeightAlertConfig = alertConfigResult.error
       ? null
       : parseRubberWeightAlertConfig(alertConfigResult.data);
@@ -59,13 +75,13 @@ export async function GET(request: NextRequest) {
       console.error("Rubber weight alert config load returned an invalid payload");
     }
 
-    const locationsResult = await result.supabase
-      .from("locations")
-      .select("*")
-      .eq("is_active", true)
-      .order("created_at", { ascending: true });
-
-    if (locationsResult.error) throw locationsResult.error;
+    if (locationsResult.error) {
+      if ([0, 502, 503, 504].includes(locationsResult.status)) {
+        console.error("LanFlow locations temporarily unavailable", locationsResult.status);
+        return bootstrapUnavailable();
+      }
+      throw locationsResult.error;
+    }
 
     const locations = (locationsResult.data ?? []).map((row: any) => ({
       id: row.id,
@@ -83,9 +99,10 @@ export async function GET(request: NextRequest) {
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
+    if (signal.aborted) return bootstrapUnavailable();
     console.error("LanFlow bootstrap failed", error);
     return NextResponse.json(
-      { error: "โหลดข้อมูลเริ่มต้นไม่สำเร็จ" },
+      BOOTSTRAP_ERROR,
       { status: 500, headers: NO_STORE_HEADERS },
     );
   }

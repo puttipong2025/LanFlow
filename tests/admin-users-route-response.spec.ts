@@ -409,16 +409,134 @@ test("admin profile update rejects a null JSON body as invalid input", async () 
   expect(rpcCalls).toBe(0);
 });
 
+test("LanFlow bootstrap releases database reads when their deadline expires", async () => {
+  const deadline = new AbortController();
+  const signals: AbortSignal[] = [];
+  type Result = { data: unknown; error: Error | null; status: number };
+  let finish!: (result: Result) => void;
+  const pending = new Promise<Result>(resolve => { finish = resolve; });
+  const query = {
+    select: () => query,
+    eq: () => query,
+    order: () => query,
+    abortSignal(signal: AbortSignal) {
+      signals.push(signal);
+      signal.addEventListener("abort", () => finish({ data: null, error: new Error("Database read ended"), status: 0 }), { once: true });
+      return query;
+    },
+    then(resolve: (result: Result) => void) {
+      return pending.then(resolve);
+    },
+  };
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/route")>(
+    "src/app/api/lanflow/route.ts",
+    {
+      "@/lib/server/auth": {
+        requireAuth: async () => ({
+          ok: true, auth: { sub: "account", role: "admin", locationIds: [] },
+          supabase: { rpc: () => query, from: () => query },
+        }),
+      },
+    },
+    { AbortSignal: { timeout: () => deadline.signal, any: AbortSignal.any.bind(AbortSignal) } },
+  );
+  const response = route.GET(new Request("http://local/api/lanflow") as never);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  deadline.abort(new DOMException("Database deadline", "TimeoutError"));
+  finish({ data: [], error: null, status: 200 });
+
+  expect((await response).status).toBe(503);
+  expect(signals).toHaveLength(3);
+  expect(signals.every(signal => signal.aborted && signal.reason === deadline.signal.reason)).toBe(true);
+});
+
+function bootstrapQuery<T>(read: () => T) {
+  return { abortSignal: read };
+}
+
+test("LanFlow business bootstrap starts independent reads before the confirmation setting returns", async () => {
+  let finishConfirmation!: (value: { data: number; error: null }) => void;
+  const confirmation = new Promise<{ data: number; error: null }>(resolve => { finishConfirmation = resolve; });
+  const reads: string[] = [];
+  const locationQuery = {
+    select: () => locationQuery,
+    eq: () => locationQuery,
+    order: () => bootstrapQuery(() => {
+      reads.push("locations");
+      return { data: [], error: null };
+    }),
+  };
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/route")>(
+    "src/app/api/lanflow/route.ts",
+    {
+      "@/lib/server/auth": {
+        requireAuth: async () => ({
+          ok: true,
+          auth: { sub: "account", role: "admin", locationIds: [] },
+          supabase: {
+            rpc: (name: string) => bootstrapQuery(() => {
+              reads.push(name);
+              return name === "get_branch_create_confirmation_minutes" ? confirmation : { data: null, error: null };
+            }),
+            from: () => locationQuery,
+          },
+        }),
+      },
+      "@/lib/lanflow/rubber-weight-alert": { parseRubberWeightAlertConfig: () => null },
+    },
+  );
+
+  const result = route.GET(new Request("http://local/api/lanflow") as never);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const startedBeforeConfirmation = [...reads];
+  finishConfirmation({ data: 15, error: null });
+  const response = await result;
+
+  expect(response.status).toBe(200);
+  expect((await response.json()).confirmationMinutes).toBe(15);
+  expect(startedBeforeConfirmation.sort()).toEqual([
+    "get_branch_create_confirmation_minutes", "get_rubber_weight_alert_config", "locations",
+  ]);
+});
+
+for (const status of [0, 502, 503, 504]) test(`LanFlow bootstrap reports upstream location outage (${status}) as retryable`, async () => {
+  const locationQuery = {
+    select: () => locationQuery,
+    eq: () => locationQuery,
+    order: () => bootstrapQuery(() => ({ data: null, status, error: new Error(diagnostic) })),
+  };
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/route")>(
+    "src/app/api/lanflow/route.ts",
+    {
+      "@/lib/server/auth": {
+        requireAuth: async () => ({
+          ok: true, auth: { sub: "account", role: "admin", locationIds: [] },
+          supabase: {
+            rpc: () => bootstrapQuery(() => ({ data: 15, error: null })),
+            from: () => locationQuery,
+          },
+        }),
+      },
+      "@/lib/lanflow/rubber-weight-alert": { parseRubberWeightAlertConfig: () => null },
+    },
+  );
+  const response = await route.GET(new Request("http://local/api/lanflow") as never);
+  expect(response.status).toBe(503);
+  expect(response.headers.get("retry-after")).toBe("3");
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toEqual({ error: "โหลดข้อมูลเริ่มต้นไม่สำเร็จ" });
+});
+
 test("LanFlow bootstrap redacts unexpected location diagnostics", async () => {
   const locationQuery = {
     select: () => locationQuery,
     eq: () => locationQuery,
-    order: async () => ({ data: null, error: new Error(diagnostic) }),
+    order: () => bootstrapQuery(() => ({ data: null, error: new Error(diagnostic) })),
   };
   const supabase = {
-    rpc: async (name: string) => name === "get_branch_create_confirmation_minutes"
+    rpc: (name: string) => bootstrapQuery(() => name === "get_branch_create_confirmation_minutes"
       ? { data: 15, error: null }
-      : { data: null, error: null },
+      : { data: null, error: null }),
     from: () => locationQuery,
   };
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/route")>(
@@ -472,7 +590,8 @@ test("LanFlow bootstrap keeps rejected setting lookups inside its JSON boundary"
             canManageTimePayroll: true,
           },
           supabase: {
-            rpc: async () => { throw new Error(diagnostic); },
+            rpc: () => bootstrapQuery(async () => { throw new Error(diagnostic); }),
+            from: () => { throw new Error("Location lookup could not start"); },
           },
         }),
       },
@@ -505,12 +624,12 @@ test("profile routes preserve delegated rubber-export access", async () => {
   const locationQuery = {
     select: () => locationQuery,
     eq: () => locationQuery,
-    order: async () => ({ data: [], error: null }),
+    order: () => bootstrapQuery(() => ({ data: [], error: null })),
   };
   const supabase = {
-    rpc: async (name: string) => name === "get_branch_create_confirmation_minutes"
+    rpc: (name: string) => bootstrapQuery(() => name === "get_branch_create_confirmation_minutes"
       ? { data: 15, error: null }
-      : { data: { enabled: false }, error: null },
+      : { data: { enabled: false }, error: null }),
     from: () => locationQuery,
   };
   const requireAuth = async () => ({ ok: true as const, auth, supabase });

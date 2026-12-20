@@ -51,10 +51,31 @@ test("login uses the selected country before password authentication and rejects
   expect(sent).toHaveLength(1);
 });
 
+for (const upstream of ["pending", "html"] as const) test(`interactive login reports a retryable error when profile verification returns ${upstream}`, async () => {
+  const { useAuth } = loadSourceModule<typeof import("../src/hooks/use-auth")>("src/hooks/use-auth.ts", {
+    react: { useCallback: (fn: unknown) => fn, useEffect: () => {}, useRef: (current: unknown) => ({ current }), useState: (value: unknown) => [value, () => {}] },
+    "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
+    "@/lib/browser-bootstrap": { bootstrapBrowserApproval: async () => {} },
+    "@/lib/auth-fetch": {
+      authFetch: (_url: string, init: RequestInit) => upstream === "html"
+        ? Promise.resolve(new Response("<html>Temporary failure</html>", { status: 503 }))
+        : new Promise<Response>((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })),
+    },
+    "@/lib/supabase/client": { createSupabaseBrowserClient: () => ({ auth: { signInWithPassword: async () => ({ error: null }) } }) },
+  }, { AbortSignal: { any: AbortSignal.any.bind(AbortSignal), timeout: () => AbortSignal.timeout(30) } });
+  const result = await Promise.race([
+    useAuth().login("0812345678", "password123"),
+    new Promise(resolve => setTimeout(() => resolve("still waiting"), 400)),
+  ]);
+  expect(result).toEqual({ success: false, error: "ระบบยืนยันสิทธิ์ชั่วคราวไม่พร้อมใช้งาน กรุณาลองใหม่" });
+});
+
 function authCheckHarness({ failCacheWrites = false } = {}) {
   const states: unknown[] = [];
   const effects: Array<() => unknown> = [];
   const requests: Array<(response: Response) => void> = [];
+  const requestSignals: Array<AbortSignal | null | undefined> = [];
+  let signOutCalls = 0;
   let sessionEvent!: (event: string, session: { user: { id: string } }) => void;
   const cache = new Map<string, string>();
   const localStorage = {
@@ -81,10 +102,15 @@ function authCheckHarness({ failCacheWrites = false } = {}) {
     "@/lib/connectivity": { isDeviceOnline: () => true },
     "@/lib/browser-bootstrap": { bootstrapBrowserApproval: async () => {} },
     "@/lib/auth-fetch": {
-      authFetch: () => new Promise<Response>((resolve) => requests.push(resolve)),
+      authFetch: (_path: string, init?: RequestInit) => {
+        requestSignals.push(init?.signal);
+        return new Promise<Response>((resolve) => requests.push(resolve));
+      },
       setAuthRecoveryPending: () => {},
     },
     "@/lib/supabase/client": { createSupabaseBrowserClient: () => ({ auth: {
+      signInWithPassword: async () => ({ error: null }),
+      signOut: async () => { signOutCalls += 1; return { error: null }; },
       onAuthStateChange: (callback: typeof sessionEvent) => {
         sessionEvent = callback;
         return { data: { subscription: { unsubscribe: () => {} } } };
@@ -93,12 +119,82 @@ function authCheckHarness({ failCacheWrites = false } = {}) {
   }, { window: { localStorage }, localStorage });
   const profile = (id: string) => Response.json({ profile: { id } });
   const auth = invokeAuthHook();
+  const bootstrap = loadSourceModule<typeof import("../src/lib/lanflow/bootstrap-cache")>(
+    "src/lib/lanflow/bootstrap-cache.ts", {}, { localStorage }
+  );
   return {
-    auth, states, requests, profile, cache,
+    auth, states, requests, requestSignals, profile, cache, bootstrap,
+    signOutCalls: () => signOutCalls,
     start: () => effects[1](),
     event: (event: string, id: string) => sessionEvent(event, { user: { id } }),
   };
 }
+
+test("profile verification from an interactive login cannot restore a signed-out session", async () => {
+  const { auth, states, requests, requestSignals, profile, event, start, cache } = authCheckHarness();
+  start();
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](Response.json({}, { status: 401 }));
+  await expect.poll(() => states[1]).toBe(false);
+
+  const login = auth.login("0812345678", "password123");
+  await expect.poll(() => requests.length).toBe(2);
+  event("SIGNED_OUT", "first");
+  const retry = auth.login("0812345678", "password123");
+  await expect.poll(() => requests.length).toBe(3);
+  requests[1](profile("first"));
+
+  expect((await login).success).toBe(false);
+  expect(requestSignals[1]?.aborted).toBe(true);
+  expect(states[0]).toBeNull();
+  expect(cache.has("lanflow:auth-profile:first")).toBe(false);
+
+  requests[2](profile("second"));
+  expect((await retry).success).toBe(true);
+  expect(states[0]).toEqual({ id: "second" });
+});
+
+test("a late denial from an interactive login cannot sign out the newly switched account", async () => {
+  const { auth, states, requests, profile, event, start, signOutCalls } = authCheckHarness();
+  start();
+  event("INITIAL_SESSION", "first");
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](Response.json({}, { status: 401 }));
+  await expect.poll(() => states[1]).toBe(false);
+
+  const login = auth.login("0812345678", "password123");
+  await expect.poll(() => requests.length).toBe(2);
+  event("SIGNED_IN", "second");
+  await expect.poll(() => requests.length).toBe(3);
+  requests[2](profile("second"));
+  await expect.poll(() => states[0]).toEqual({ id: "second" });
+  requests[1](Response.json({}, { status: 403 }));
+  expect((await login).success).toBe(false);
+  expect(signOutCalls()).toBe(0);
+});
+
+for (const hadSnapshot of [false, true]) test(`sign-out blocks a late bootstrap write ${hadSnapshot ? "after removing a saved snapshot" : "before the first snapshot was saved"}`, async () => {
+  const { states, requests, profile, event, start, cache, bootstrap } = authCheckHarness();
+  const snapshot = {
+    locations: [{ id: "branch-a", code: "A", name: "A", active: true }],
+    profile: { id: "first", name: "A", phone: "", role: "admin" as const, isActive: true, locationIds: ["branch-a"] },
+    selectedLocationId: "branch-a",
+    confirmationMinutes: 15,
+    rubberWeightAlertConfig: { thresholdKg: 10_000, intervalMinutes: 60 },
+  };
+  start();
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](profile("first"));
+  await expect.poll(() => states[2]).toBe("online");
+  const generation = bootstrap.readBootstrapCacheGeneration("first");
+  if (hadSnapshot) bootstrap.writeBootstrapCache("first", snapshot, generation);
+
+  event("SIGNED_OUT", "first");
+  expect(cache.has("lanflow:auth-profile:first")).toBe(false);
+  expect(bootstrap.readBootstrapCache("first")).toBeNull();
+  bootstrap.writeBootstrapCache("first", snapshot, generation);
+  expect(bootstrap.readBootstrapCache("first")).toBeNull();
+});
 
 test("late manual Auth recovery cannot restore a previous account", async () => {
   const { auth, states, requests, profile, event, start } = authCheckHarness();

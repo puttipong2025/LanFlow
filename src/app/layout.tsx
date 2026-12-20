@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "./startup.css";
 import { AuthProvider } from "@/components/AuthProvider";
 import { Toaster } from "sonner";
 import { QueryProvider } from "@/components/QueryProvider";

@@ -63,9 +63,9 @@ const request = (body: unknown) => new Request("http://localhost/", { method: "P
 test("online bootstrap carries each branch's saved coupon setting into the print context", async () => {
   const rows = [true, false].map((enabled, index) => ({ id: `branch-${index}`, name: `สาขา ${index}`, code: `B${index}`, is_active: true, show_fsc_coupon: enabled, fsc_coupon_revision: 3 }));
   expect(locationFscSettings(rows[0])).toEqual({ enabled: true, revision: 3 });
-  const query = { select: () => query, eq: () => query, order: async () => ({ data: rows, error: null }) };
+  const query = { select: () => query, eq: () => query, order: () => query, abortSignal: async () => ({ data: rows, error: null }) };
   const api = loadSourceModule<typeof import("../src/app/api/lanflow/route")>("src/app/api/lanflow/route.ts", {
-    "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: "owner", role: "admin", locationIds: rows.map(row => row.id) }, supabase: { from: () => query, rpc: async (name: string) => ({ data: name === "get_branch_create_confirmation_minutes" ? 60 : {}, error: null }) } }) },
+    "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: "owner", role: "admin", locationIds: rows.map(row => row.id) }, supabase: { from: () => query, rpc: (name: string) => ({ abortSignal: async () => ({ data: name === "get_branch_create_confirmation_minutes" ? 60 : {}, error: null }) }) } }) },
     "@/lib/lanflow/rubber-weight-alert": { parseRubberWeightAlertConfig: () => ({}) },
   });
   const response = await api.GET(new Request("http://localhost/api/lanflow") as never);

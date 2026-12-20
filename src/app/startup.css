@@ -1,0 +1,44 @@
+.startup-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: max(1.5rem, env(safe-area-inset-top)) max(1.5rem, env(safe-area-inset-right)) max(1.5rem, env(safe-area-inset-bottom)) max(1.5rem, env(safe-area-inset-left));
+  background: #edf3f0;
+  color: #2f7d5c;
+}
+
+.startup-screen__brand { display: grid; justify-items: center; text-align: center; }
+.startup-screen__emblem {
+  display: grid;
+  place-items: center;
+  width: 6rem;
+  height: 6rem;
+  border: 1px solid #d7e5df;
+  border-radius: 1.75rem;
+  background: #f9faf9;
+}
+.startup-screen__leaf { width: 4.5rem; height: 4.5rem; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.startup-screen__outline, .startup-screen__vein { stroke-dasharray: 1; stroke-dashoffset: 1; animation: startup-draw 800ms ease-out forwards; }
+.startup-screen__vein { animation-delay: 250ms; }
+.startup-screen__wordmark { margin-top: 1.5rem; animation: startup-reveal 450ms 200ms ease-out both; }
+.startup-screen__status { display: grid; justify-items: center; gap: 0.75rem; margin-top: 2.5rem; animation: startup-reveal 350ms 350ms ease-out both; }
+.startup-screen__dots { display: flex; align-items: center; gap: 0.375rem; height: 0.75rem; }
+.startup-screen__dots i { width: 0.375rem; height: 0.375rem; border-radius: 50%; background: currentColor; animation: startup-dot 1200ms ease-in-out infinite; }
+.startup-screen__dots i:nth-child(2) { animation-delay: 150ms; }
+.startup-screen__dots i:nth-child(3) { animation-delay: 300ms; }
+.startup-screen--leaving { pointer-events: none; animation: startup-exit 180ms ease-out forwards; }
+.startup-screen--leaving *, .startup-screen--leaving .startup-screen__dots i { animation-play-state: paused; }
+
+@keyframes startup-draw { to { stroke-dashoffset: 0; } }
+@keyframes startup-reveal { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes startup-dot { 0%, 60%, 100% { opacity: 0.35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+@keyframes startup-exit { to { opacity: 0; visibility: hidden; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .startup-screen *, .startup-screen .startup-screen__dots i { animation: none; }
+  .startup-screen__outline, .startup-screen__vein { stroke-dashoffset: 0; }
+  .startup-screen--leaving { animation-duration: 1ms; }
+}

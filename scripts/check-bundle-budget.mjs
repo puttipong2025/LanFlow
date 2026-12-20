@@ -14,7 +14,8 @@ const buildManifest = JSON.parse(
 const appBuildManifest = JSON.parse(
   await readFile(resolve(distDirectory, "app-build-manifest.json"), "utf8"),
 );
-const budgetBytes = 320 * 1024;
+// Branded startup and its authentication/bootstrap handoff use the approved 321 kB limit.
+const budgetBytes = 321 * 1024;
 const [routeBytes, firstLoadBytes] = await getJsPageSizeInKb(
   "app",
   "/",
@@ -70,12 +71,12 @@ const timePayrollSize = timePayrollChunks.reduce(
 const kilobytes = (bytes) => `${(bytes / 1024).toFixed(1)} kB`;
 
 console.log(
-  `Bundle budget: / route ${kilobytes(routeBytes)}, first load ${kilobytes(firstLoadBytes)} / 320.0 kB.`,
+  `Bundle budget: / route ${kilobytes(routeBytes)}, first load ${kilobytes(firstLoadBytes)} / ${kilobytes(budgetBytes)}.`,
 );
 
 if (firstLoadBytes > budgetBytes) {
   throw new Error(
-    `First Load JS for / exceeds the 320 kB budget by ${kilobytes(firstLoadBytes - budgetBytes)}.`,
+    `First Load JS for / exceeds the ${kilobytes(budgetBytes)} budget by ${kilobytes(firstLoadBytes - budgetBytes)}.`,
   );
 }
 

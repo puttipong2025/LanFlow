@@ -3,60 +3,54 @@
 import { useAuthContext } from "@/components/AuthProvider";
 import { LanFlowApp } from "@/components/LanFlowApp";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { Loader2 } from "lucide-react";
+import { StartupScreen } from "@/components/lanflow/StartupScreen";
+import { useOnlineStatus } from "@/hooks/useOnlineStatus";
+import { profileAccessKey } from "@/lib/permissions";
 import { cacheAuthenticatedAppShell } from "@/lib/pwa-app-shell";
 
 const AuthRecoveryDialog = dynamic(() => import("@/components/AuthRecoveryDialog"), { ssr: false });
 
 export default function Home() {
-  const { isAuthenticated, isLoading, mode, refreshProfile } = useAuthContext();
+  const { isAuthenticated, isLoading, mode, refreshProfile, profile } = useAuthContext();
   const router = useRouter();
+  const online = useOnlineStatus();
+  const identity = profileAccessKey(profile);
+  const [readyIdentity, setReadyIdentity] = useState<string | null>(null);
+  const appReady = identity !== null && readyIdentity === identity;
+  const handleReadyChange = useCallback((ready: boolean) => {
+    setReadyIdentity(ready ? identity : null);
+  }, [identity]);
 
   useEffect(() => {
-    if (isLoading) return;
-    if (isAuthenticated) {
-      void cacheAuthenticatedAppShell();
+    if (isLoading || !isAuthenticated) {
+      setReadyIdentity(null);
       return;
     }
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      // Prevent hard navigation to /login which causes dinosaur page
-      return;
-    }
-    router.replace("/login");
-  }, [isLoading, isAuthenticated, router]);
+    void cacheAuthenticatedAppShell();
+  }, [isLoading, isAuthenticated]);
 
-  if (isLoading) {
-    return (
-      <div style={{
-        minHeight: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        color: "#2f6b4f"
-      }}>
-        <Loader2 className="animate-spin" size={40} />
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated && online) router.replace("/login");
+  }, [isLoading, isAuthenticated, online, router]);
 
-  if (!isAuthenticated) {
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      return (
+  const signedOutOffline = !isLoading && !isAuthenticated && !online;
+  const starting = isLoading || (!isAuthenticated && !signedOutOffline) || (isAuthenticated && !appReady);
+
+  return (
+    <>
+      <StartupScreen active={starting} />
+      {signedOutOffline && (
         <div className="flex min-h-screen flex-col items-center justify-center bg-gray-50 p-4 text-center">
           <h1 className="mb-4 text-2xl font-bold text-gray-800">ออฟไลน์และออกจากระบบแล้ว</h1>
           <p className="text-gray-600">กรุณาเชื่อมต่ออินเทอร์เน็ตเพื่อเข้าสู่ระบบใหม่</p>
         </div>
-      );
-    }
-    return null;
-  }
-
-  return (
-    <>
-      <LanFlowApp />
-      {mode === "reconnecting" && (
+      )}
+      {!isLoading && isAuthenticated && <div inert={!appReady} aria-hidden={!appReady || undefined}>
+        <LanFlowApp key={identity} onReadyChange={handleReadyChange} />
+      </div>}
+      {isAuthenticated && mode === "reconnecting" && (
         <AuthRecoveryDialog onReconnect={refreshProfile} />
       )}
     </>

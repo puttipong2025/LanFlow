@@ -1,4 +1,6 @@
 import type { Location, Profile } from "@/types";
+import { bootstrapCacheKey, invalidateBootstrapSnapshot, readBootstrapCacheGeneration } from "@/lib/lanflow/bootstrap-snapshot";
+import { profileAccessKey } from "@/lib/permissions";
 import { DEFAULT_PURCHASE_UI, parsePurchaseUi } from "@/lib/lanflow/purchase-ui";
 import { rememberPurchaseUi, latestPurchaseUi, clearPurchaseUiCache } from "@/lib/lanflow/purchase-ui-cache";
 import { rememberKipSettings, latestKipSettings, clearKipSettingsCache } from "@/lib/currency/settings-cache";
@@ -19,6 +21,8 @@ type BootstrapCacheData = {
   confirmationMinutes: number;
   rubberWeightAlertConfig: RubberWeightAlertConfig;
 };
+
+export { invalidateBootstrapSnapshot, readBootstrapCacheGeneration } from "@/lib/lanflow/bootstrap-snapshot";
 
 function lastLocationPreferenceKey(userId: string) {
   return `lanflow:last-location:${userId}`;
@@ -59,25 +63,28 @@ export function resolveSelectedLocationId(
   return preferredLocation?.id ?? primaryLocation?.id ?? accessibleLocations[0]?.id ?? "";
 }
 
-export function writeBootstrapCache(userId: string, data: BootstrapCacheData) {
+export function writeBootstrapCache(userId: string, data: BootstrapCacheData, generation: string | null = null) {
   try {
+    if (generation !== readBootstrapCacheGeneration(userId)) return;
     for (const location of data.locations) {
       if (location.purchaseUi) rememberPurchaseUi(userId, location.id, location.purchaseUi);
       if (location.kipSettings) rememberKipSettings(userId, location.id, location.kipSettings);
       if (location.fscSettings) rememberFscSettings(userId, location.id, location.fscSettings);
     }
-    localStorage.setItem(`lanflow_bootstrap_cache:${userId}`, JSON.stringify(data));
+    localStorage.setItem(bootstrapCacheKey(userId), JSON.stringify({ ...data, generation }));
   } catch { /* skip */ }
 }
 
-export function readBootstrapCache(userId: string): BootstrapCacheData | null {
+export function readBootstrapCache(userId: string, expectedAccess?: string | null): BootstrapCacheData | null {
   try {
-    const raw = localStorage.getItem(`lanflow_bootstrap_cache:${userId}`);
+    const raw = localStorage.getItem(bootstrapCacheKey(userId));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
+    if ((parsed?.generation ?? null) !== readBootstrapCacheGeneration(userId)) return null;
     
     // Strict validation
     if (!parsed.profile || parsed.profile.id !== userId) return null;
+    if (expectedAccess && profileAccessKey(parsed.profile) !== expectedAccess) return null;
     if (!Array.isArray(parsed.locations) || parsed.locations.length === 0) return null;
     
     // Only keep locations the user has access to
@@ -116,13 +123,14 @@ export function clearBusinessBootstrapCache(userId: string) {
   clearPurchaseUiCache(userId);
   clearKipSettingsCache(userId);
   clearFscSettingsCache(userId);
+  invalidateBootstrapSnapshot(userId);
   try {
-    localStorage.removeItem(`lanflow_bootstrap_cache:${userId}`);
     localStorage.removeItem(lastLocationPreferenceKey(userId));
   } catch { /* skip */ }
 }
 
 export function updateBootstrapProfileName(userId: string, name: string) {
+  const generation = readBootstrapCacheGeneration(userId);
   const cached = readBootstrapCache(userId);
-  if (cached) writeBootstrapCache(userId, { ...cached, profile: { ...cached.profile, name } });
+  if (cached) writeBootstrapCache(userId, { ...cached, profile: { ...cached.profile, name } }, generation);
 }

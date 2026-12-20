@@ -7,10 +7,13 @@ import { isDeviceOnline } from "@/lib/connectivity";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { authFetch, setAuthRecoveryPending } from "@/lib/auth-fetch";
 import { bootstrapBrowserApproval } from "@/lib/browser-bootstrap";
+import { BOOTSTRAP_CACHE_PREFIX, invalidateBootstrapSnapshot } from "@/lib/lanflow/bootstrap-snapshot";
 import { OFFLINE_AUTH_MAX_AGE_MS } from "@/lib/offline-auth-policy";
 import { normalizePhoneToE164, type PhoneCountry } from "@/lib/phone";
 
 const LAST_USER_KEY = "lanflow:last-auth-user";
+const PROFILE_CACHE_PREFIX = "lanflow:auth-profile:";
+const AUTH_UNAVAILABLE_MESSAGE = "ระบบยืนยันสิทธิ์ชั่วคราวไม่พร้อมใช้งาน กรุณาลองใหม่";
 
 type CachedProfile = {
   profile: Profile;
@@ -31,7 +34,7 @@ export type AuthState = {
 };
 
 function profileCacheKey(userId: string) {
-  return `lanflow:auth-profile:${userId}`;
+  return PROFILE_CACHE_PREFIX + userId;
 }
 
 function readCachedProfile(): CachedProfile | null {
@@ -60,23 +63,36 @@ function cacheProfile(profile: Profile, validatedAt = new Date().toISOString()) 
   } catch { /* Browser storage is optional while online. */ }
 }
 
-export function clearOfflineAuthCache() {
+function clearOfflineAuthCache(ownerId: string | null) {
   if (typeof window === "undefined") return;
+  const owners = new Set([ownerId]);
   try {
+    owners.add(localStorage.getItem(LAST_USER_KEY));
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
-      if (key && (key.startsWith('lanflow_bootstrap_cache:') || key.startsWith('lanflow:auth-profile:'))) {
+      if (key?.startsWith(PROFILE_CACHE_PREFIX)) {
+        owners.add(key.slice(PROFILE_CACHE_PREFIX.length));
         localStorage.removeItem(key);
+      } else if (key?.startsWith(BOOTSTRAP_CACHE_PREFIX)) {
+        owners.add(key.slice(BOOTSTRAP_CACHE_PREFIX.length));
       }
     }
     localStorage.removeItem(LAST_USER_KEY);
   } catch { /* skip */ }
+  for (const owner of owners) if (owner) invalidateBootstrapSnapshot(owner);
 }
 
 function isOfflineCacheValid(cache: CachedProfile | null) {
   if (!cache) return false;
   const validatedAt = new Date(cache.validatedAt).getTime();
   return Number.isFinite(validatedAt) && Date.now() - validatedAt <= OFFLINE_AUTH_MAX_AGE_MS;
+}
+
+function fetchAuthProfile(signal: AbortSignal) {
+  return authFetch("/api/auth/me", {
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+  });
 }
 
 export function useAuth(): AuthState {
@@ -89,17 +105,19 @@ export function useAuth(): AuthState {
   const currentProfile = useRef<Profile | null>(null);
   const browserUserId = useRef<string | null>(null);
   const waitingForAuth = useRef(false);
+  const loginAttempt = useRef<AbortController | null>(null);
   const refresh = useRef<{ controller: AbortController; promise: Promise<boolean> } | null>(null);
   const setCurrentProfile = useCallback((value: Profile | null) => {
     currentProfile.current = value;
     setProfile(value);
   }, []);
   const resetSession = useCallback(() => {
+    loginAttempt.current?.abort();
     refresh.current?.controller.abort();
     refresh.current = null;
     waitingForAuth.current = false;
     setAuthRecoveryPending(false);
-    clearOfflineAuthCache();
+    clearOfflineAuthCache(currentProfile.current?.id ?? browserUserId.current);
     setCurrentProfile(null);
     setMode("signed_out");
   }, [setCurrentProfile]);
@@ -137,12 +155,9 @@ export function useAuth(): AuthState {
 
     const promise = (async () => {
       try {
-        await bootstrapBrowserApproval();
+        await bootstrapBrowserApproval("bootstrap", controller.signal);
         controller.signal.throwIfAborted();
-        const response = await authFetch("/api/auth/me", {
-          cache: "no-store",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-        });
+        const response = await fetchAuthProfile(controller.signal);
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) {
             const failure = await response.json().catch(() => ({}));
@@ -218,8 +233,8 @@ export function useAuth(): AuthState {
 
     const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT") {
-        browserUserId.current = null;
         resetSession();
+        browserUserId.current = null;
         return;
       }
       const nextUser = session?.user.id;
@@ -241,6 +256,7 @@ export function useAuth(): AuthState {
 
     return () => {
       active = false;
+      loginAttempt.current?.abort();
       refresh.current?.controller.abort();
       refresh.current = null;
       setAuthRecoveryPending(false);
@@ -261,6 +277,10 @@ export function useAuth(): AuthState {
   }, [applyOfflineCache, checkProfile, online, resetSession]);
 
   const login = useCallback(async (rawPhone: string, password: string, country: PhoneCountry = "TH") => {
+    loginAttempt.current?.abort();
+    const controller = new AbortController();
+    loginAttempt.current = controller;
+    const { signal } = controller;
     try {
       const supabase = createSupabaseBrowserClient();
       
@@ -270,6 +290,7 @@ export function useAuth(): AuthState {
         phone: phoneE164,
         password,
       });
+      signal.throwIfAborted();
 
       if (authError) {
         return {
@@ -278,33 +299,32 @@ export function useAuth(): AuthState {
         };
       }
 
-      await bootstrapBrowserApproval();
-      const response = await authFetch("/api/auth/me", {
-        cache: "no-store",
-        credentials: "same-origin"
-      });
-      const data = await response.json();
+      await bootstrapBrowserApproval("bootstrap", signal);
+      signal.throwIfAborted();
+      const response = await fetchAuthProfile(signal);
+      const data = await response.json().catch(() => null);
+      signal.throwIfAborted();
 
       if (!response.ok) {
-        if (data.errorCode === "OTP_REQUIRED") {
+        if (data?.errorCode === "OTP_REQUIRED") {
           resetSession();
           setOtpRequired(true);
           return { success: false };
         }
         if (response.status === 401 || response.status === 403) {
-          const supabase = createSupabaseBrowserClient();
           await supabase.auth.signOut();
         }
         return {
           success: false,
-          error: data.error || (
+          error: data?.error || (
             response.status >= 500
-              ? "ระบบยืนยันสิทธิ์ชั่วคราวไม่พร้อมใช้งาน กรุณาลองใหม่"
+              ? AUTH_UNAVAILABLE_MESSAGE
               : "บัญชีไม่มีสิทธิ์เข้าใช้งาน"
           )
         };
       }
 
+      if (!data?.profile?.id) return { success: false, error: AUTH_UNAVAILABLE_MESSAGE };
       cacheProfile(data.profile);
       setOtpRequired(false);
       waitingForAuth.current = false;
@@ -313,10 +333,13 @@ export function useAuth(): AuthState {
       setMode("online");
       return { success: true };
     } catch (error) {
+      if (signal.aborted) return { success: false };
       return {
         success: false,
-        error: error instanceof Error ? error.message : "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้"
+        error: error instanceof Error && error.name !== "TimeoutError" ? error.message : AUTH_UNAVAILABLE_MESSAGE,
       };
+    } finally {
+      if (loginAttempt.current === controller) loginAttempt.current = null;
     }
   }, [resetSession, setCurrentProfile]);
 

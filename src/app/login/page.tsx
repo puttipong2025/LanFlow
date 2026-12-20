@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useAuthContext } from "@/components/AuthProvider";
 import { BrowserApprovalWaiting } from "@/components/lanflow/BrowserApprovalWaiting";
+import { StartupScreen } from "@/components/lanflow/StartupScreen";
 import { PhoneCountrySelect } from "@/components/shared/PhoneCountrySelect";
 import type { PhoneCountry } from "@/lib/phone";
 import { Eye, EyeOff, Leaf, Loader2, LogIn, Phone, Lock } from "lucide-react";
@@ -24,15 +25,7 @@ export default function LoginPage() {
 
   if (otpRequired) return <BrowserApprovalWaiting />;
 
-  if (isAuthenticated) {
-    return (
-      <div className="login-page">
-        <div className="login-loader">
-          <Loader2 className="animate-spin" size={40} />
-        </div>
-      </div>
-    );
-  }
+  if (authLoading || isAuthenticated) return <StartupScreen />;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -73,7 +66,7 @@ export default function LoginPage() {
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="login-form">
-          <PhoneCountrySelect id="login-phone-country" value={country} onChange={setCountry} disabled={isSubmitting || authLoading} />
+          <PhoneCountrySelect id="login-phone-country" value={country} onChange={setCountry} disabled={isSubmitting} />
           {/* Phone Input */}
           <div className="login-field">
             <label htmlFor="phone" className="login-label">
@@ -90,7 +83,7 @@ export default function LoginPage() {
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 className="login-input"
-                disabled={isSubmitting || authLoading}
+                disabled={isSubmitting}
               />
             </div>
           </div>
@@ -110,12 +103,11 @@ export default function LoginPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="login-input login-input-password"
-                disabled={isSubmitting || authLoading}
+                disabled={isSubmitting}
               />
               <button
                 type="button"
                 className="login-eye-btn"
-                disabled={authLoading}
                 onClick={() => setShowPassword(!showPassword)}
               >
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -135,17 +127,12 @@ export default function LoginPage() {
           <button
             type="submit"
             className="login-submit bg-commit"
-            disabled={isSubmitting || authLoading}
+            disabled={isSubmitting}
           >
             {isSubmitting ? (
               <>
                 <Loader2 size={18} className="animate-spin" />
                 กำลังดำเนินการ...
-              </>
-            ) : authLoading ? (
-              <>
-                <Loader2 size={18} className="animate-spin" />
-                กำลังตรวจสอบสถานะ...
               </>
             ) : (
               <>
@@ -169,13 +156,6 @@ export default function LoginPage() {
           justify-content: center;
           padding: 0.75rem;
           background: #f9faf9;
-        }
-
-        .login-loader {
-          color: #2f7d5c;
-          display: flex;
-          align-items: center;
-          justify-content: center;
         }
 
         .login-card {

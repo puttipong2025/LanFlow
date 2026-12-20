@@ -25,6 +25,17 @@ export function deriveEffectiveCapabilities(profile: CapabilityProfile | null | 
   };
 }
 
+export function profileAccessKey(profile: Profile | null | undefined) {
+  if (!profile) return null;
+  return JSON.stringify([
+    profile.id,
+    profile.role,
+    profile.primaryLocationId ?? null,
+    [...new Set(profile.locationIds)].sort(),
+    deriveEffectiveCapabilities(profile),
+  ]);
+}
+
 export function canManageSystemFeatures(profile: Profile | null | undefined) {
   return deriveEffectiveCapabilities(profile).canManageSystem;
 }
