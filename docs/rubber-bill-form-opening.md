@@ -1,5 +1,9 @@
 # Rubber Bill form opening
 
+## Edit loading feedback — 2026-12-20
+
+Clicking Edit immediately shows the existing toast loading indicator, “กำลังโหลดบิล...”, while pending submissions and the latest bill policy are checked. The indicator is dismissed in `finally` on success, a blocked action, or failure. The edit form still opens only after the existing checks succeed. This reversible feedback change does not require an ADR or new domain terminology.
+
 ## Verified regression — 2026-10-27
 
 The production Add Rubber Bill button waited for `refreshPolicyBeforeOpeningBill()` before showing the form. Commit `b6f48a6` introduced this wait on 2026-10-14 to refresh policy after automatic price-allowance resets.

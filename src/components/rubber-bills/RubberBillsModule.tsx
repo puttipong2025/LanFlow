@@ -324,18 +324,17 @@ export function RubberBillsModule({
   }
 
   async function openEdit(bill: RubberBill) {
-    const blockReason = getActionBlockReason(bill)
-      ?? await getPendingSubmissionBlockReason(bill);
-    if (blockReason) {
-      toast.error(blockReason);
-      return;
-    }
-    if (!(await refreshPolicyBeforeOpeningBill())) return;
-    setOcrReviewItem(null);
-    setEditingBill(bill.id.startsWith("approval:")
-      ? { ...bill, id: bill.clientTempId, serverBillNo: undefined, revisionNo: 0 }
-      : bill);
-    setModalOpen(true);
+    const loadingToast = toast.loading("กำลังโหลดบิล...");
+    try {
+      const blockReason = getActionBlockReason(bill) ?? await getPendingSubmissionBlockReason(bill);
+      if (blockReason) { toast.error(blockReason); return; }
+      if (!(await refreshPolicyBeforeOpeningBill())) return;
+      setOcrReviewItem(null);
+      setEditingBill(bill.id.startsWith("approval:")
+        ? { ...bill, id: bill.clientTempId, serverBillNo: undefined, revisionNo: 0 }
+        : bill);
+      setModalOpen(true);
+    } finally { toast.dismiss(loadingToast); }
   }
 
   function openView(bill: RubberBill) {

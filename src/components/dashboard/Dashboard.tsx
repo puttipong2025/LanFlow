@@ -11,7 +11,6 @@ import type {
   DashboardSummary,
 } from "@/types/dashboard";
 import { formatCurrency, formatNumber } from "@/lib/format";
-import { formatKip } from "@/lib/currency/payment";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
 import {
   useDashboardMoneyHistory,
@@ -41,6 +40,10 @@ function formatOccurredAt(value: string) {
     timeStyle: "short",
     timeZone: "Asia/Bangkok",
   }).format(new Date(value));
+}
+
+function formatCashAmount(value: number, currency: "บาท" | "กีบ") {
+  return `(${currency}) ${value.toLocaleString("th-TH", { maximumFractionDigits: 0 })}`;
 }
 
 function pricePerKg(value: number | null) {
@@ -511,11 +514,11 @@ export function Dashboard({
               summary.netCashFlow < 0 ? "text-danger" : "text-leaf"
             }`}
           >
-            {formatCurrency(summary.netCashFlow)}
+            {formatCashAmount(summary.netCashFlow, "บาท")}
           </p>
-          {(selectedLocation.kipSettings?.visible || summary.netCashFlowKip) ? <p className="mt-2 text-pretty text-2xl font-bold tabular-nums">{formatKip(summary.netCashFlowKip ?? 0)}</p> : null}
+          {(selectedLocation.kipSettings?.visible || summary.netCashFlowKip) ? <p className={cn("mt-2 text-pretty text-2xl font-bold tabular-nums", (summary.netCashFlowKip ?? 0) < 0 ? "text-danger" : "text-leaf")}>{formatCashAmount(summary.netCashFlowKip ?? 0, "กีบ")}</p> : null}
           <p className="mt-1 text-pretty text-sm text-ink/60">
-            วันนี้ · รับ {formatCurrency(summary.cashToday.income)} · จ่ายจริง {formatCurrency(summary.cashToday.expense)} · สุทธิ {formatCurrency(summary.cashToday.net)}
+            วันนี้ · รับ {formatCashAmount(summary.cashToday.income, "บาท")} · จ่ายจริง {formatCashAmount(summary.cashToday.expense, "บาท")} · สุทธิ {formatCashAmount(summary.cashToday.net, "บาท")}
           </p>
         </section>
 
