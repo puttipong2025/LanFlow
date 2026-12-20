@@ -19,6 +19,10 @@
 
 ## ผลตรวจในเครื่อง
 
+ติดตาม deploy `4c1f4d3a`: Vercel ไม่มี Chromium จึงต้องให้ `blocking-edit-ui.spec.ts` อยู่ใน `playwright.ui-smoke.config.ts` ที่ CI ติดตั้งเบราว์เซอร์ให้ ไม่รวมใน `isolated` ซึ่ง Vercel เรียกผ่าน `deploy:check` ส่วน business และ sale-detail tests ยังคงอยู่ใน `isolated`
+
+หลังจัดชุดทดสอบใหม่ UI smoke เฉพาะตัวโหลดผ่าน 12 ข้อ และ `npm run verify` เต็มชุดผ่าน: isolated 2,734 ข้อ/ข้ามเดิม 2 ข้อ, production build, Service Worker และ bundle budget 319.6/320 kB โดย CI ของ `4c1f4d3a` ผ่านทั้ง web-gate และ database-gate อยู่แล้ว
+
 - ชุดทดสอบหลัง scrutiny รอบสี่ผ่าน 329 ข้อ รวมกรณีข้อผิดพลาดระหว่างเปิดหน้าต่าง/อ่านข้อมูล ข้อความหัวหน้าต่าง และข้อมูลที่พร้อมอยู่แล้ว โดยรอบสี่ไม่พบข้อบกพร่องเพิ่ม รายละเอียดใน `docs/blocking-edit-scrutiny-round4-20261220.md`
 - TypeScript, ESLint ของไฟล์ที่แก้, source-size และ `git diff --check` ผ่าน
 - การทดสอบเบราว์เซอร์นี้แยกตรวจตัวโหลดร่วม ไม่ใช่การทดสอบครบทุกหน้าของแอปกับฐานข้อมูลจริง งานยังไม่ commit หรือ deploy
