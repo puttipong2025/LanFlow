@@ -55,13 +55,13 @@ export function HeaderApprovalActions({ profile, locations, locationId, online }
               : online ? accessibleLabel : `${label}ใช้ได้เมื่อออนไลน์เท่านั้น`}
             className="focus-ring inline-flex w-auto shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-settings px-2 py-1 text-sm font-semibold text-white hover:bg-settings/90 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
-            <span aria-hidden="true">⚙️ {emoji}</span>
-            <span>{shortLabel}</span>
             {pending > 0 && (
               <span aria-hidden="true" className="min-w-5 rounded-full bg-amber px-1.5 py-0.5 text-center text-[10px] font-extrabold leading-none text-white">
                 {pending > 99 ? "99+" : pending}
               </span>
             )}
+            <span aria-hidden="true">⚙️ {emoji}</span>
+            <span>{shortLabel}</span>
           </button>
         );
       })}
