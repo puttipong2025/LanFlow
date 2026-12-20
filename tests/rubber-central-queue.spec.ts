@@ -209,6 +209,7 @@ function queueStatusHarness(data: QueuePage, fetch: (url: string, init?: Request
   let nextState = 0, nextRef = 0, mounted = false;
   const { RubberCentralQueueStatus } = loadSourceModule<typeof import("../src/components/rubber-bills/RubberCentralQueueStatus")>(
     "src/components/rubber-bills/RubberCentralQueueStatus.tsx", purchaseContextDependencies({
+      "@/lib/run-blocking-edit": { runBlockingEdit: (action: (signal: AbortSignal) => Promise<unknown>) => action(new AbortController().signal) },
       "@/lib/auth-fetch": { authFetch: fetch },
       react: {
         useState: (initial: unknown) => {

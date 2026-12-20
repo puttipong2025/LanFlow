@@ -2,6 +2,8 @@ import { IncomeExpenseOfflineHistory } from "./IncomeExpenseOfflineHistory";
 import { persistIncomeExpenseSubmissions } from "@/lib/income-expense/persist-submissions";
 import { ArrowRightLeft, ExternalLink, Eye, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { runBlockingEdit } from "@/lib/run-blocking-edit";
+import { parseSaleDetailResponse } from "@/lib/income-expense/sale-detail-response";
 import { useEffect, useRef, useState } from "react";
 import { formatCurrency } from "@/lib/format";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
@@ -166,26 +168,20 @@ export function IncomeExpenseModule({
     setModalOpen(true);
   }
 
-  async function loadSaleBillDetails(transaction: IncomeExpense) {
+  async function loadSaleBillDetails(transaction: IncomeExpense, signal?: AbortSignal) {
     if (transaction.billOption !== "บิลขาย" || transaction.saleLines) return transaction;
-    const response = await authFetch(`/api/lanflow/income-expense/${transaction.id}`);
+    const response = await authFetch(`/api/lanflow/income-expense/${transaction.id}`, { signal });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(data.error ?? "โหลดรายการบิลขายไม่สำเร็จ");
+      throw new Error(typeof data?.error === "string" ? data.error : "โหลดรายการบิลขายไม่สำเร็จ");
     }
+    const detail = parseSaleDetailResponse(data, transaction);
+    if (!detail) throw new Error("รูปแบบรายละเอียดบิลขายไม่ถูกต้อง กรุณาลองใหม่");
     return {
       ...transaction,
-      title: data.title ?? transaction.title,
-      cost: typeof data.cost === "number" ? data.cost : transaction.cost,
-      serverBillNo: data.serverBillNo ?? transaction.serverBillNo,
-      number: data.serverBillNo ?? transaction.number,
-      txDate: data.txDate ?? transaction.txDate,
-      createdByName: data.createdByName ?? transaction.createdByName,
-      revisionNo: Number.isInteger(data.revisionNo) ? data.revisionNo : transaction.revisionNo,
-      reportLockNo: data.reportLockNo ?? transaction.reportLockNo,
-      saleLineCount: data.saleLineCount,
-      saleLines: data.saleLines,
-      currencyPayment: data.currencyPayment ?? transaction.currencyPayment,
+      ...detail,
+      number: detail.serverBillNo,
+      currencyPayment: detail.currencyPayment ?? transaction.currencyPayment,
     } satisfies IncomeExpense;
   }
 
@@ -206,7 +202,8 @@ export function IncomeExpenseModule({
     }
     try {
       if (transaction.currencyPayment?.kind === "exchange") { setEditingTransaction(transaction); setExchange(transaction); return; }
-      const detailedTransaction = await loadSaleBillDetails(transaction);
+      const detailedTransaction = transaction.billOption === "บิลขาย" && !transaction.saleLines
+        ? await runBlockingEdit(signal => loadSaleBillDetails(transaction, signal)) : transaction;
       if (cashCreateContextRef.current !== cashCreateContext) return;
       setSaveError(null);
       setModalType(detailedTransaction.type);

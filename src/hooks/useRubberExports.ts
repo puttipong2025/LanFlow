@@ -249,7 +249,8 @@ export function useRubberExports(
     setDeletionRefreshing(false);
   }
 
-  const loadAvailableBills = useCallback(async (mode: "create" | "edit", exportId?: string) => {
+  const loadAvailableBills = useCallback(async (mode: "create" | "edit", exportId?: string, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     const key = `${locationId}:${mode}:${exportId ?? "new"}`;
     const cached = optionsCache.current.get(key);
     if (cached) {
@@ -259,15 +260,16 @@ export function useRubberExports(
     optionsController.current?.abort();
     const controller = new AbortController();
     optionsController.current = controller;
+    const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     setOptionsLoading(true);
     try {
       const response = await authFetch(
         `/api/lanflow/rubber-exports/options?locationId=${encodeURIComponent(locationId)}`,
-        { cache: "no-store", signal: controller.signal },
+        { cache: "no-store", signal: requestSignal },
       );
       await assertApiResponse(response);
       const body = await response.json() as { availableBills: RubberExportAvailableBill[] };
-      if (controller.signal.aborted || locationIdRef.current !== locationId) return [];
+      if (requestSignal.aborted || locationIdRef.current !== locationId) return [];
       optionsCache.current.set(key, body.availableBills);
       setAvailableBills(body.availableBills);
       return body.availableBills;

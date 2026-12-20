@@ -25,6 +25,7 @@ import { TablePageSizeSelect } from "@/components/shared/TablePagination";
 import { DeletionAuditTable } from "@/components/shared/DeletionAuditTable";
 import type { RequestBranchCreate } from "@/hooks/useBranchCreateGuard";
 import { isDeviceOnline } from "@/lib/connectivity";
+import { runBlockingEdit } from "@/lib/run-blocking-edit";
 type DetailTarget = Pick<RubberExportSummary, "id" | "exportNo">;
 function editableBills(
   details: RubberExportDetails,
@@ -274,14 +275,13 @@ export function RubberExportsModule({
       deleteLocksRef.current.delete(row.id); if (request === deleteRequestVersion.current) setDeleting(false);
     }
   }
-
   async function startEdit(row: RubberExportSummary) {
     if (row.status !== "draft" || !online) return;
     try {
-      const [nextDetails] = await Promise.all([
-        details?.id === row.id ? Promise.resolve(details) : api.details(row.id),
-        api.loadAvailableBills("edit", row.id),
-      ]);
+      const [nextDetails] = await runBlockingEdit(signal => Promise.all([
+        details?.id === row.id ? Promise.resolve(details) : api.details(row.id, signal),
+        api.loadAvailableBills("edit", row.id, signal),
+      ]));
       setEditing(nextDetails);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "โหลดรายการสำหรับแก้ไม่สำเร็จ");

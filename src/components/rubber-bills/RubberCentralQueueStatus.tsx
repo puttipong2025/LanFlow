@@ -15,6 +15,7 @@ import { RUBBER_QUEUE_ENDPOINT, isCentralRubberEvent, runRubberCentralQueue } fr
 import { rubberBillFromSyncEvent } from "@/lib/rubber-bills/local-feed";
 import type { RubberBill } from "@/types";
 import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
+import { runBlockingEdit } from "@/lib/run-blocking-edit";
 
 type Page = { rows: RubberQueueRow[]; counts: { pending: number; attention: number; revision?: string } };
 const actions = { create: "สร้างบิล", update: "แก้ไขบิล", delete: "ลบบิล", approve: "อนุมัติคำขอ", cancel: "ลบคำขออนุมัติ" };
@@ -121,9 +122,11 @@ export function RubberCentralQueueStatus({ ownerUserId, locationId, locationName
     setBusy(row.commandId); setError(null);
     try {
       const params = new URLSearchParams({ locationId, draftCommandId: row.commandId });
-      const response = await authFetch(`${RUBBER_QUEUE_ENDPOINT}?${params}`,
-        { cache: "no-store", signal: controller.signal }, { background: true });
-      const data: unknown = await response.json();
+      const { response, data } = await runBlockingEdit(async signal => {
+        const response = await authFetch(`${RUBBER_QUEUE_ENDPOINT}?${params}`,
+          { cache: "no-store", signal: AbortSignal.any([signal, controller.signal]) }, { background: true });
+        return { response, data: await response.json() as unknown };
+      });
       if (controller.signal.aborted) return;
       if (!response.ok || !isRubberQueueDraft(data) || data.commandId !== row.commandId || data.locationId !== locationId
         || data.clientTempId !== row.clientTempId || data.actorUserId !== row.actorUserId) throw new Error("ร่างเปลี่ยนแล้ว กรุณาโหลดคิวใหม่");

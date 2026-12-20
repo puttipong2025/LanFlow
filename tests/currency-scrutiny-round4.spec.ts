@@ -44,6 +44,7 @@ function screen() {
     "@/hooks/usePerRecordSyncRetry": { usePerRecordSyncRetry: () => ({}) },
     "@/hooks/useSharePdf": { useSharePdf: () => ({ busy: false, sharePdf: async () => { shared++; return "shared"; } }) },
     "@/lib/auth-fetch": { authFetch: async () => read.promise },
+    "@/lib/run-blocking-edit": { runBlockingEdit: (action: (signal: AbortSignal) => Promise<unknown>) => action(new AbortController().signal) },
     "@/lib/swal": { appSwal: { fire: async () => ({}) }, swalButtonClasses: {}, runBlockingAction: async (_label: string, action: () => unknown) => action() },
     "@/lib/income-expense/persist-submissions": { persistIncomeExpenseSubmissions: async (rows: IncomeExpense[]) => ({ pendingApprovalCount: 0, persistedTransactions: rows }) },
     sonner: { toast: { error: () => {}, success: () => {}, info: () => {} } },
@@ -61,7 +62,7 @@ function screen() {
   }
   render(); render();
   return { render, find, change, row, confirmation, synced, shared: () => shared,
-    release: () => read.resolve(Response.json({ ...row, saleLines: [{ id, title: "product", quantity: 1, unitPrice: 1000, lineTotal: 1000, sequenceNo: 1 }] })),
+    release: () => read.resolve(Response.json({ ...row, saleLines: [{ id, incomeSaleItemId: id, stockProductId: id, title: "product", quantity: 1, unitPrice: 1000, lineTotal: 1000, sequenceNo: 1 }] })),
     modal: () => nodes(tree).some(node => typeof node.props.title === "string" && node.props.title.startsWith("รายละเอียด SALE-ROUND4")),
     editModal: () => nodes(tree).some(node => typeof node.props.onSave === "function" && node.props.selectedLocation),
     exchangeModal: () => nodes(tree).some(node => typeof node.props.onSave === "function" && node.props.location && node.props.profile),

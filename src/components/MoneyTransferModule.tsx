@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { Location, MoneyTransfer, Profile } from "@/types";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
+import { runBlockingEdit } from "@/lib/run-blocking-edit";
 
 import {
   getMoneyTransferReceiptSourceDetails,
@@ -257,7 +258,7 @@ export function MoneyTransferModule({
       return;
     }
     try {
-      const detail = await loadMoneyTransferDetail(t.id);
+      const detail = await runBlockingEdit(signal => loadMoneyTransferDetail(t.id, signal));
       if (detail.transferType === 'rubber_export_work' || detail.transferType === 'time_payroll') {
         setEditTransfer(detail);
         setActiveFormType(detail.transferType);

@@ -18,6 +18,7 @@ import type { Location } from "@/types";
 import type { WexDetails, WexSummary } from "@/types/export-vehicle-weigh-bills";
 import type { RequestBranchCreate } from "@/hooks/useBranchCreateGuard";
 import { isDeviceOnline } from "@/lib/connectivity";
+import { runBlockingEdit } from "@/lib/run-blocking-edit";
 
 type DetailTarget = Pick<WexSummary, "id" | "wexNo">;
 type DeleteTarget = Pick<WexSummary, "id" | "wexNo" | "revision">;
@@ -175,7 +176,7 @@ export function ExportVehicleWeighBillsModal({
     detailControllerRef.current = controller;
     setEditingId(target.id);
     try {
-      const loaded = await api.details(target.id, controller.signal);
+      const loaded = await runBlockingEdit(signal => api.details(target.id, AbortSignal.any([signal, controller.signal])));
       if (detailControllerRef.current !== controller) return;
       await openForm(loaded);
     } catch (caught) {

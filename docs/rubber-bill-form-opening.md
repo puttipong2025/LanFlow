@@ -2,7 +2,7 @@
 
 ## Edit loading feedback — 2026-12-20
 
-Clicking Edit immediately shows the existing toast loading indicator, “กำลังโหลดบิล...”, while pending submissions and the latest bill policy are checked. The indicator is dismissed in `finally` on success, a blocked action, or failure. The edit form still opens only after the existing checks succeed. This reversible feedback change does not require an ADR or new domain terminology.
+Clicking Edit immediately shows a blocking loading dialog, “กำลังโหลดบิล...”, through the shared native-modal `runBlockingEdit` helper while pending submissions and the latest bill policy are checked. The backdrop blocks other page buttons; clicking outside or pressing Escape cannot dismiss the dialog. The helper closes it in `finally` on success, a blocked action, or failure. The edit form still opens only after the existing checks succeed. This replaces the earlier nonblocking toast following user confirmation on 2026-12-20. See `docs/blocking-edit-loading.md` for the additional edit flows using the same helper. This reversible feedback change does not require an ADR or new domain terminology.
 
 ## Verified regression — 2026-10-27
 

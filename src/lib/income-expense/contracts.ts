@@ -456,10 +456,10 @@ export function parseSaleDetail(
       sequenceNo: line.sequence_no,
     };
   });
-  if (mapped.some((line) => line === null)) return null;
-  const sequenceNumbers = mapped.map((line) => line!.sequenceNo);
+  if (!mapped.every((line): line is NonNullable<typeof line> => line !== null)) return null;
+  const sequenceNumbers = mapped.map((line) => line.sequenceNo);
   if (sequenceNumbers.some((sequenceNo, index) => sequenceNo !== index + 1)) return null;
-  const total = mapped.reduce((sum, line) => sum + line!.lineTotal, 0);
+  const total = mapped.reduce((sum, line) => sum + line.lineTotal, 0);
   if (Math.abs(total - cost) > 0.005) return null;
 
   return {

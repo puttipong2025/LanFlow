@@ -51,6 +51,7 @@ import { getPendingEvents, getRubberBillReceiptSnapshot, type SyncEvent } from "
 import { ModalShell } from "@/components/shared/ModalShell";
 import { loadCustomerCache, saveCustomerCache, type WeighingQueueCustomer } from "@/lib/rubber-bills/weighing-queue";
 import { runBlockingAction } from "@/lib/swal";
+import { runBlockingEdit } from "@/lib/run-blocking-edit";
 import { cn } from "@/lib/cn";
 import { BranchRubberReceiptDetailModal, BranchRubberReceiptModal } from "./BranchRubberReceiptModal";
 import { ExportVehicleWeighBillsModal } from "./ExportVehicleWeighBillsModal";
@@ -324,17 +325,17 @@ export function RubberBillsModule({
   }
 
   async function openEdit(bill: RubberBill) {
-    const loadingToast = toast.loading("กำลังโหลดบิล...");
-    try {
+    const navigation = navigationScopeRef.current;
+    await runBlockingEdit(async signal => {
       const blockReason = getActionBlockReason(bill) ?? await getPendingSubmissionBlockReason(bill);
       if (blockReason) { toast.error(blockReason); return; }
+      if (signal.aborted || navigation !== navigationScopeRef.current) return;
       if (!(await refreshPolicyBeforeOpeningBill())) return;
+      if (signal.aborted || navigation !== navigationScopeRef.current) return;
       setOcrReviewItem(null);
-      setEditingBill(bill.id.startsWith("approval:")
-        ? { ...bill, id: bill.clientTempId, serverBillNo: undefined, revisionNo: 0 }
-        : bill);
+      setEditingBill(bill.id.startsWith("approval:") ? { ...bill, id: bill.clientTempId, serverBillNo: undefined, revisionNo: 0 } : bill);
       setModalOpen(true);
-    } finally { toast.dismiss(loadingToast); }
+    }, "กำลังโหลดบิล...").catch(error => toast.error(error instanceof Error ? error.message : "โหลดข้อมูลเพื่อแก้บิลไม่สำเร็จ"));
   }
 
   function openView(bill: RubberBill) {
