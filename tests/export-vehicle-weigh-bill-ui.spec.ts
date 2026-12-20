@@ -584,6 +584,48 @@ test("submits the second same-name carrier with ArrowDown and Enter", async ({ p
   })]);
 });
 
+test("retries failed WEX edit options without losing the draft or carrier selection", async ({ page }) => {
+  const carrier = sameNameCarriers[0];
+  const existing = { ...details, lines: [{ ...details.lines[0], ...carrier }] };
+  const writes: unknown[] = [];
+  let attempts = 0;
+  await page.route("**/api/lanflow/export-vehicle-weigh-bills**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith("/options")) {
+      attempts++;
+      return attempts === 1
+        ? route.fulfill({ status: 500, json: { error: "โหลดตัวเลือกไม่สำเร็จ" } })
+        : route.fulfill({ json: { rubberExports: [], carriers: [carrier] } });
+    }
+    if (request.method() === "PATCH") {
+      writes.push(request.postDataJSON());
+      return route.fulfill({ json: { id: summary.id, wexNo: summary.wexNo, revision: 2 } });
+    }
+    if (pathname.endsWith(`/${summary.id}`)) return route.fulfill({ json: existing });
+    return route.fulfill({ json: { bills: [summary], hasMore: false, nextCursor: null, permissions: { canCreate: true, canEdit: true, canDelete: true } } });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "บิลยาง", exact: true }).click();
+  await page.getByRole("tab", { name: "บิลรถส่งออก (WEX)" }).click();
+  await page.getByRole("button", { name: `แก้ ${summary.wexNo}` }).click();
+  const form = page.getByRole("dialog", { name: `แก้ไข ${summary.wexNo}` });
+  const save = form.getByRole("button", { name: "บันทึกการแก้ไข" });
+  const plate = form.getByRole("textbox", { name: "ทะเบียนรถบรรทุก" });
+  await expect(form.getByRole("alert")).toHaveText("โหลดตัวเลือกไม่สำเร็จ");
+  await plate.fill("กข 1234");
+  await expect(save).toBeDisabled();
+  expect(writes).toHaveLength(0);
+  await form.getByRole("button", { name: "โหลดตัวเลือกอีกครั้ง" }).click();
+  await expect(save).toBeEnabled();
+  await expect(plate).toHaveValue("กข 1234");
+  await save.click();
+  await expect.poll(() => writes).toEqual([expect.objectContaining({
+    lines: [expect.objectContaining({ vehicleRegistration: "กข 1234", ...carrier })],
+  })]);
+});
+
 test("keeps an edit carrier snapshot when the carrier is absent from current options", async ({ page }) => {
   const legacyDetails = {
     ...details,

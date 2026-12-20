@@ -4,6 +4,7 @@ export type CurrencyPayment = {
   mode: CurrencyMode;
   rate: number;
   rateRevision?: number;
+  kipRoundingStep?: 5000;
   baht: number;
   kip: number;
   kipBeforeRounding: number;
@@ -51,17 +52,28 @@ export function directPayment(mode: CurrencyMode, baht: number, kip: number, rat
   if (baht > 999_999_999.99 || kip > 999_999_999_999) throw new Error("ยอดเงินเกินขอบเขต");
   return { kind: "direct", mode, baht, kip, rate, kipBeforeRounding: kip, roundingDifference: 0 };
 }
-export function billPayment(mode: CurrencyMode, total: number, baht: number, rate: number): CurrencyPayment {
+export function billPayment(mode: CurrencyMode, total: number, baht: number, rate: number, step: 500 | 5000 = 500): CurrencyPayment {
   const totalUnits = decimal(total, 2), units = rateUnits(rate);
   const paid = mode === "baht" ? totalUnits : mode === "kip" ? BigInt(0) : decimal(baht, 2);
   if (paid > totalUnits) throw new Error("ยอดบาทเกินยอดบิล");
   const numerator = (totalUnits - paid) * units;
   const before = Number(numerator) / 1_000_000;
-  const kip = Number(rounded(numerator, BigInt(500_000_000)) * BigInt(500));
+  const kip = Number(rounded(numerator, BigInt(step) * BigInt(1_000_000)) * BigInt(step));
   if (total > 999_999_999.99 || kip > 999_999_999_999) throw new Error("ยอดเงินเกินขอบเขต");
   if (mode !== "baht" && kip <= 0) throw new Error("ยอดกีบหลังปัดต้องมากกว่า 0");
   return { kind: "bill", mode, rate, baht: Number(paid) / 100, kip,
-    kipBeforeRounding: before, roundingDifference: kip - before };
+    kipBeforeRounding: before, roundingDifference: kip - before,
+    ...(step === 5000 && mode !== "baht" ? { kipRoundingStep: 5000 as const } : {}) };
+}
+export function purchaseBillPayment(mode: CurrencyMode, total: number, baht: number, rate: number, initial?: CurrencyPayment): CurrencyPayment {
+  if (isCurrencyPayment(initial) && initial.kind === "bill" && initial.mode === mode && initial.rate === rate
+    && initial.baht === (mode === "baht" ? total : mode === "kip" ? 0 : baht)) {
+    try {
+      const unchanged = billPayment(mode, total, baht, rate, initial.kipRoundingStep ?? 500);
+      if (unchanged.kip === initial.kip && Math.abs(unchanged.kipBeforeRounding - initial.kipBeforeRounding) < 0.0002) return { ...initial };
+    } catch { /* A changed source must pass the current calculation below. */ }
+  }
+  return billPayment(mode, total, baht, rate, 5000);
 }
 export function exchangePayment(direction: "to_kip" | "to_baht", source: number, rate: number): CurrencyPayment {
   const units = rateUnits(rate);
@@ -79,6 +91,7 @@ export function exchangePayment(direction: "to_kip" | "to_baht", source: number,
 export function isCurrencyPayment(value: unknown): value is CurrencyPayment {
   if (!value || typeof value !== "object") return false;
   const p = value as CurrencyPayment;
+  if (p.kipRoundingStep !== undefined && (p.kipRoundingStep !== 5000 || p.kind !== "bill" || p.mode === "baht")) return false;
   if (!["direct", "bill", "exchange"].includes(p.kind) || !["baht", "mixed", "kip"].includes(p.mode)) return false;
   if (p.rateRevision !== undefined && (!Number.isInteger(p.rateRevision) || p.rateRevision < 0 || p.rateRevision > 2147483647)) return false;
   try {

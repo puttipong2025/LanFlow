@@ -7,6 +7,7 @@ import { isRubberQueueDraft, isRubberQueueRow, isRubberQueueSubmission } from "@
 import { drainRubberQueueAfterUnlock, processRubberQueueImmediately } from "@/lib/server/rubber-queue-immediate";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { isPostgresText, sameUuid } from "@/lib/validation/primitives";
+import { purchaseKipPaymentIssue } from "@/lib/rubber-bills/payment-validation";
 
 const headers = { "Cache-Control": "private, no-store, max-age=0" };
 const failure = (status = 503) => NextResponse.json({ errorMessage: "ยังยืนยันสถานะคิวซิงก์ไม่ได้ กรุณาลองใหม่" }, { status, headers });
@@ -88,6 +89,11 @@ export async function POST(request: Request) {
     }
     if (!sameUuid(payload.actorUserId, auth.auth.sub)) return failure(403);
     if (payload.purchaseFsc != null && !parseFscPurchase(payload.purchaseFsc)) return rejectFsc(payload, fscPurchaseIssue("FSC_INVALID")!);
+    const paymentIssue = payload.queueAction === "approve" || payload.queueAction === "cancel" ? null : purchaseKipPaymentIssue(payload);
+    if (paymentIssue) return NextResponse.json({
+      status: "failed", errorCode: "PURCHASE_PAYMENT_REJECTED", commandId: payload.commandId,
+      clientTempId: payload.clientTempId, operation: payload.operation, errorMessage: paymentIssue,
+    }, { status: 400, headers });
     const commandId = payload.commandId.toLowerCase();
     const managerTarget = (payload.queueAction === "approve" || payload.queueAction === "cancel")
       && isUuid(payload.targetRequestId) ? payload.targetRequestId.toLowerCase() : null;

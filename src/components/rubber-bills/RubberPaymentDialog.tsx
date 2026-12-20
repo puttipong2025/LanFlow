@@ -10,7 +10,7 @@ export function RubberPaymentDialog({ bill, location, blockReason, onSave, onClo
   return <ModalShell nativeModal closeOnEscape closeDisabled={busy} title="เลือกวิธีจ่าย" subtitle={`${bill.serverBillNo ?? bill.localBillNo} · ${bill.customerName}`} size="compact" onClose={onClose}>
     {blockReason && <p role="status" className="mb-3 text-pretty text-sm text-clay">{blockReason}</p>}
     <fieldset disabled={!!blockReason}>
-      <PaymentFields direction="expense" settings={location.kipSettings!} total={bill.netTotal} initial={bill.currencyPayment} busy={busy} error={error} onBack={onClose} onConfirm={payment => {
+      <PaymentFields purchase direction="expense" settings={location.kipSettings!} total={bill.netTotal} initial={bill.currencyPayment} busy={busy} error={error} onBack={onClose} onConfirm={payment => {
         if (flight.current || blockReason) return; flight.current = true; setBusy(true); setError(null);
         void onSave({ ...bill, currencyPayment: payment }).then(onClose).catch(reason => setError(reason instanceof Error ? reason.message : "บันทึกการจ่ายไม่สำเร็จ"))
           .finally(() => { flight.current = false; setBusy(false); });

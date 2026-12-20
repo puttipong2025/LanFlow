@@ -1,25 +1,22 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { parsePaymentAllocationInput, type PaymentAllocationInput } from "@/lib/time-tracking/payment-allocation";
+import { isJsonObject, isUuid } from "@/lib/validation/primitives";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export function isValidTimePayrollPayment(value: unknown) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+export function parseTimePayrollPayment(value: unknown) {
+  if (!isJsonObject(value)) return null;
   const payment = value as PaymentAllocationInput;
   try {
-    parsePaymentAllocationInput(payment, payment.expectedSourceAmount);
-    return true;
+    return parsePaymentAllocationInput(payment, payment.expectedSourceAmount);
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function isValidTimePayrollPaymentChange(payload: Record<string, any>) {
-  return ["transaction", "payroll_slip"].includes(payload.source_type)
-    && typeof payload.source_id === "string" && UUID_PATTERN.test(payload.source_id)
-    && payload.expense_location_id === undefined
-    && isValidTimePayrollPayment(payload.payment)
-    && (payload.admin_comment == null || typeof payload.admin_comment === "string");
+export function parseTimePayrollPaymentChange(payload: Record<string, unknown>) {
+  if ((payload.source_type !== "transaction" && payload.source_type !== "payroll_slip")
+    || !isUuid(payload.source_id) || payload.expense_location_id !== undefined
+    || (payload.admin_comment != null && typeof payload.admin_comment !== "string")) return null;
+  return parseTimePayrollPayment(payload.payment);
 }
 
 export function isValidPayrollSlipCreationPayment(payload: Record<string, any>) {

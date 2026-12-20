@@ -1,11 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasSystemManagerAccess, requireAuth } from "@/lib/server/auth";
-import { isIsoTimestamp } from "@/lib/validation/primitives";
+import { isIsoTimestamp, isUuid, sameUuid } from "@/lib/validation/primitives";
 import type { DashboardOverview } from "@/types/dashboard";
 
 export const dynamic = "force-dynamic";
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type RawDashboardOverview = Omit<DashboardOverview, "nextCursor"> & {
   nextCursor: { at: string; key: string } | null;
@@ -43,10 +41,9 @@ async function readOverview(request: NextRequest) {
 
   const locationId = request.nextUrl.searchParams.get("locationId");
   if (
-    !locationId ||
-    !UUID.test(locationId) ||
+    !isUuid(locationId) ||
     (!hasSystemManagerAccess(result.auth) &&
-      !result.auth.locationIds.includes(locationId))
+      !result.auth.locationIds.some(id => sameUuid(id, locationId)))
   ) {
     return NextResponse.json({ error: "ไม่มีสิทธิ์เข้าถึงสาขา" }, { status: 403 });
   }
@@ -57,7 +54,7 @@ async function readOverview(request: NextRequest) {
   }
 
   const { data, error } = await result.supabase.rpc("get_dashboard_overview", {
-    p_location_id: locationId,
+    p_location_id: locationId.toLowerCase(),
     p_cursor_at: cursor.at,
     p_cursor_key: cursor.key,
     p_page_size: 10,

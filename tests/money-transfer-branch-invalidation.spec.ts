@@ -304,6 +304,62 @@ test("approval modal guards each request synchronously while independent request
   await expect.poll(() => calls).toEqual(["a", "b", "a"]);
 });
 
+const receiptRouteFile = "src/app/api/lanflow/money-transfers/[id]/receive/route.ts";
+const receiptTransferId = "83000000-0000-4000-8000-000000000001";
+
+function postBranchReceipt(requireAuth: () => Promise<unknown>) {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/money-transfers/[id]/receive/route")>(
+    receiptRouteFile,
+    { "@/lib/server/auth": { requireAuth } },
+    { console: { error: () => {} } },
+  );
+  return route.POST(new Request("http://local/receive", {
+    method: "POST", body: JSON.stringify({ revisionNo: 0 }),
+  }), { params: Promise.resolve({ id: receiptTransferId }) });
+}
+
+for (const [message, status, publicMessage] of [
+  ["CASH_COUNT_ACTIVE: สาขากำลังนับเงิน กรุณารอให้บันทึก ยกเลิก หรือหมดเวลา", 409, "สาขากำลังนับเงิน"],
+  ["CASH_COUNT_OVERDUE_LOCKED: สาขาเกินกำหนดนับเงิน กรุณานับเงินหรือปลดล็อกชั่วคราว", 409, "สาขาเกินกำหนดนับเงิน"],
+  ["REPORT_LOCKED:RPT-2026-1", 409, "รายการถูกล็อกโดยรายงาน"],
+  ["MT_LOCATION_DENIED: ไม่มีสิทธิ์เข้าถึงสาขาผู้รับ", 403, "ไม่มีสิทธิ์เข้าถึงสาขาผู้รับ"],
+  ["MT_NOT_FOUND: ไม่พบรายการโอนเงินรอยืนยัน", 404, "ไม่พบรายการโอนเงินรอยืนยัน"],
+  ["MT_REVISION_CONFLICT: ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่", 409, "ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่"],
+  ["MT_SLIP_REQUIRED: ต้องมีสลิปอย่างน้อยหนึ่งใบก่อนยืนยันรับเงิน", 400, "ต้องมีสลิปอย่างน้อยหนึ่งใบก่อนยืนยันรับเงิน"],
+] as const) {
+  test(`branch receipt handles the database outcome ${message.split(":")[0]}`, async () => {
+    const response = await postBranchReceipt(async () => ({
+      ok: true, supabase: { rpc: async () => ({ data: null, error: { code: "P0001", message } }) },
+    }));
+    expect(response.status).toBe(status);
+    const body = await response.json();
+    expect(body.error).toContain(publicMessage);
+    if (message.startsWith("CASH_COUNT_OVERDUE_LOCKED:")) {
+      expect(body.errorCode).toBe("CASH_COUNT_OVERDUE_LOCKED");
+    }
+  });
+}
+
+test("branch receipt returns a general message for a database failure", async () => {
+  const response = await postBranchReceipt(async () => ({
+    ok: true, supabase: { rpc: async () => ({
+      data: null, error: { code: "40P01", message: "deadlock detected" },
+    }) },
+  }));
+  expect(response.status).toBe(500);
+  expect(await response.json()).toEqual({ error: "ยืนยันรับเงินไม่สำเร็จ" });
+});
+
+for (const stage of ["auth", "rpc"] as const) {
+  test(`branch receipt contains a thrown ${stage} failure`, async () => {
+    const fail = async () => { throw new Error("upstream receipt failure"); };
+    const response = await postBranchReceipt(stage === "auth"
+      ? fail : async () => ({ ok: true, supabase: { rpc: fail } })).catch(() => undefined);
+    expect(response?.status).toBe(500);
+    expect(await response?.json()).toEqual({ error: "ยืนยันรับเงินไม่สำเร็จ" });
+  });
+}
+
 test("branch receipt route rejects a malformed successful RPC result", async () => {
   const transferId = "83000000-0000-4000-8000-000000000001";
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/money-transfers/[id]/receive/route")>(

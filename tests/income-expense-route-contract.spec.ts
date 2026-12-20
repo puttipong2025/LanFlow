@@ -239,6 +239,23 @@ test("income/expense sync keeps the queue when a successful RPC receipt is malfo
   }
 });
 
+for (const [status, code] of [
+  ["failed", "CASH_COUNT_ACTIVE"],
+  ["conflict", "CASH_COUNT_OVERDUE_LOCKED"],
+] as const) {
+  test("foreground sync recognizes a retryable cash count lock " + code, async () => {
+    const route = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/route")>(
+      "src/app/api/lanflow/income-expense/route.ts",
+      routeDependencies({ status, errorMessage: code + ": สาขาถูกล็อกระหว่างตรวจนับเงิน" }),
+    );
+    const response = await route.POST(new Request("http://local/api/lanflow/income-expense", {
+      method: "POST", body: JSON.stringify(validSyncPayload()),
+    }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ status: "failed", errorCode: code });
+  });
+}
+
 test("income/expense sync does not expose database diagnostics", async () => {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/route")>(
     "src/app/api/lanflow/income-expense/route.ts",
@@ -1159,6 +1176,51 @@ test("sale detail matches manager authorization and rejects unsafe numeric rows"
   expect(databaseErrorResponse.status).toBe(500);
   expect(await databaseErrorResponse.json()).toEqual({ error: "โหลดรายละเอียดบิลขายไม่สำเร็จ" });
 });
+
+for (const [label, result, status] of [
+  ["pending replay", { status: "pending", requestId, requestStatus: "pending" }, 200],
+  ["deleted source", { status: "conflict", errorMessage: "รายการนี้ถูกลบแล้ว" }, 409],
+] as const) {
+  test("approval creation handles a database " + label, async () => {
+    const route = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/approval-requests/route")>(
+      "src/app/api/lanflow/income-expense/approval-requests/route.ts",
+      routeDependencies(result),
+    );
+    const response = await route.POST(new Request("http://local/approval", {
+      method: "POST",
+      body: JSON.stringify(validSyncPayload(label === "deleted source" ? {
+        operation: "delete", expectedRevisionNo: 1, recordStatus: "deleted",
+        idempotencyKey: "delete:income-expense-client-id:1",
+      } : {})),
+    }) as never);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(result);
+  });
+}
+
+for (const [code, message, expectedMessage] of [
+  ["CASH_COUNT_ACTIVE", "สาขากำลังนับเงิน กรุณารอให้บันทึก ยกเลิก หรือหมดเวลา", "สาขากำลังนับเงิน"],
+  ["CASH_COUNT_OVERDUE_LOCKED", "สาขาเกินกำหนดนับเงิน กรุณานับเงินหรือปลดล็อกชั่วคราว", "สาขาเกินกำหนดนับเงิน"],
+] as const) {
+  for (const channel of ["result", "rpc-error"] as const) {
+    test("approval decision surfaces " + code + " from " + channel, async () => {
+      const errorMessage = code + ": " + message;
+      const dependencies = channel === "result"
+        ? routeDependencies({ status: "failed", errorMessage })
+        : routeDependencies(null, { code: "P0001", message: errorMessage });
+      const route = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/approval-requests/[id]/decide/route")>(
+        "src/app/api/lanflow/income-expense/approval-requests/[id]/decide/route.ts", dependencies,
+      );
+      const response = await route.POST(new Request("http://local/decide", {
+        method: "POST", body: JSON.stringify({ decision: "approved" }),
+      }) as never, { params: Promise.resolve({ id: requestId }) });
+      expect(response.status).toBe(409);
+      const result = await response.json();
+      expect(result.error).toContain(expectedMessage);
+      if (code === "CASH_COUNT_OVERDUE_LOCKED") expect(result.errorCode).toBe(code);
+    });
+  }
+}
 
 test("approval routes validate request and result identity and hide database diagnostics", async () => {
   const pendingRequestRoute = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/approval-requests/route")>(

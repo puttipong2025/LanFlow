@@ -38,7 +38,7 @@ test("Rubber operational list uses a scoped cursor feed without review dependenc
   expect(module).toContain("useRubberBillList");
   expect(module).not.toContain("useRubberBillEvidenceReview");
   expect(hook).toContain("useInfiniteQuery");
-  expect(hook).toContain('limit: pageParam ? "100" : "150"');
+  expect(hook).toContain('limit: "50"');
   expect(hook).toContain("signal");
   expect(mutations).not.toContain("useQuery(");
   expect(mutations).not.toContain("createSupabaseBrowserClient");
@@ -46,7 +46,7 @@ test("Rubber operational list uses a scoped cursor feed without review dependenc
   expect(route).toContain("CURSOR_SCOPE_MISMATCH");
   expect(route).not.toContain("get_rubber_bill_evidence_states_for_bills");
   const receiptCachePath = hook.match(
-    /const serverBills = \(payload\.rows[\s\S]*?const merged =/
+    /const serverBills = payload\.rows[\s\S]*?const merged =/
   )?.[0] ?? "";
   expect(receiptCachePath).toContain('if (mode !== "pending_approval")');
   expect(receiptCachePath).toContain("persistReceiptSnapshots(serverBills, signal)");
@@ -55,7 +55,7 @@ test("Rubber operational list uses a scoped cursor feed without review dependenc
 test("Rubber online local merge reapplies the active search", () => {
   const hook = source("src/hooks/useRubberBillList.ts");
   const onlineMergePath = hook.match(
-    /const serverBills = \(payload\.rows[\s\S]*?const merged = mergeRubberBillLocalEvents\([\s\S]*?return \{/
+    /const serverBills = payload\.rows[\s\S]*?const merged = mergeRubberBillLocalEvents\([\s\S]*?return \{/
   )?.[0] ?? "";
 
   expect(onlineMergePath).toContain(

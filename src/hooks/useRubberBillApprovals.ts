@@ -61,21 +61,14 @@ export function useRubberBillApprovals({
     });
   }, [settingsQuery.data, product]);
 
-  function invalidateApprovalQueue() {
+  function invalidateApprovalQueue(scope: { ownerUserId: string; locationId: string }) {
+    const feed = moneyFlowQueryKeys.rubberBillOperationalFeedRoot();
     return Promise.all([
-      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.rubberBillOperationalFeedRoot() }),
-      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.rubberBillWorkCountsRoot() }),
+      queryClient.invalidateQueries({ queryKey: [...feed, "approvalQueue", scope.ownerUserId, scope.locationId] }),
+      queryClient.invalidateQueries({ queryKey: [...feed, scope.ownerUserId, scope.locationId] }),
+      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.rubberBillWorkCounts(scope.ownerUserId, scope.locationId) }),
+      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.rubberBillWorkCounts(scope.ownerUserId, "all") }),
       queryClient.invalidateQueries({ queryKey: [ACTIONABLE_BADGES_QUERY_KEY] }),
-    ]);
-  }
-
-  function invalidateApprovalData() {
-    return Promise.all([
-      invalidateApprovalQueue(),
-      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.moneyTransferListRoot() }),
-      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.moneyTransferSourcesRoot() }),
-      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.incomeExpenseFeedRoot() }),
-      queryClient.invalidateQueries({ queryKey: moneyFlowQueryKeys.stockRoot() }),
     ]);
   }
 
@@ -118,9 +111,9 @@ export function useRubberBillApprovals({
       acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "approve", product),
     onSuccess: (_data, variables) => {
       void runRubberCentralQueue(queryClient, variables.ownerUserId);
-      void invalidateApprovalQueue();
+      void invalidateApprovalQueue(variables);
     },
-    onError: invalidateApprovalData,
+    onError: (_error, variables) => invalidateApprovalQueue(variables),
   });
 
   const deleteMutation = useMutation({
@@ -129,9 +122,9 @@ export function useRubberBillApprovals({
       acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "cancel", product),
     onSuccess: (_data, variables) => {
       void runRubberCentralQueue(queryClient, variables.ownerUserId);
-      void invalidateApprovalQueue();
+      void invalidateApprovalQueue(variables);
     },
-    onError: invalidateApprovalQueue,
+    onError: (_error, variables) => invalidateApprovalQueue(variables),
   });
 
   return {

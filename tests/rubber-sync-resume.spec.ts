@@ -215,6 +215,21 @@ test("explicit retry can recheck an unsubmitted OCR failure without changing ide
   expect(retried.payload).toEqual(event.payload); expect(calls).toBe(1);
 });
 
+test("explicit retry asks for a correction when the stored kip calculation was rejected", async () => {
+  const event = await fixture();
+  await queue.updateSyncEvent({ ...event, status: "failed", failureCode: "PURCHASE_PAYMENT_REJECTED" });
+  let calls = 0;
+  const hook = loadSourceModule<typeof import("../src/hooks/usePerRecordSyncRetry")>("src/hooks/usePerRecordSyncRetry.ts", {
+    "@tanstack/react-query": { useQueryClient: () => client, useMutation: (options: { mutationFn: unknown }) => ({ mutateAsync: options.mutationFn }) },
+    "@/lib/idb-queue": queue,
+    "@/lib/rubber-bills/central-sync": { isCentralRubberEvent: () => true, runRubberCentralQueue: async () => { calls++; } },
+  }, { navigator: { onLine: true } });
+  const result = await hook.usePerRecordSyncRetry(location, owner).retrySyncEvent({ entity: "rubber_bills", id: event.id })
+    .then((value) => value, (error: Error) => error.message);
+  expect(result).toContain("ยืนยันวิธีจ่ายใหม่");
+  expect(calls).toBe(0);
+});
+
 test("successful context preparation clears a previous wait reason even when admission response is lost", async () => {
   const event = await fixture();
   event.payload.inputMethod = "manual";

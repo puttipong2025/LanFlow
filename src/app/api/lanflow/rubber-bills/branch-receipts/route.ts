@@ -6,6 +6,7 @@ import {
   type AuthTokenPayload,
 } from "@/lib/server/auth";
 import { isUuid } from "@/lib/server/rubber-export-response";
+import { isJsonObject, isPostgresText, isoTimestampMicros } from "@/lib/validation/primitives";
 
 export const dynamic = "force-dynamic";
 
@@ -40,10 +41,6 @@ type BranchReceiptPage = {
   nextVerifiedAt: string | null;
   nextId: string | null;
 };
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isFiniteNumber(value: unknown, minimum = 0): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= minimum;
@@ -118,19 +115,20 @@ function isBranchReceiptRow(
     === (value.source_location_id.toLowerCase() === destinationLocationId);
 }
 
-function hasExpectedBranchReceiptOrder(rows: BranchReceiptRow[]) {
-  const timestampMicros = (value: string) => {
-    const fraction = /\.(\d{1,6})/.exec(value)?.[1]?.padEnd(6, "0") ?? "000000";
-    return BigInt(Date.parse(value)) * BigInt(1_000) + BigInt(fraction.slice(3) || "0");
-  };
+function hasExpectedBranchReceiptOrder(rows: BranchReceiptRow[], cursor: Cursor | null) {
+  const boundary = cursor ? {
+    is_same_location: cursor.sameLocation,
+    verified_at: cursor.verifiedAt,
+    source_rubber_export_id: cursor.id,
+  } : null;
   return rows.every((row, index) => {
-    if (index === 0) return true;
-    const previous = rows[index - 1];
+    const previous = index === 0 ? boundary : rows[index - 1];
+    if (!previous) return true;
     if (row.is_same_location !== previous.is_same_location) {
       return previous.is_same_location && !row.is_same_location;
     }
-    const rowTime = timestampMicros(row.verified_at);
-    const previousTime = timestampMicros(previous.verified_at);
+    const rowTime = isoTimestampMicros(row.verified_at);
+    const previousTime = isoTimestampMicros(previous.verified_at);
     if (rowTime !== previousTime) return rowTime < previousTime;
     return row.source_rubber_export_id.toLowerCase()
       < previous.source_rubber_export_id.toLowerCase();
@@ -140,12 +138,13 @@ function hasExpectedBranchReceiptOrder(rows: BranchReceiptRow[]) {
 function isBranchReceiptPage(
   value: unknown,
   destinationLocationId: string,
+  cursor: Cursor | null,
 ): value is BranchReceiptPage {
   if (!isJsonObject(value)
       || !Array.isArray(value.rows)
       || value.rows.length > 50
       || !value.rows.every((row) => isBranchReceiptRow(row, destinationLocationId))
-      || !hasExpectedBranchReceiptOrder(value.rows)
+      || !hasExpectedBranchReceiptOrder(value.rows, cursor)
       || new Set(value.rows.map((row) => row.source_rubber_export_id)).size !== value.rows.length
       || typeof value.hasMore !== "boolean") {
     return false;
@@ -238,7 +237,7 @@ async function listBranchReceipts(request: NextRequest) {
 
   const search = (request.nextUrl.searchParams.get("search")?.trim() ?? "").toLocaleLowerCase();
   const cursorValue = request.nextUrl.searchParams.get("cursor");
-  if (search.length > 200 || (cursorValue?.length ?? 0) > 4096) {
+  if (search.length > 200 || !isPostgresText(search) || (cursorValue?.length ?? 0) > 4096) {
     return NextResponse.json({ error: "พารามิเตอร์รายการรับยางไม่ถูกต้อง" }, { status: 400 });
   }
   const cursor = cursorValue ? decodeCursor(cursorValue) : null;
@@ -263,7 +262,7 @@ async function listBranchReceipts(request: NextRequest) {
     p_page_size: 50,
   });
   if (error) return errorResponse(error.message);
-  if (!isBranchReceiptPage(data, destinationLocationId)) {
+  if (!isBranchReceiptPage(data, destinationLocationId, cursor)) {
     return NextResponse.json(
       { error: "ระบบไม่ตอบกลับรายการรับยางตามรูปแบบที่กำหนด" },
       { status: 500 },

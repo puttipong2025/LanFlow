@@ -5,19 +5,17 @@ import { requireAuth } from "@/lib/server/auth";
 import { readActionablePendingAdjustments } from "@/lib/server/time-payroll-pending-adjustments";
 import { mapTimePayrollPaymentRpcError } from "@/lib/server/time-payroll-payment-errors";
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
-import { changeTimePayrollPayment, createTimePayrollSlip, createTimePayrollTransaction, decideTimePayrollPayment, isValidPayrollSlipCreationPayment, isValidTimePayrollPayment, isValidTimePayrollPaymentChange } from "@/lib/server/time-payroll-payment-mutations";
+import { changeTimePayrollPayment, createTimePayrollSlip, createTimePayrollTransaction, decideTimePayrollPayment, isValidPayrollSlipCreationPayment, parseTimePayrollPayment, parseTimePayrollPaymentChange } from "@/lib/server/time-payroll-payment-mutations";
 import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { buildPayrollPeriodState, type PayrollPeriodRow } from "@/lib/time-tracking/period-state";
 import { parseDailyWageInput } from "@/lib/time-tracking/wage";
+import { isJsonObject, isUuid, sameUuid } from "@/lib/validation/primitives";
+import { isDeletedTimePayrollSourceReceipt, isNewTimePayrollRequestReceipt, isTimePayrollApprovalReceipt, isTimePayrollPaymentChangeReceipt, unconfirmedTimePayrollMutation } from "@/lib/server/time-payroll-mutation-receipts";
 import { readTimeTrackingActionRequest } from "../action-request";
 export const dynamic = "force-dynamic";
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_DATE_PATTERN = /^(?!0000)\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const ISO_MONTH_PATTERN = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
-function isUuid(value: unknown): value is string {
-  return typeof value === "string" && UUID_PATTERN.test(value);
-}
 function isIsoDate(value: unknown): value is string {
   if (typeof value !== "string" || !ISO_DATE_PATTERN.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00Z`);
@@ -220,7 +218,7 @@ export async function POST(request: NextRequest) {
 
     if (body.action === "CREATE_DEBT" || body.action === "ADMIN_REQUEST_WITHDRAWAL") {
       const { user_id, amount, effective_date, description } = payload;
-      if (!isUuid(user_id) || typeof amount !== "number" || !Number.isFinite(amount) || !isIsoDate(effective_date)
+      if (!isUuid(user_id) || typeof amount !== "number" || !Number.isFinite(amount) || amount < 0.01 || !isIsoDate(effective_date)
         || (description != null && typeof description !== "string")
         || payload.expense_location_id !== undefined
         || (body.action === "CREATE_DEBT" && payload.payment !== undefined)
@@ -228,11 +226,12 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "ข้อมูลรายการไม่ถูกต้อง" }, { status: 400 });
       }
       const payment = payload.payment;
-      if (body.action === "ADMIN_REQUEST_WITHDRAWAL" && !isValidTimePayrollPayment(payment)) {
+      if (body.action === "ADMIN_REQUEST_WITHDRAWAL" && !parseTimePayrollPayment(payment)) {
         return NextResponse.json({ error: "ข้อมูลวิธีจ่ายไม่ถูกต้อง" }, { status: 400 });
       }
       const { data, error } = await createTimePayrollTransaction(supabase, body.action, payload);
       if (error) return rpcFailure(error);
+      if (!isNewTimePayrollRequestReceipt(data)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
@@ -254,6 +253,7 @@ export async function POST(request: NextRequest) {
         p_reason: typeof reason === "string" ? reason.slice(0, 500) : null,
       });
       if (error) return rpcFailure(error);
+      if (!isNewTimePayrollRequestReceipt(data)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
@@ -274,6 +274,9 @@ export async function POST(request: NextRequest) {
         p_comment: typeof admin_comment === "string" ? admin_comment.slice(0, 500) : null,
       });
       if (error) return rpcFailure(error);
+      if (!isJsonObject(data) || !sameUuid(data.id, adjustment_id) || data.status !== status.toLowerCase()) {
+        return unconfirmedTimePayrollMutation();
+      }
       return NextResponse.json({ success: true, result: data });
     }
 
@@ -284,11 +287,13 @@ export async function POST(request: NextRequest) {
       if (!isUuid(sourceId)) {
         return NextResponse.json({ error: "รหัสรายการไม่ถูกต้อง" }, { status: 400 });
       }
+      const sourceType = body.action === "DELETE_TRANSACTION" ? "transaction" : "payroll_slip";
       const { data, error } = await supabase.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: body.action === "DELETE_TRANSACTION" ? "transaction" : "payroll_slip",
+        p_source_type: sourceType,
         p_source_id: sourceId,
       });
       if (error) return rpcFailure(error);
+      if (!isDeletedTimePayrollSourceReceipt(data, sourceType, sourceId)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, deleted: true, result: data });
     }
 
@@ -297,19 +302,21 @@ export async function POST(request: NextRequest) {
         ? payload.transaction_id
         : payload.slip_id;
       const { status, admin_comment, expense_location_id, payment } = payload;
+      const expectedPayment = status === "APPROVED" && payment != null ? parseTimePayrollPayment(payment) : null;
       if (
         !isUuid(sourceId)
-        || !["APPROVED", "REJECTED"].includes(status)
+        || (status !== "APPROVED" && status !== "REJECTED")
         || expense_location_id !== undefined
         || (admin_comment != null && typeof admin_comment !== "string")
         || (status === "REJECTED" && payment != null)
-        || (status === "APPROVED" && payment != null && !isValidTimePayrollPayment(payment))
+        || (status === "APPROVED" && payment != null && !expectedPayment)
       ) {
         return NextResponse.json({ error: "ข้อมูลการอนุมัติไม่ถูกต้อง" }, { status: 400 });
       }
       const sourceType = body.action === "APPROVE_TRANSACTION" ? "transaction" : "payroll_slip";
       const { data, error } = await decideTimePayrollPayment(supabase, sourceType, sourceId, payload);
       if (error) return rpcFailure(error);
+      if (!isTimePayrollApprovalReceipt(data, sourceType, sourceId, status, expectedPayment)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
@@ -335,11 +342,13 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === "CHANGE_PAYMENT_ALLOCATION") {
-      if (!isValidTimePayrollPaymentChange(payload)) {
+      const expectedPayment = parseTimePayrollPaymentChange(payload);
+      if (!expectedPayment) {
         return NextResponse.json({ error: "ข้อมูลการเปลี่ยนวิธีจ่ายไม่ถูกต้อง" }, { status: 400 });
       }
       const { data, error } = await changeTimePayrollPayment(supabase, payload);
       if (error) return rpcFailure(error);
+      if (!isTimePayrollPaymentChangeReceipt(data, expectedPayment)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
@@ -494,6 +503,9 @@ export async function POST(request: NextRequest) {
       }
       const { data, error } = await createTimePayrollSlip(supabase, payload);
       if (error) return rpcFailure(error);
+      if (!isJsonObject(data) || !isUuid(data.id) || !sameUuid(data.profile_id, user_id)
+        || data.month !== month || data.net_pay !== payload.expected_net_pay
+        || (data.status !== "PENDING" && data.status !== "APPROVED")) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, slip: data });
     }
 

@@ -146,7 +146,7 @@ export function RubberBillsModule({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pendingTargetPage, setPendingTargetPage] = useState<number | null>(null);
-  const navigationInFlightRef = useRef(false);
+  const navigationInFlightRef = useRef<number | null>(null);
   const navigationScopeRef = useRef(0);
 
   useEffect(() => {
@@ -156,7 +156,7 @@ export function RubberBillsModule({
 
   useEffect(() => {
     navigationScopeRef.current += 1;
-    navigationInFlightRef.current = false;
+    navigationInFlightRef.current = null;
     setPendingTargetPage(null);
     setPage(1);
     setPaymentBill(null); setPaymentEvent(undefined); cancelPdfShare();
@@ -392,19 +392,19 @@ export function RubberBillsModule({
   }
 
   async function handlePageChange(nextPage: number) {
-    if (navigationInFlightRef.current || pendingTargetPage !== null || list.isFetchingNextPage) return;
+    if (navigationInFlightRef.current === navigationScopeRef.current || pendingTargetPage !== null || list.isFetchingNextPage) return;
     const needsMore = (nextPage - 1) * pageSize >= filteredBills.length;
     if (needsMore) {
       if (!list.hasMore) return;
       const requestScope = navigationScopeRef.current;
-      navigationInFlightRef.current = true;
+      navigationInFlightRef.current = requestScope;
       setPendingTargetPage(nextPage);
       try {
         const result = await list.fetchNextPage();
         if (result.isError || requestScope !== navigationScopeRef.current) return;
       } finally {
-        navigationInFlightRef.current = false;
-        setPendingTargetPage(null);
+        if (navigationInFlightRef.current === requestScope) navigationInFlightRef.current = null;
+        if (requestScope === navigationScopeRef.current) setPendingTargetPage(null);
       }
     }
     setPage(nextPage);

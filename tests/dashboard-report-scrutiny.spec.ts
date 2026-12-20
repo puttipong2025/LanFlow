@@ -99,3 +99,51 @@ for (const operation of ["list", "deletions", "delete", "wake", "create"] as con
   if (operation === "create") expect(calls).toEqual(["wake_rubber_queue", "create_report_batch"]);
   if (operation === "delete") expect(calls).toEqual(["delete_report_batch"]);
 });
+
+test("report entry points contain an authentication outage", async () => {
+  const auth = async () => { throw new Error("private authentication diagnostic"); };
+  const deps = { "@/lib/server/auth": { requireAuth: auth, requireSystemManager: auth } };
+  const list = loadSourceModule<typeof import("../src/app/api/lanflow/reports/route")>("src/app/api/lanflow/reports/route.ts", deps);
+  const detail = loadSourceModule<typeof import("../src/app/api/lanflow/reports/[reportId]/route")>("src/app/api/lanflow/reports/[reportId]/route.ts", deps);
+  const request = new NextRequest("http://localhost/reports");
+  const params = { params: Promise.resolve({ reportId: "ad000000-0000-4000-8000-000000000001" }) };
+  for (const operation of [() => list.GET(request), () => list.POST(request), () => detail.GET(request, params), () => detail.DELETE(request, params)]) {
+    const response = await operation().catch(() => null);
+    expect.soft(response?.status).toBe(500);
+    if (response) {
+      expect(response.headers.get("Cache-Control")).toContain("no-store");
+      expect(JSON.stringify(await response.json())).not.toContain("private authentication diagnostic");
+    }
+  }
+});
+
+test("report mutations only acknowledge valid committed results", async () => {
+  const reportId = "ad000000-0000-4000-8000-000000000001";
+  const created = { id: reportId, reportNo: "RPT-20261203-001", cutoffAt: "2026-12-03T01:00:00Z", itemCount: 1 };
+  const deleted = { id: reportId, reportNo: created.reportNo, status: "deleted" };
+  let data: unknown;
+  const auth = async () => ({
+    ok: true, auth: { sub: reportId, role: "super_admin", locationIds: [reportId] }, supabase: {
+      rpc: async (name: string) => ({ data: name === "wake_rubber_queue" ? null : data, error: null }),
+    },
+  });
+  const deps = { "@/lib/server/auth": { requireAuth: auth, requireSystemManager: auth, hasSystemManagerAccess: () => true } };
+  const list = loadSourceModule<typeof import("../src/app/api/lanflow/reports/route")>("src/app/api/lanflow/reports/route.ts", deps);
+  const detail = loadSourceModule<typeof import("../src/app/api/lanflow/reports/[reportId]/route")>("src/app/api/lanflow/reports/[reportId]/route.ts", deps);
+  for (const [operation, receipt, invalid, status] of [
+    [() => list.POST(new Request("http://localhost/reports", { method: "POST", body: JSON.stringify({ locationId: reportId }) })),
+      created, [null, { ...created, reportNo: " " }, { ...created, itemCount: 0 }], 201],
+    [() => detail.DELETE(new Request("http://localhost/reports", { method: "DELETE" }), { params: Promise.resolve({ reportId }) }),
+      deleted, [null, { ...deleted, status: "active" }, { ...deleted, id: "ad000000-0000-4000-8000-000000000002" }], 200],
+  ] as const) {
+    for (data of invalid) {
+      const response = await operation();
+      expect.soft(response.status).toBe(503);
+      expect.soft(await response.json()).toHaveProperty("error");
+    }
+    data = receipt;
+    const response = await operation();
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(receipt);
+  }
+});

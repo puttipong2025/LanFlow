@@ -1,6 +1,5 @@
 import "server-only";
 import postgres from "postgres";
-import type { SupabaseClient } from "@supabase/supabase-js";
 
 let connection: ReturnType<typeof postgres> | undefined;
 let activeAttempt: Promise<boolean> | undefined;
@@ -62,11 +61,4 @@ export async function drainRubberQueueAfterUnlock(locationId: string): Promise<v
   for (let n = 0; n < 20 && Date.now() < deadline; n++) {
     if (!await processRubberQueueImmediately(locationId)) break;
   }
-}
-
-export async function drainRubberQueueAfterCashSession(client: SupabaseClient, sessionId: string): Promise<void> {
-  try {
-    const { data, error } = await client.from("cash_count_sessions").select("location_id").eq("id", sessionId).maybeSingle();
-    if (!error && data?.location_id) await drainRubberQueueAfterUnlock(data.location_id);
-  } catch { /* Durable due dates and the recovery tick remain authoritative. */ }
 }

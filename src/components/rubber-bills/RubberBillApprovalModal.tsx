@@ -118,7 +118,7 @@ export function RubberBillApprovalModal({
   const totalPages = Math.max(1, Math.ceil(queue.bills.length / 10));
   const currentPage = Math.min(page, totalPages);
   const visibleRequests = queue.bills.slice((currentPage - 1) * 10, currentPage * 10);
-  const priceAccess = useRubberApprovalPriceAccess(profile.id, visibleRequests.flatMap(request => request.approvalRequestId ? [request.approvalRequestId] : []), isOnline, !canManageSettings);
+  const priceAccess = useRubberApprovalPriceAccess(profile.id, visibleRequests.flatMap(request => request.approvalRequestId ? [request.approvalRequestId] : []), isOnline, !canManageSettings && !queue.isLoading);
   function priceBlock(request: RubberBill) {
     if (!isOnline) return "เชื่อมต่ออินเทอร์เน็ตเพื่ออนุมัติ";
     if (canManageSettings) return null;
@@ -130,6 +130,10 @@ export function RubberBillApprovalModal({
     return access.allowed ? null : `ราคาสูงกว่าเพดาน ${access.priceCap.toFixed(2)} บาท/กก. หรือข้อมูลราคาไม่พร้อม ต้องให้ System Manager หรือ Super Admin อนุมัติ`;
   }
 
+  const approvalBlock = confirmation?.kind === "approve" ? priceBlock(confirmation.bill) : null;
+  const needsCancellationReview = confirmation?.kind === "approve" && confirmation.bill.approvalOperation === "delete"
+    && !!confirmation.bill.approvalReasons?.includes("locked_correction");
+  const confirmDisabled = Boolean(approvalBlock) || (needsCancellationReview && !cancellationReviewReady);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -165,7 +169,6 @@ export function RubberBillApprovalModal({
   }
 
   async function handleApprove(request: RubberBill) {
-    if (priceBlock(request)) return;
     if (!request.approvalRequestId || busyIds.has(request.approvalRequestId) || requestLocksRef.current.has(request.approvalRequestId)) return;
     requestLocksRef.current.add(request.approvalRequestId);
     const errorKey = `${profile.id}:${request.locationId}:${request.approvalRequestId}`;
@@ -230,7 +233,7 @@ export function RubberBillApprovalModal({
   return (
     <ModalShell
       title={canManageSettings ? copy("ตั้งค่าและอนุมัติบิลยาง") : copy("อนุมัติบิลยาง")}
-      subtitle={queue.error ? `โหลดแล้ว ${queue.bills.length} รายการ` : `รออนุมัติ ${queue.bills.length} รายการ`}
+      subtitle={queue.error || queue.isRetrying ? `โหลดแล้ว ${queue.bills.length} รายการ` : `รออนุมัติ ${queue.bills.length} รายการ`}
       onClose={onClose}
       closeDisabled={isSaving}
       size="wide"
@@ -259,12 +262,12 @@ export function RubberBillApprovalModal({
           </div>
 
           <div className="space-y-3">
-            {isOnline && queue.error && (
-              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-800">
-                <p>โหลดคิวอนุมัติไม่ครบ · {queue.error.message}</p>
+            {isOnline && !queue.isLoading && (queue.error || queue.isRetrying) && (
+              <div role={queue.isRetrying ? "status" : "alert"} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-800">
+                <p>{queue.isRetrying ? "กำลังโหลดคิวของสาขาที่ขัดข้อง" : `โหลดคิวอนุมัติไม่ครบ · ${queue.error?.message}`}</p>
                 <button type="button" disabled={queue.isRetrying} onClick={() => void queue.retryFailed()}
                   className="focus-ring min-h-10 rounded-md border border-rose-200 bg-white px-3 font-semibold disabled:opacity-50">
-                  ลองใหม่
+                  {queue.isRetrying ? "กำลังลองใหม่" : "ลองใหม่"}
                 </button>
               </div>
             )}
@@ -277,12 +280,13 @@ export function RubberBillApprovalModal({
               </p>
             ) : locationsLoading || queue.isLoading ? (
               <div className="space-y-2" role="status" aria-label="กำลังโหลดงานรออนุมัติ">
+                {queue.totalBranches > 0 && <p className="text-sm text-ink/70">กำลังโหลด {queue.settledBranches}/{queue.totalBranches} สาขา</p>}
                 {[0, 1, 2].map((item) => <div key={item} className="h-24 animate-pulse rounded-md bg-field" />)}
               </div>
             ) : visibleRequests.length === 0 ? (
               <div className="py-6 text-center">
                 <p className="text-pretty text-sm text-ink/50">
-                  {queue.error ? "ไม่มีรายการจากสาขาที่โหลดสำเร็จ" : allLocations ? "ไม่มีงานรออนุมัติ" : "ไม่มีงานรออนุมัติในสาขานี้"}
+                  {queue.error || queue.isRetrying ? "ไม่มีรายการจากสาขาที่โหลดสำเร็จ" : allLocations ? "ไม่มีงานรออนุมัติ" : "ไม่มีงานรออนุมัติในสาขานี้"}
                 </p>
                 {!allLocations && activeLocations.length > 1 && <p className="mt-1 text-pretty text-xs text-ink/45">เลือกสาขาอื่นเพื่อตรวจคิวถัดไป</p>}
               </div>
@@ -391,21 +395,19 @@ export function RubberBillApprovalModal({
       <AlertDialog confirmClassName={confirmation?.kind === "delete" ? undefined : "bg-commit hover:bg-commit/90"}
         open={confirmation !== null}
         title={confirmation?.kind === "delete" ? "ลบคำขอถาวร?" : "อนุมัติคำขอนี้?"}
-        description={confirmation?.kind === "delete" ? "คำขอจะถูกลบถาวรและกู้คืนไม่ได้ แต่บิลจริงจะไม่ถูกสร้างหรือแก้ไข" : "ระบบจะตรวจ revision และ relation lock ล่าสุดก่อนบันทึก"}
+        description={confirmation?.kind === "delete" ? "คำขอจะถูกลบถาวรและกู้คืนไม่ได้ แต่บิลจริงจะไม่ถูกสร้างหรือแก้ไข" : approvalBlock ?? "ระบบจะตรวจ revision และ relation lock ล่าสุดก่อนบันทึก"}
         confirmLabel={confirmation?.kind === "delete" ? "ยืนยันลบคำขอ" : "ยืนยันอนุมัติ"}
-        confirmDisabled={confirmation?.kind === "approve" && confirmation.bill.approvalOperation === "delete"
-          && !!confirmation.bill.approvalReasons?.includes("locked_correction") && !cancellationReviewReady}
+        confirmDisabled={confirmDisabled}
         busy={false}
         onCancel={() => setConfirmation(null)}
         onConfirm={() => {
-          if (!confirmation) return;
+          if (!confirmation || confirmDisabled) return;
           const action = confirmation.kind === "delete" ? handleDelete : handleApprove;
           setConfirmation(null);
           void action(confirmation.bill);
         }}
       >
-        {confirmation?.kind === "approve" && confirmation.bill.approvalOperation === "delete"
-          && confirmation.bill.approvalReasons?.includes("locked_correction") && confirmation.bill.approvalRequestId
+        {needsCancellationReview && confirmation.bill.approvalRequestId
           && <PurchaseCorrectionReview requestId={confirmation.bill.approvalRequestId} onReady={setCancellationReviewReady} />}
       </AlertDialog>
     </ModalShell>

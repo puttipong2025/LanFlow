@@ -525,6 +525,31 @@ for (const nullMetadata of [false, true]) test(`a bound numbering rejection stay
   expect(calls).toBe(1);
 });
 
+test("only an identity-bound payment rejection releases the draft for correction", async () => {
+  const event = await fixture();
+  let calls = 0;
+  const run = runner(async () => {
+    calls++;
+    return Response.json({ status: "failed", errorCode: "PURCHASE_PAYMENT_REJECTED",
+      commandId: calls === 1 ? crypto.randomUUID() : event.payload.commandId,
+      clientTempId: event.id, operation: event.operation, errorMessage: "ยอดจ่ายกีบไม่ตรงกับยอดบิล" }, { status: 400 });
+  });
+  await run.runRubberCentralQueue(client, owner);
+  const [deferred] = await queue.getPendingEvents(event);
+  expect(deferred.status).toBe("pending");
+  await queue.updateSyncEvent({ ...deferred, nextAttemptAt: 0 } as typeof deferred);
+  await run.runRubberCentralQueue(client, owner);
+  const [saved] = await queue.getPendingEvents(event);
+  expect(saved.status).toBe("failed");
+  expect(saved.failureHttpStatus).toBe(400);
+  expect(saved.failureCode).toBe("PURCHASE_PAYMENT_REJECTED");
+  expect(saved.serverSubmissionAttempted).toBe(false);
+  const local = (await import("../src/lib/rubber-bills/local-feed")).rubberBillFromSyncEvent(saved, owner);
+  expect(local?.canCorrectSyncFailure).toBe(true);
+  await run.runRubberCentralQueue(client, owner, true);
+  expect(calls).toBe(2);
+});
+
 for (const status of [400, 403, 409]) test(`a bound FSC rejection remains editable and can save a corrected command (${status})`, async () => {
   const event = await fixture(); let calls = 0; const settings = { enabled: false, revision: 2, mode: "choice", rate: 2 }; const remembered: unknown[][] = [];
   event.payload.purchaseFsc = { kind: "fsc", documents: [1, 2], sixCuts: true, basePrice: 20, rate: 1.5, price: 21.5, settingsRevision: 1, notice: DEFAULT_FSC_NOTICE };

@@ -22,6 +22,7 @@ export async function commitCacheRefresh(metadata: CacheMetadata, expected: Rubb
   checks: ReceiptCheck[] = [], locationId = "", signal?: AbortSignal) {
   validateReceiptChecks(checks, expected, locationId);
   if (signal?.aborted) throw new Error("การอัปเดตถูกยกเลิก");
+  const expectedById = new Map(expected.map(row => [row.billId, row]));
   const db = await getSyncDb();
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction([BUSINESS_CACHE_META_STORE, RUBBER_BILL_RECEIPT_STORE, RUBBER_BILL_RECEIPT_TOMBSTONE_STORE], "readwrite");
@@ -39,9 +40,9 @@ export async function commitCacheRefresh(metadata: CacheMetadata, expected: Rubb
       const request = receipts.get(check.billId);
       request.onsuccess = () => {
         const current = request.result as RubberBillReceiptSnapshot | undefined;
-        const before = expected.find(row => row.billId === check.billId)!;
+        const before = expectedById.get(check.billId);
         // Preserve concurrent additions/updates/removals, including deletion tombstones.
-        if (!current || JSON.stringify(current) !== JSON.stringify(before)) { tx.abort(); return; }
+        if (!current || !before || JSON.stringify(current) !== JSON.stringify(before)) { tx.abort(); return; }
         if (check.state === "deleted") {
           tombstones.put({ key: `bill:${locationId}:${check.billId}` });
           receipts.delete(check.billId);

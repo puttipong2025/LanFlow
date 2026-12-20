@@ -297,14 +297,16 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
             }
             return;
           }
-          if (matchesRejection && !event.centralAccepted && [400, 403, 409].includes(response.status)
-            && row.errorCode === "FSC_REJECTED" && row.operation === event.operation
+          const fscRejected = matchesRejection && row.errorCode === "FSC_REJECTED" && [400, 403, 409].includes(response.status);
+          const paymentRejected = matchesRejection && row.errorCode === "PURCHASE_PAYMENT_REJECTED" && response.status === 400;
+          if (matchesRejection && !event.centralAccepted && (fscRejected || paymentRejected) && row.operation === event.operation
             && action !== "approve" && action !== "cancel") {
-            const failed: CentralEvent = { ...event, status: "failed", failureCode: "FSC_REJECTED",
+            const failed: CentralEvent = { ...event, status: "failed", failureCode: paymentRejected ? "PURCHASE_PAYMENT_REJECTED" : "FSC_REJECTED",
               failureHttpStatus: response.status, serverSubmissionAttempted: false, nextAttemptAt: Number.MAX_SAFE_INTEGER,
-              errorMessage: typeof row.errorMessage === "string" && row.errorMessage.length <= 500 ? row.errorMessage : "ข้อมูล FSC ไม่ผ่านเงื่อนไข กรุณาแก้ไขบิล" };
+              errorMessage: typeof row.errorMessage === "string" && row.errorMessage.length <= 500 ? row.errorMessage
+                : paymentRejected ? "กรุณาตรวจและยืนยันยอดจ่ายกีบใหม่" : "ข้อมูล FSC ไม่ผ่านเงื่อนไข กรุณาแก้ไขบิล" };
             if (await reconcileSyncEventsIfCurrent([event], failed)) {
-              if (response.status === 409) {
+              if (fscRejected && response.status === 409) {
                 try {
                   const bootstrap = await authFetch("/api/lanflow", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
                   const data = bootstrap.ok ? await bootstrap.json() : null;

@@ -112,6 +112,18 @@ for (const [file, method] of [
   expect(calls).toBe(0);
 });
 
+test("cash receipt contains a thrown authentication failure", async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/cash-branch-transfers/[id]/receive/route")>(
+    "src/app/api/lanflow/cash-branch-transfers/[id]/receive/route.ts", {
+      "@/lib/server/auth": { requireAuth: async () => { throw new Error("upstream authentication failure"); } },
+    },
+  );
+  const response = await route.POST(new Request("http://local/cash", { method: "POST", body: "{}" }), params())
+    .catch(() => undefined);
+  expect(response?.status).toBe(500);
+  expect(await response?.json()).toEqual({ error: "ดำเนินการรายการเงินสดไม่สำเร็จ" });
+});
+
 test("all cash entry points preserve an authentication rejection without calling the database", async () => {
   let calls = 0;
   for (const [file, methods] of [

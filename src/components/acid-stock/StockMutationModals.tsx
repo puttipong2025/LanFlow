@@ -16,7 +16,7 @@ function newCommandId() {
 }
 
 function isAmbiguousFailure(error: unknown) {
-  return !(error instanceof ApiResponseError) || error.status >= 500;
+  return !(error instanceof ApiResponseError) || error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
 function failureMessage(error: unknown, fallback: string) {

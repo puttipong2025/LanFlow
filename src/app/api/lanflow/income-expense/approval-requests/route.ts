@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
+import { summarizeUpstreamError } from "@/lib/server/auth-access-failure";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import {
   isApprovalRequestResult,
@@ -7,14 +8,10 @@ import {
   publicIncomeExpenseErrorMessage,
 } from "@/lib/income-expense/contracts";
 
-type ApprovalRpcResponse = {
-  status?: string;
-  errorMessage?: string;
-};
-
 export async function POST(request: NextRequest) {
   try { return await createApproval(request); }
-  catch {
+  catch (error) {
+    console.error("Create income-expense approval request API error", summarizeUpstreamError(error));
     return NextResponse.json({ status: "failed", errorMessage: "ตรวจสอบคำขออนุมัติไม่สำเร็จ" },
       { status: 503, headers: { "Cache-Control": "private, no-store" } });
   }
@@ -39,34 +36,24 @@ async function createApproval(request: NextRequest) {
     return NextResponse.json({ status: "failed", errorMessage: "Invalid request body" }, { status: 400 });
   }
 
-  try {
-    const { data, error } = await authCheck.supabase.rpc(
-      "create_income_expense_approval_request",
-      { payload }
+  const { data: result, error } = await authCheck.supabase.rpc(
+    "create_income_expense_approval_request",
+    { payload },
+  );
+  if (error) throw error;
+
+  if (!isApprovalRequestResult(result)) {
+    return NextResponse.json(
+      { status: "failed", errorMessage: "ระบบไม่ตอบกลับผลคำขออนุมัติตามรูปแบบที่กำหนด" },
+      { status: 500 },
     );
-
-    if (error) {
-      console.error("RPC create_income_expense_approval_request error:", error);
-      return NextResponse.json({ status: "failed", errorMessage: "ตรวจสอบคำขออนุมัติไม่สำเร็จ" }, { status: 503 });
-    }
-
-    const result = (data || {}) as ApprovalRpcResponse;
-    if (!isApprovalRequestResult(result)) {
-      return NextResponse.json(
-        { status: "failed", errorMessage: "ระบบไม่ตอบกลับผลคำขออนุมัติตามรูปแบบที่กำหนด" },
-        { status: 500 },
-      );
-    }
-    if (result.status === "pending" || result.status === "no_approval") {
-      return NextResponse.json(result, { status: 200 });
-    }
-
-    return NextResponse.json({
-      ...result,
-      errorMessage: publicIncomeExpenseErrorMessage(result.errorMessage, "ตรวจสอบคำขออนุมัติไม่สำเร็จ"),
-    }, { status: 400 });
-  } catch (error: unknown) {
-    console.error("Create income-expense approval request API error:", error);
-    return NextResponse.json({ status: "failed", errorMessage: "ตรวจสอบคำขออนุมัติไม่สำเร็จ" }, { status: 503 });
   }
+  if (result.status === "pending" || result.status === "no_approval") {
+    return NextResponse.json(result);
+  }
+
+  return NextResponse.json({
+    status: result.status,
+    errorMessage: publicIncomeExpenseErrorMessage(result.errorMessage, "ตรวจสอบคำขออนุมัติไม่สำเร็จ"),
+  }, { status: result.status === "conflict" ? 409 : 400 });
 }

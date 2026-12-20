@@ -1,6 +1,7 @@
 import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
 import { QueryClient } from "@tanstack/react-query";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -14,6 +15,150 @@ import { loadSourceModule } from "./helpers/load-source-module";
 function readSource(path: string) {
   return readFileSync(resolve(path), "utf8");
 }
+
+for (const form of ["receive", "transfer"] as const) {
+  for (const [status, uncertain] of [[400, false], [408, true], [429, true], [503, true]] as const) {
+    test(`stock ${form} preserves command identity for an uncertain HTTP ${status}`, async () => {
+      const states: any[] = [], refs: Array<{ current: unknown }> = [];
+      let stateIndex = 0, refIndex = 0;
+      let submit!: (event: { preventDefault: () => void }) => Promise<void>;
+      const writes: Record<string, unknown>[] = [];
+      const drafts: any[] = [];
+      const { ApiResponseError } = loadSourceModule<typeof import("../src/lib/auth-fetch")>("src/lib/auth-fetch.ts", {});
+      const noop = () => {};
+      const module = loadSourceModule<typeof import("../src/components/acid-stock/StockMutationModals")>(
+        "src/components/acid-stock/StockMutationModals.tsx", {
+          react: {
+            useState: (initial: unknown) => {
+              const index = stateIndex++;
+              if (!(index in states)) states[index] = typeof initial === "function" ? initial() : initial;
+              return [states[index], (next: unknown) => { states[index] = typeof next === "function" ? next(states[index]) : next; }];
+            },
+            useRef: (current: unknown) => refs[refIndex++] ?? (refs[refIndex - 1] = { current }),
+          },
+          "react/jsx-runtime": { jsx: (type: unknown, props: { onSubmit?: typeof submit }) => {
+            if (type === "form") submit = props.onSubmit!;
+            return {};
+          }, jsxs: (type: unknown, props: { onSubmit?: typeof submit }) => {
+            if (type === "form") submit = props.onSubmit!;
+            return {};
+          } },
+          "@/lib/auth-fetch": { ApiResponseError },
+          "@/hooks/usePersistentFormDraft": { usePersistentFormDraft: ({ value }: { value: unknown }) => ({
+            hydrated: true, clearDraft: async () => {},
+            flushDraft: async (override?: unknown) => { drafts.push(override ?? value); },
+          }) },
+          "@/components/shared/ModalShell": {}, "@/components/shared/Field": {}, "@/components/shared/NumberField": {},
+          sonner: { toast: { success: noop } },
+        },
+      );
+      const location = { id: "branch-a", name: "A" } as never;
+      const onSave = async (input: Record<string, unknown>) => {
+        writes.push(input);
+        if (writes.length === 1) throw new ApiResponseError(status, "Stock response failed");
+      };
+      const render = () => {
+        stateIndex = 0; refIndex = 0;
+        const common = { ownerUserId: "owner", location, online: true, onClose: noop, onSave,
+          products: [{ id: "product", name: "Product" }] as never };
+        if (form === "receive") module.ReceiveModal(common);
+        else module.TransferModal({ ...common, locations: [location, { id: "branch-b" }] as never, balances: new Map([["product", 10]]) });
+      };
+      render();
+      await submit({ preventDefault: noop });
+      expect(drafts.at(-1).ambiguous).toBe(uncertain);
+      render();
+      await submit({ preventDefault: noop });
+      const ids = form === "receive" ? ["entryId"] : ["outId", "inId"];
+      for (const key of ids) expect(writes[1][key] === writes[0][key]).toBe(uncertain);
+    });
+  }
+}
+
+for (const operation of ["write", "delete"] as const) {
+  test(`form draft ${operation} rejects a transaction abort after request success and allows retry`, async () => {
+    const drafts = loadSourceModule<typeof import("../src/lib/form-drafts")>("src/lib/form-drafts.ts", {}, {
+      window: { indexedDB: new IDBFactory() },
+    });
+    const partition = { ownerUserId: "owner", locationId: "branch", formType: "stock-receive" as const };
+    const initial = { quantity: 3 };
+    await drafts.writeFormDraft(partition, initial);
+    const originalPut = IDBObjectStore.prototype.put;
+    const originalDelete = IDBObjectStore.prototype.delete;
+    if (operation === "write") {
+      IDBObjectStore.prototype.put = function (...args: Parameters<typeof originalPut>) {
+        const request = originalPut.apply(this, args);
+        request.addEventListener("success", () => this.transaction.abort());
+        return request;
+      };
+    } else {
+      IDBObjectStore.prototype.delete = function (...args: Parameters<typeof originalDelete>) {
+        const request = originalDelete.apply(this, args);
+        request.addEventListener("success", () => this.transaction.abort());
+        return request;
+      };
+    }
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pending = operation === "write" ? drafts.writeFormDraft(partition, { quantity: 7 }) : drafts.deleteFormDraft(partition);
+      const result = await Promise.race([
+        Promise.resolve(pending).then(() => "committed", () => "rejected"),
+        new Promise<string>(resolve => { timeout = setTimeout(() => resolve("still pending"), 250); }),
+      ]);
+      expect(result).toBe("rejected");
+      expect(await drafts.readFormDraft(partition)).toEqual(initial);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+      IDBObjectStore.prototype.put = originalPut;
+      IDBObjectStore.prototype.delete = originalDelete;
+    }
+    await drafts.writeFormDraft(partition, { quantity: 7 });
+    expect(await drafts.readFormDraft(partition)).toEqual({ quantity: 7 });
+    await drafts.deleteFormDraft(partition);
+    expect(await drafts.readFormDraft(partition)).toBeNull();
+  });
+}
+
+test("queued form draft writes retain the value and branch captured when flushed", async () => {
+  const refs: Array<{ current: unknown }> = [];
+  let refIndex = 0;
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const firstStarted = new Promise<void>(resolve => { started = resolve; });
+  const writes: Array<{ branch: string; quantity: number }> = [];
+  const module = loadSourceModule<typeof import("../src/hooks/usePersistentFormDraft")>(
+    "src/hooks/usePersistentFormDraft.ts", {
+      react: {
+        useMemo: (factory: () => unknown) => factory(), useCallback: (callback: unknown) => callback,
+        useState: () => [true, () => {}], useEffect: () => {},
+        useRef: (current: unknown) => refs[refIndex++] ?? (refs[refIndex - 1] = { current }),
+      },
+      "@/lib/form-drafts": {
+        writeFormDraft: async (partition: { locationId: string }, value: { quantity: number }) => {
+          writes.push({ branch: partition.locationId, quantity: value.quantity });
+          if (writes.length === 1) { started(); await gate; }
+        },
+      },
+    },
+  );
+  const render = (branch: string, quantity: number) => {
+    refIndex = 0;
+    return module.usePersistentFormDraft({ partition: { ownerUserId: "owner", locationId: branch, formType: "stock-receive" },
+      enabled: true, value: { quantity }, onRestore: () => {} });
+  };
+  const original = render("branch-a", 3);
+  const first = original.flushDraft();
+  await firstStarted;
+  const queued = original.flushDraft();
+  const explicit = original.flushDraft({ quantity: 5 });
+  render("branch-b", 99);
+  release();
+  await Promise.all([first, queued, explicit]);
+  expect(writes).toEqual([
+    { branch: "branch-a", quantity: 3 }, { branch: "branch-a", quantity: 3 }, { branch: "branch-a", quantity: 5 },
+  ]);
+});
 
 test.describe("immediate mutation state contract", () => {
   test("rubber approval status reads cannot overlap and restore stale pending state", async () => {

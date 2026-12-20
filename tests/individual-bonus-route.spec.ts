@@ -73,6 +73,38 @@ test("missing or invalid delete acknowledgement is unavailable, never reported a
   const confirmed = harness(undefined, undefined, { deleted: true });
   expect((await confirmed.post({ model: "individual", action: "deleteIndividual", id: employee })).status).toBe(200);
 });
+
+test("individual confirmation rejects a result for a different request before acknowledging success", async () => {
+  const requestId = "ba030000-0000-4000-8000-000000000001";
+  const saved = { id: requestId, profileId: employee, profileName: "Employee", input: input(),
+    days: input().days, amount: 0, branches: [], canConfirm: true, issues: [],
+    fingerprint: "a".repeat(32), formulaVersion: "individual-bonus-v1", asOf: "2020-01-02T00:00:00Z" };
+  const body = { model: "individual", action: "confirmIndividual", input: input(), id: requestId, expected: "a".repeat(32) };
+  for (const data of [{}, { ...saved, id: employee }, { ...saved, id: null }]) {
+    const response = await harness(undefined, undefined, data).post(body);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toEqual({ error: "ระบบโบนัสยังไม่พร้อมใช้งาน กรุณาลองใหม่" });
+  }
+  for (const id of [requestId, requestId.toUpperCase()]) {
+    const response = await harness(undefined, undefined, saved).post({ ...body, id });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(saved);
+  }
+});
+
+test("individual detail reads reject a different result identity", async () => {
+  for (const data of [{}, { id: a }, { id: null }]) {
+    const response = await harness(undefined, undefined, data).get(`view=detail&id=${employee}`);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  }
+  for (const id of [employee, employee.toUpperCase()]) {
+    const response = await harness(undefined, undefined, { id: employee }).get(`view=detail&id=${id}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: employee });
+  }
+});
 test("pending request survives employee/header changes, retains identity and canonical payload", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage"); const data = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) } });

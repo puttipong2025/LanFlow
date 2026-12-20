@@ -9,6 +9,61 @@ const entryId = "93000000-0000-4000-8000-000000000001";
 const outId = "93000000-0000-4000-8000-000000000002";
 const inId = "93000000-0000-4000-8000-000000000003";
 
+for (const kind of ["entry", "product"] as const) {
+  for (const deciding of [false, true]) {
+    const path = `src/app/api/lanflow/stock-${kind}-approval-requests/${deciding ? "[id]/decide/" : ""}route.ts`;
+    type Handler = (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response>;
+    function fixture(fault?: string, data: unknown = { status: deciding ? "approved" : "pending", requestId: entryId }) {
+      let calls = 0;
+      const guard = async () => {
+        if (fault === "auth") throw new Error("private authentication diagnostic");
+        return { ok: true, supabase: { rpc: async () => {
+          calls++;
+          if (fault === "rpc-throw") throw new Error("private transport diagnostic");
+          if (fault === "rpc-error") return { data: null, error: { code: "XX000", message: "private SQL diagnostic" } };
+          return { data, error: null };
+        } } };
+      };
+      const route = loadSourceModule<{ POST: Handler }>(path, {
+        "@/lib/server/auth": { requireAuth: guard, requireSystemManager: guard },
+      });
+      return { calls: () => calls, submit: (id = entryId) => route.POST(new Request("http://local/stock-approvals", {
+        method: "POST", body: JSON.stringify(deciding ? { decision: "approved" } : {
+          stockEntryId: entryId, requestType: "create_product", name: "Product", unit: "unit",
+        }),
+      }), { params: Promise.resolve({ id }) }) };
+    }
+    for (const fault of ["auth", "rpc-throw", "rpc-error", "sql-result", "unexpected-status"]) {
+      test(`stock ${kind} ${deciding ? "decision" : "request"} contains ${fault} without exposing diagnostics`, async () => {
+        const data = fault === "sql-result" ? { status: "failed", errorMessage: "private SQL diagnostic" }
+          : { status: "private unexpected diagnostic" };
+        const h = fixture(fault, data);
+        const response = await h.submit().catch(() => undefined);
+        expect(response?.status).toBe(503);
+        expect(response!.headers.get("cache-control")).toContain("no-store");
+        expect(await response!.text()).not.toContain("private");
+      });
+    }
+    test(`stock ${kind} ${deciding ? "decision" : "request"} preserves confirmed results and known business errors`, async () => {
+      const success = await fixture().submit();
+      expect(success.status).toBe(200);
+      expect(await success.json()).toEqual({ status: deciding ? "approved" : "pending", requestId: entryId });
+      const errorMessage = deciding ? "ไม่พบคำขออนุมัติ" : kind === "entry" ? "ไม่พบรายการสต็อก" : "กรุณาระบุชื่อสินค้า";
+      const denied = await fixture(undefined, { status: "failed", errorMessage }).submit();
+      expect(denied.status).toBe(400);
+      expect(await denied.json()).toEqual({ status: "failed", errorMessage });
+    });
+    if (deciding) {
+      test(`stock ${kind} decision validates request UUID and returned identity`, async () => {
+        const invalid = fixture();
+        expect((await invalid.submit("invalid")).status).toBe(400);
+        expect(invalid.calls()).toBe(0);
+        expect((await fixture(undefined, { status: "approved", requestId: outId }).submit()).status).toBe(503);
+      });
+    }
+  }
+}
+
 function validMovementPage(overrides: Record<string, unknown> = {}) {
   return {
     rows: [{
@@ -39,7 +94,7 @@ function validMovementPage(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function loadRoute(rpc: (name: string, args: unknown) => Promise<unknown>) {
+function loadRoute(rpc: (name: string, args: unknown) => Promise<unknown>, accessibleLocationId = locationId) {
   return loadSourceModule<typeof import("../src/app/api/lanflow/acid-stock/route")>(
     "src/app/api/lanflow/acid-stock/route.ts",
     {
@@ -49,7 +104,7 @@ function loadRoute(rpc: (name: string, args: unknown) => Promise<unknown>) {
           auth: {
             sub: "94000000-0000-4000-8000-000000000001",
             canAccessSystemManager: false,
-            locationIds: [locationId],
+            locationIds: [accessibleLocationId],
           },
           supabase: { rpc },
         }),
@@ -65,6 +120,67 @@ function post(route: ReturnType<typeof loadRoute>, payload: unknown) {
     body: JSON.stringify(payload),
   }));
 }
+
+test("stock client rejects unconfirmed 200 responses and preserves explicit HTTP errors", async () => {
+  let response = Response.json({});
+  const auth = loadSourceModule<typeof import("../src/lib/auth-fetch")>("src/lib/auth-fetch.ts", {});
+  const hook = loadSourceModule<typeof import("../src/hooks/useAcidStock")>("src/hooks/useAcidStock.ts", {
+    "@/lib/auth-fetch": { ...auth, authFetch: async () => response },
+    "@/hooks/useStockEntryApprovals": { STOCK_ENTRY_APPROVAL_REQUESTS_KEY: "requests" },
+    "@tanstack/react-query": {
+      useQuery: () => ({}), useInfiniteQuery: () => ({}), useQueryClient: () => ({}),
+      useMutation: (options: { mutationFn: unknown }) => ({ mutateAsync: options.mutationFn }),
+    },
+  });
+  const stock = hook.useAcidStock(locationId, { online: true, search: "", type: "all", fromDate: "", toDate: "" });
+  const input = { entryId, locationId, productId, txDate: "2026-10-13", quantity: 1, amount: 0 };
+  const confirmed = { status: "synced", id: entryId, serverBillNo: "AS-261013-0001", serverReceivedAt: "2026-10-13T01:02:03Z" };
+  for (const body of [null, {}, { ...confirmed, id: outId }, { ...confirmed, serverBillNo: "" }]) {
+    response = Response.json(body);
+    const error = await stock.receiveStock(input).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(auth.ApiResponseError);
+    expect(error).toMatchObject({ status: 503 });
+  }
+  response = new Response("invalid JSON", { status: 200 });
+  await expect(Promise.resolve(stock.receiveStock(input))).rejects.toMatchObject({ status: 503 });
+  response = Response.json(null, { status: 400 });
+  await expect(Promise.resolve(stock.receiveStock(input))).rejects.toMatchObject({ status: 400, message: "บันทึกสต็อกไม่สำเร็จ" });
+  response = Response.json(confirmed);
+  expect(await stock.receiveStock(input)).toEqual(confirmed);
+  const transfer = { outId, inId, fromLocationId: locationId, toLocationId: targetLocationId, productId, txDate: "2026-10-13", quantity: 1 };
+  response = Response.json({ status: "synced", outId, inId: entryId, transferBillNo: "AT-1", serverReceivedAt: confirmed.serverReceivedAt });
+  await expect(Promise.resolve(stock.transferStock(transfer))).rejects.toMatchObject({ status: 503 });
+  const transferred = { status: "synced", outId, inId, transferBillNo: "AT-1", serverReceivedAt: confirmed.serverReceivedAt };
+  response = Response.json(transferred);
+  expect(await stock.transferStock(transfer)).toEqual(transferred);
+});
+
+test("stock reads and writes accept canonical PostgreSQL UUID casing", async () => {
+  const branch = "9a000000-0000-4000-8000-000000000001";
+  const entry = "9b000000-0000-4000-8000-000000000001";
+  const product = "9c000000-0000-4000-8000-000000000001";
+  const calls: Array<{ name: string; args: unknown }> = [];
+  const route = loadRoute(async (name, args) => {
+    calls.push({ name, args });
+    return { data: name === "get_stock_balances" ? [] : { status: "synced", id: entry,
+      serverBillNo: "AS-261013-0001", serverReceivedAt: "2026-10-13T01:02:03Z" }, error: null };
+  }, branch);
+  const read = await route.GET({ nextUrl: new URL(`http://local/?locationId=${branch.toUpperCase()}&view=balances`) } as never);
+  expect(read.status).toBe(200);
+  const payload = { action: "receive", entryId: entry, locationId: branch, productId: product,
+    txDate: "2026-10-13", quantity: 1, amount: 0 };
+  const response = await post(route, { ...payload, entryId: entry.toUpperCase(),
+    locationId: branch.toUpperCase(), productId: product.toUpperCase() });
+  expect(response.status).toBe(200);
+  expect(calls).toEqual([
+    { name: "get_stock_balances", args: { p_location_id: branch } },
+    { name: "sync_stock_entry", args: { payload } },
+  ]);
+  const identicalLocations = await post(route, { action: "transfer", outId, inId,
+    fromLocationId: branch, toLocationId: branch.toUpperCase(), productId, txDate: "2026-10-13", quantity: 1 });
+  expect(identicalLocations.status).toBe(400);
+  expect(calls).toHaveLength(2);
+});
 
 test("rejects unknown stock actions before calling an RPC", async () => {
   let calls = 0;
@@ -438,4 +554,35 @@ test("rejects a non-ISO next movement timestamp", async () => {
   } as never);
 
   expect(response.status).toBe(500);
+});
+
+test("stock movement pages respect the requested limit and advance beyond the previous page", async () => {
+  const original = validMovementPage().rows[0];
+  const boundary = { ...original, created_at: "2026-10-13T01:02:03.000002Z" };
+  let page = validMovementPage({ rows: [boundary], nextCreatedAt: boundary.created_at });
+  const route = loadRoute(async () => ({ data: page, error: null }));
+  const read = (cursor = "", limit = 1) => route.GET({
+    nextUrl: new URL(`http://local/?locationId=${locationId}&limit=${limit}&cursor=${cursor}`),
+  } as never);
+  const first = await read();
+  expect(first.status).toBe(200);
+  const cursor = (await first.json()).nextCursor;
+  const older = { ...boundary, created_at: "2026-10-13T01:02:03.000001Z" };
+  for (const rows of [[boundary], [{ ...boundary, created_at: "2026-10-13T01:02:03.000003Z" }],
+    [{ ...boundary, tx_date: "2026-10-14" }], [{ ...boundary, source_id: outId, movement_id: `stock-entry:${outId}` }],
+    [older, { ...older, created_at: "2026-10-13T01:02:02Z" }]]) {
+    page = validMovementPage({ rows, hasMore: false, nextTxDate: null, nextCreatedAt: null, nextMovementId: null });
+    expect((await read(cursor)).status).toBe(500);
+  }
+  page = validMovementPage({ rows: [older], hasMore: false, nextTxDate: null, nextCreatedAt: null, nextMovementId: null });
+  const next = await read(cursor);
+  expect(next.status).toBe(200);
+  expect((await next.json()).movements).toHaveLength(1);
+  const other = { ...older, source_id: outId, movement_id: `stock-entry:${outId}` };
+  for (const rows of [[other, boundary], [boundary, boundary], [boundary, older]]) {
+    page = validMovementPage({ rows, hasMore: false, nextTxDate: null, nextCreatedAt: null, nextMovementId: null });
+    expect((await read("", 2)).status).toBe(500);
+  }
+  page = validMovementPage({ rows: [boundary, other], hasMore: false, nextTxDate: null, nextCreatedAt: null, nextMovementId: null });
+  expect((await read("", 2)).status).toBe(200);
 });

@@ -5,6 +5,11 @@ import { loadSourceModule } from "./helpers/load-source-module";
 import { dashboardSummaryFixture } from "./helpers/dashboard-summary";
 
 const locationId = "71aa0000-0000-4000-8000-000000000001";
+const history = {
+  selectedDate: "2026-10-31", availableFrom: "2026-10-17", availableTo: "2026-10-31",
+  retentionDays: 15, counts: { all: 0, create: 0, update: 0, delete: 0 },
+  latestAt: null, rows: [], nextCursor: null,
+};
 
 for (const endpoint of ["", "feed", "snapshot"] as const) test(`dashboard ${endpoint || "overview"} blocks unauthorized reads before RPC`, async () => {
   let calls = 0;
@@ -34,7 +39,7 @@ for (const endpoint of ["", "feed"] as const) test(`dashboard ${endpoint || "ove
         requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] }, supabase: {
           rpc: async (_name: string, args: Record<string, unknown>) => {
             calls.push(args);
-            return { data: { rows: [], summary: {}, counts: {}, nextCursor: null }, error: null };
+            return { data: { ...history, summary: {} }, error: null };
           },
         } }),
         hasSystemManagerAccess: () => false,
@@ -43,10 +48,32 @@ for (const endpoint of ["", "feed"] as const) test(`dashboard ${endpoint || "ove
   );
   const timestamp = "2026-10-31T09:15:30.123456+07:00";
   const cursor = Buffer.from(`${timestamp}|${locationId}`, "utf8").toString("base64");
-  const response = await route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard${endpoint ? `/${endpoint}` : ""}?locationId=${locationId}&cursor=${encodeURIComponent(cursor)}`));
+  const response = await route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard${endpoint ? `/${endpoint}` : ""}?locationId=${locationId.toUpperCase()}&cursor=${encodeURIComponent(cursor)}`));
   expect(response.status).toBe(200);
   expect(calls).toHaveLength(1);
+  expect(calls[0].p_location_id).toBe(locationId);
   expect(calls[0].p_cursor_at).toBe(timestamp);
+});
+
+test("dashboard snapshot reads an assigned branch with an uppercase UUID", async () => {
+  const calls: unknown[] = [];
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/dashboard/snapshot/route")>(
+    "src/app/api/lanflow/dashboard/snapshot/route.ts", {
+      "@/lib/server/auth": {
+        requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] }, supabase: {
+          rpc: async (_name: string, args: unknown) => {
+            calls.push(args);
+            return { data: { status: "dirty", sourceVersion: 1, snapshotVersion: 0, summary: null,
+              calculatedAt: null, manualRequestedAt: null, lastError: null }, error: null };
+          },
+        } }),
+        hasSystemManagerAccess: () => false,
+      },
+    },
+  );
+  const response = await route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard/snapshot?locationId=${locationId.toUpperCase()}`));
+  expect(response.status).toBe(200);
+  expect(calls).toEqual([{ p_location_id: locationId }]);
 });
 
 for (const endpoint of ["", "feed"] as const) test(`dashboard ${endpoint || "overview"} rejects non-ISO cursor timestamps before RPC`, async () => {
@@ -93,7 +120,7 @@ test("money history validates numbered pages and preserves the legacy cursor pat
         requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] }, supabase: {
           rpc: async (_name: string, args: Record<string, unknown>) => {
             calls.push(args);
-            return { data: { rows: [], counts: { all: 0 }, nextCursor: null }, error: null };
+            return { data: history, error: null };
           },
         } }),
         hasSystemManagerAccess: () => false,
@@ -113,6 +140,48 @@ test("money history validates numbered pages and preserves the legacy cursor pat
   expect((await get(`cursor=${encodeURIComponent(cursor)}`)).status).toBe(200);
   expect(calls[2]).toMatchObject({ p_cursor_at: "2026-10-31T01:00:00Z", p_cursor_id: locationId });
   expect(calls[2]).not.toHaveProperty("p_page");
+});
+
+test("money history rejects data that would break row rendering or pagination", async () => {
+  const occurredAt = "2026-10-31T09:15:30.123456+07:00";
+  const row = {
+    id: locationId, sourceType: "income_expense", action: "create", kind: "income",
+    number: "I-01", title: "รายรับ", direction: "income", amount: 123,
+    actorName: "ผู้บันทึก", occurredAt,
+  };
+  const payload = {
+    ...history, counts: { all: 1, create: 1, update: 0, delete: 0 },
+    latestAt: occurredAt, rows: [row], nextCursor: { at: occurredAt, id: row.id },
+  };
+  let data: unknown = payload;
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/dashboard/feed/route")>(
+    "src/app/api/lanflow/dashboard/feed/route.ts", {
+      "@/lib/server/auth": {
+        requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] }, supabase: {
+          rpc: async () => ({ data, error: null }),
+        } }),
+        hasSystemManagerAccess: () => false,
+      },
+    },
+  );
+  const get = () => route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard/feed?locationId=${locationId}`));
+  const valid = await get();
+  expect(valid.status).toBe(200);
+  expect(await valid.json()).toEqual({
+    ...payload, nextCursor: Buffer.from(`${occurredAt}|${row.id}`).toString("base64"),
+  });
+  for (const patch of [
+    { rows: [null] },
+    { rows: [{ ...row, occurredAt: "not-a-timestamp" }] },
+    { rows: [{ ...row, title: {} }] },
+    { counts: { ...payload.counts, all: "1" } },
+    { nextCursor: {} },
+  ]) {
+    data = { ...payload, ...patch };
+    const response = await get();
+    expect.soft(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  }
 });
 
 for (const [message, expectedStatus] of [

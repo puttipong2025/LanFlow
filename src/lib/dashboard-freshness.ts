@@ -22,7 +22,8 @@ export function dashboardPollInterval(
   now = Date.now(),
 ): number | false {
   if (!data) return false;
-  if (requestedVersion !== null && data.snapshotVersion < requestedVersion && data.status !== "failed") return 1_000;
+  if (requestedVersion !== null && data.snapshotVersion < requestedVersion
+    && (data.status !== "failed" || data.sourceVersion < requestedVersion)) return 1_000;
   if (data.status === "queued" || data.status === "running") return 5_000;
   // Failure backoff applies even when there is no previous successful summary.
   if (data.status === "failed") {

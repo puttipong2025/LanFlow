@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSystemManager } from "@/lib/server/auth";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
+import { cashCountActiveResponse, cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
-import { isMatchingApprovalDecision } from "@/lib/income-expense/approval-decision-response";
 import {
   isApprovalDecisionResult,
   isValidApprovalComment,
@@ -14,8 +14,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-  const adminCheck = await requireSystemManager(request);
-  if (!adminCheck.ok) return adminCheck.response;
+    const adminCheck = await requireSystemManager(request);
+    if (!adminCheck.ok) return adminCheck.response;
 
     const { id } = await params;
     const input = await readBoundedUtf8Body(request, 8 * 1024);
@@ -52,6 +52,8 @@ export async function POST(
     );
 
     if (error) {
+      const lock = cashCountLockResponse(error.message) ?? cashCountActiveResponse(error.message);
+      if (lock) return lock;
       console.error("RPC decide_income_expense_approval_request error:", error);
       return NextResponse.json({ status: "failed", errorMessage: "ดำเนินการคำขอไม่สำเร็จ" }, { status: 503 });
     }
@@ -61,8 +63,7 @@ export async function POST(
       && rawResult.requestId === undefined
       ? { ...rawResult, requestId }
       : rawResult;
-    if (!isApprovalDecisionResult(result, requestId)
-        || ((result.status === "approved" || result.status === "rejected") && !isMatchingApprovalDecision(result, requestId, decision))) {
+    if (!isApprovalDecisionResult(result, requestId, decision)) {
       return NextResponse.json(
         { status: "failed", errorMessage: "ระบบไม่ตอบกลับผลการอนุมัติตามรูปแบบที่กำหนด" },
         { status: 500 },
@@ -75,6 +76,10 @@ export async function POST(
       return NextResponse.json({ requestId, status: result.status });
     }
 
+    if (typeof result.errorMessage === "string") {
+      const lock = cashCountLockResponse(result.errorMessage) ?? cashCountActiveResponse(result.errorMessage);
+      if (lock) return lock;
+    }
     return NextResponse.json({
       requestId,
       status: result.status,

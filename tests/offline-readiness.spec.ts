@@ -111,7 +111,7 @@ test("a manifest timeout does not poison the next visibility-triggered attempt",
   const signals: AbortSignal[] = [];
   const component = loadSourceModule<typeof import("../src/components/lanflow/OfflineReadinessStatus")>(
     "src/components/lanflow/OfflineReadinessStatus.tsx", {
-      react: { useState: (value: unknown) => [value, () => {}], useEffect: (callback: () => void) => { effect = callback; } },
+      react: { useState: (value: unknown) => [value, () => {}], useRef: (current: unknown) => ({ current }), useEffect: (callback: () => void) => { effect = callback; } },
       "@/lib/offline-readiness": {
         readOfflineManifest: async (_online: boolean, signal: AbortSignal) => {
           signals.push(signal);
@@ -148,7 +148,7 @@ test("worker replacement during a manifest fetch discards its obsolete readiness
   const delays: number[] = [];
   const component = loadSourceModule<typeof import("../src/components/lanflow/OfflineReadinessStatus")>(
     "src/components/lanflow/OfflineReadinessStatus.tsx", {
-      react: { useState: (value: unknown) => [value, (next: { ready?: boolean }) => states.push(next)], useEffect: (callback: () => void) => { effect = callback; } },
+      react: { useState: (value: unknown) => [value, (next: { ready?: boolean }) => { if (next && typeof next === "object") states.push(next); }], useRef: (current: unknown) => ({ current }), useEffect: (callback: () => void) => { effect = callback; } },
       "@/lib/offline-readiness": {
         readOfflineManifest: () => new Promise((resolve) => { resolveManifest = resolve; }),
         inspectOfflineReadiness: async () => ({ ready: true, percent: 100, detail: "obsolete" }),
@@ -183,7 +183,7 @@ for (const assets of ["available", "manifest-outage", "missing-worker", "missing
   const states: Array<{ ready?: boolean }> = [];
   const component = loadSourceModule<typeof import("../src/components/lanflow/OfflineReadinessStatus")>(
     "src/components/lanflow/OfflineReadinessStatus.tsx", {
-      react: { useState: (value: unknown) => [value, (next: { ready?: boolean }) => states.push(next)], useEffect: (callback: () => void) => { effect = callback; } },
+      react: { useState: (value: unknown) => [value, (next: { ready?: boolean }) => { if (next && typeof next === "object") states.push(next); }], useRef: (current: unknown) => ({ current }), useEffect: (callback: () => void) => { effect = callback; } },
       "@/lib/lanflow/bootstrap-cache": { readBootstrapCache: () => ({ profile: { role: "admin" } }) },
       "@/lib/rubber-bills/numbering-idb": numbering,
       "@/lib/offline-readiness": {
@@ -205,9 +205,11 @@ for (const assets of ["available", "manifest-outage", "missing-worker", "missing
   } finally { if (typeof cleanup === "function") cleanup(); }
 });
 
-test("first issuer registration retries after a temporary outage without needing a tab change", async () => {
+test("first issuer registration waits for manual retry after a temporary outage", async () => {
   const branch = "af000000-0000-4000-8000-000000000003";
   let effect: (() => void | (() => void)) | undefined;
+  const ref = { current: { pending: false, failed: false } };
+  const events = new Map<string, () => void>();
   const requests: string[] = [];
   const timers = new Map<number, { callback: () => void; delay: number }>();
   let timerId = 0;
@@ -225,7 +227,7 @@ test("first issuer registration retries after a temporary outage without needing
   );
   const component = loadSourceModule<typeof import("../src/components/lanflow/OfflineReadinessStatus")>(
     "src/components/lanflow/OfflineReadinessStatus.tsx", {
-      react: { useState: (value: unknown) => [value, () => {}], useEffect: (callback: () => void) => { effect = callback; } },
+      react: { useState: (value: unknown) => [value, () => {}], useRef: () => ref, useEffect: (callback: () => void) => { effect = callback; } },
       "@/lib/lanflow/bootstrap-cache": { readBootstrapCache: () => ({ profile: { role: "admin" } }) },
       "@/lib/rubber-bills/numbering-idb": numbering,
       "@/lib/offline-readiness": {
@@ -233,22 +235,42 @@ test("first issuer registration retries after a temporary outage without needing
         inspectOfflineReadiness: async () => ({ ready: true, percent: 100, detail: "ready" }),
       },
     }, {
-      window: { caches: {}, addEventListener: () => {}, removeEventListener: () => {} },
-      navigator: { serviceWorker: { addEventListener: () => {}, removeEventListener: () => {} } },
-      document: { hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
+      window: { caches: {}, addEventListener: events.set.bind(events), removeEventListener: () => {} },
+      navigator: { serviceWorker: { addEventListener: events.set.bind(events), removeEventListener: () => {} } },
+      document: { hidden: false, addEventListener: events.set.bind(events), removeEventListener: () => {} },
       setTimeout: (callback: () => void, delay: number) => { timers.set(++timerId, { callback, delay }); return timerId; },
       clearTimeout: (id: number) => { timers.delete(id); },
     },
   );
-  component.OfflineReadinessStatus({ userId: "user", locationId: branch, online: true });
-  const cleanup = effect!();
+  const render = (online = true, authPaused = false) =>
+    component.OfflineReadinessStatus({ userId: "user", locationId: branch, online, authPaused });
+  const view = render();
+  let cleanup = effect!();
   try {
     await expect.poll(() => timers.size, { timeout: 1000 }).toBe(1);
     expect(requests).toHaveLength(1);
     expect(await numbering.rubberNumberingReady(branch)).toBe(false);
-    const [id, retry] = [...timers][0];
-    expect(retry.delay).toBe(2000);
-    timers.delete(id); retry.callback();
+    const [id, readinessCheck] = [...timers][0];
+    timers.delete(id); readinessCheck.callback();
+    await expect.poll(() => timers.size).toBe(1);
+    for (const event of ["visibilitychange", "storage", "controllerchange"]) {
+      events.get(event)!();
+      await expect.poll(() => timers.size).toBe(1);
+    }
+    expect(requests).toHaveLength(1);
+    for (const [online, paused] of [[false, false], [true, true], [true, false]]) {
+      if (typeof cleanup === "function") cleanup();
+      render(online, paused);
+      cleanup = effect!();
+      await expect.poll(() => timers.size).toBe(1);
+      expect(requests).toHaveLength(1);
+    }
+    const retryButton = view.props.children.at(-1).props.children[0];
+    expect(retryButton.props.children).toBe("ตรวจความพร้อมอีกครั้ง");
+    retryButton.props.onClick();
+    if (typeof cleanup === "function") cleanup();
+    render();
+    cleanup = effect!();
     await expect.poll(() => numbering.rubberNumberingReady(branch), { timeout: 1000 }).toBe(true);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toBe(requests[0]);

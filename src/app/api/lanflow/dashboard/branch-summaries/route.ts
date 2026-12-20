@@ -74,14 +74,13 @@ function isBranchSummaryResponse(value: unknown): value is DashboardBranchSummar
 }
 
 export async function GET(request: NextRequest) {
-  const result = await requireAuth(request);
-  if (!result.ok) return result.response;
-
   const failure = () => NextResponse.json(
     { error: "โหลดสรุปภาพรวมสาขาไม่สำเร็จ" },
     { status: 500, headers: NO_STORE_HEADERS },
   );
   try {
+    const result = await requireAuth(request);
+    if (!result.ok) return result.response;
     const { data, error } = await result.supabase.rpc("get_dashboard_branch_summaries");
     if (error) {
       console.error("Dashboard branch summaries error:", error.message);

@@ -1,8 +1,7 @@
-import { cashCountDatabaseErrorResponse, cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
+import { cashCountDatabaseErrorResponse, cashCountErrorResponse, cashCountUnavailableResponse } from "@/lib/server/cash-count-response";
 import { after, NextRequest, NextResponse } from "next/server";
 import { cleanupUnusedCashCountEvidence } from "@/lib/server/cash-count-evidence-cleanup";
 import { requireAuth } from "@/lib/server/auth";
-import { cashCountErrorResponse } from "@/lib/server/cash-count-response";
 import { pendingWorkErrorResponse } from "@/lib/server/pending-work-response";
 import { isUuid } from "@/lib/server/management-route-error";
 
@@ -16,7 +15,8 @@ export async function GET(request: NextRequest) {
     if (!isUuid(locationId)) return cashCountErrorResponse("กรุณาระบุสาขา");
     const { data, error } = await result.supabase.rpc("get_cash_count_session", { p_location_id: locationId });
     if (error) return cashCountDatabaseErrorResponse(error);
-    after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
+    try { after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined)); }
+    catch { /* The session read already succeeded. Later count actions retry cleanup. */ }
     return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
   } catch {
     return cashCountUnavailableResponse();
@@ -49,12 +49,7 @@ export async function DELETE(request: Request) {
     if (!isUuid(body?.sessionId)) return cashCountErrorResponse("กรุณาระบุช่วงตรวจนับ");
     const { data, error } = await result.supabase.rpc("cancel_cash_count_session", { p_session_id: body.sessionId });
     if (error) return cashCountDatabaseErrorResponse(error);
-    const sessionId = body.sessionId;
     try {
-      after(async () => {
-        const { drainRubberQueueAfterCashSession } = await import("@/lib/server/rubber-queue-immediate");
-        await drainRubberQueueAfterCashSession(result.supabase, sessionId);
-      });
       after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
     } catch { /* Cancellation is committed; cron retains queued-work recovery. */ }
     return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store, max-age=0" } });

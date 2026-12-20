@@ -51,7 +51,7 @@ export function ExportVehicleWeighBillsModal({
   const [deleting, setDeleting] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
-  const deleteScopeRef = useRef(0);
+  const viewScopeRef = useRef(0);
   const deleteLockRef = useRef(false);
   const createEligibilityRef = useRef({
     locationId: selectedLocation.id,
@@ -67,7 +67,7 @@ export function ExportVehicleWeighBillsModal({
   };
 
   useEffect(() => {
-    deleteScopeRef.current += 1;
+    viewScopeRef.current += 1;
     setPendingDelete(null);
     setDeleting(false);
     detailControllerRef.current?.abort();
@@ -85,6 +85,7 @@ export function ExportVehicleWeighBillsModal({
   }, [online, selectedLocation.id]);
 
   useEffect(() => () => {
+    viewScopeRef.current += 1;
     detailControllerRef.current?.abort();
     optionsControllerRef.current?.abort();
   }, []);
@@ -116,21 +117,19 @@ export function ExportVehicleWeighBillsModal({
     setDetailError(null);
   }
 
-  async function openForm(nextDetails: WexDetails | null) {
+  async function loadFormOptions(wexId?: string) {
     if (!online) return;
     optionsControllerRef.current?.abort();
     const controller = new AbortController();
     optionsControllerRef.current = controller;
-    setFormDetails(nextDetails);
-    setOptions({ rubberExports: [], carriers: [] });
     setOptionsError(null);
     setOptionsLoading(true);
     try {
-      const nextOptions = await api.options(nextDetails?.id, controller.signal);
+      const nextOptions = await api.options(wexId, controller.signal);
       if (optionsControllerRef.current === controller) setOptions(nextOptions);
     } catch (caught) {
       if (!(caught instanceof Error && caught.name === "AbortError") && optionsControllerRef.current === controller) {
-        setOptionsError(caught instanceof Error ? caught.message : "โหลดรายการ REX ที่เลือกได้ไม่สำเร็จ");
+        setOptionsError(caught instanceof Error ? caught.message : "โหลดตัวเลือกบิลรถส่งออกไม่สำเร็จ");
       }
     } finally {
       if (optionsControllerRef.current === controller) {
@@ -138,6 +137,13 @@ export function ExportVehicleWeighBillsModal({
         setOptionsLoading(false);
       }
     }
+  }
+
+  async function openForm(nextDetails: WexDetails | null) {
+    if (!online) return;
+    setFormDetails(nextDetails);
+    setOptions({ rubberExports: [], carriers: [] });
+    await loadFormOptions(nextDetails?.id);
   }
 
   function closeForm() {
@@ -183,14 +189,17 @@ export function ExportVehicleWeighBillsModal({
   }
 
   async function submitForm(payload: ExportVehicleWeighBillPayload) {
+    const scope = viewScopeRef.current;
     if (formDetails) {
       const updated = await api.update(formDetails.id, formDetails.revision, payload);
+      if (scope !== viewScopeRef.current) return;
       toast.success(`บันทึก ${updated.wexNo} แล้ว`);
       setFormDetails(undefined);
       await openDetails({ id: updated.id, wexNo: updated.wexNo });
       return;
     }
     const created = await api.create(payload);
+    if (scope !== viewScopeRef.current) return;
     toast.success(`สร้าง ${created.wexNo} แล้ว`);
     setFormDetails(undefined);
     await openDetails({ id: created.id, wexNo: created.wexNo });
@@ -216,20 +225,20 @@ export function ExportVehicleWeighBillsModal({
   async function deleteWex() {
     if (!pendingDelete || deleteLockRef.current) return;
     deleteLockRef.current = true;
-    const scope = deleteScopeRef.current;
+    const scope = viewScopeRef.current;
     setDeleting(true);
     try {
       const deleted = await api.remove(pendingDelete.id, pendingDelete.revision);
-      if (scope !== deleteScopeRef.current) return;
+      if (scope !== viewScopeRef.current) return;
       toast.success(`ลบ ${deleted.wexNo} แล้ว`);
       if (details?.id === pendingDelete.id) closeDetails();
       setPendingDelete(null);
     } catch (caught) {
-      if (scope !== deleteScopeRef.current) return;
+      if (scope !== viewScopeRef.current) return;
       toast.error(caught instanceof Error ? caught.message : "ลบบิลรถส่งออกไม่สำเร็จ");
     } finally {
       deleteLockRef.current = false;
-      if (scope === deleteScopeRef.current) setDeleting(false);
+      if (scope === viewScopeRef.current) setDeleting(false);
     }
   }
 
@@ -248,7 +257,7 @@ export function ExportVehicleWeighBillsModal({
 
       {detailTarget && !details && <ModalShell title={detailTarget.wexNo} subtitle={detailError ? "โหลดรายละเอียด WEX ไม่สำเร็จ" : "กำลังโหลดรายละเอียด WEX"} onClose={closeDetails} closeOnEscape nativeModal renderInPortal size="compact"><div className="min-h-28 py-4">{detailError ? <p role="alert" className="text-sm font-semibold text-red-700">{detailError}</p> : <p role="status" className="inline-flex items-center gap-2 text-sm text-ink/60"><Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />กำลังโหลดรายละเอียด WEX...</p>}</div></ModalShell>}
       {details && <ExportVehicleWeighBillDetailModal details={details} online={online} sharing={sharingId === details.id} onShare={() => void share(details)} onClose={closeDetails} />}
-      {formDetails !== undefined && <ExportVehicleWeighBillFormModal locationName={selectedLocation.name} details={formDetails} online={online} rubberOptions={options.rubberExports} carriers={options.carriers} optionsLoading={optionsLoading} optionsError={optionsError} onSubmit={submitForm} onClose={closeForm} />}
+      {formDetails !== undefined && <ExportVehicleWeighBillFormModal locationName={selectedLocation.name} details={formDetails} online={online} rubberOptions={options.rubberExports} carriers={options.carriers} optionsLoading={optionsLoading} optionsError={optionsError} onRetryOptions={() => void loadFormOptions(formDetails?.id)} onSubmit={submitForm} onClose={closeForm} />}
       <AlertDialog open={Boolean(pendingDelete)} title="ลบบิลรถส่งออก" description={`ต้องการลบ ${pendingDelete?.wexNo ?? ""} ใช่หรือไม่? การลบจะปลดการจอง REX แต่ไม่ยกเลิกสถานะขายออก`} confirmLabel="ลบ WEX" busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={() => void deleteWex()} />
       <SharePdfWaitingModal open={pdfShare.waiting} onCancel={pdfShare.cancel} />
     </section>

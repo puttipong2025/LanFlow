@@ -3,6 +3,76 @@ import { NextRequest } from "next/server";
 import { loadSourceModule } from "./helpers/load-source-module";
 
 const id = "a7310000-0000-4000-8000-000000000004";
+const month = "2026-10";
+const attendance = {
+  month, mode: "EXCEPTIONS", workdayEndTime: "16:00", eligibleThrough: "2026-10-05",
+  periods: [{ id, startOn: "2026-10-05", endOn: "2026-10-05" }], exceptions: [],
+  summary: { fullDays: 1, halfDays: 0, offDays: 0, paidDays: 1, grossPay: 10.12 },
+};
+const totals = { usedThisMonth: 0, totalDebt: 0 };
+
+function payrollReadFixture(attendanceResponse: unknown, totalsResponse: unknown) {
+  return { "@/lib/server/auth": { requireAuth: async () => ({
+    ok: true, auth: { sub: id }, supabase: {
+      from: (table: string) => {
+        const source = { id, profile_id: id, type: "WITHDRAWAL", status: "PENDING", cancelled_at: null,
+          effective_date: month + "-05", created_at: month + "-05T00:00:00Z", approved_by: null,
+          amount: 5, remaining_amount: 5 };
+        const query = { select: () => query, eq: () => query, in: () => query, is: () => query,
+          gt: () => query, order: () => query, limit: () => Promise.resolve({ data: [], error: null }),
+          range: async () => ({ data: [], error: null }),
+          maybeSingle: async () => ({
+            data: table === "financial_transactions" ? source : { name: "พนักงาน", daily_wage: 10.12 }, error: null,
+          }),
+        };
+        return query;
+      },
+      rpc: async (name: string) => ({
+        data: name === "get_time_payroll_user_totals" ? totalsResponse
+          : name === "get_time_payroll_attendance_month" ? attendanceResponse : [], error: null,
+      }),
+    },
+  }) } };
+}
+
+async function withdrawalDocument(attendanceResponse: unknown, totalsResponse: unknown) {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/time-tracking/documents/[sourceType]/[id]/route")>(
+    "src/app/api/lanflow/time-tracking/documents/[sourceType]/[id]/route.ts", payrollReadFixture(attendanceResponse, totalsResponse),
+  );
+  return route.GET(new NextRequest("http://localhost/documents/withdrawal/" + id), {
+    params: Promise.resolve({ sourceType: "withdrawal", id }),
+  });
+}
+
+test("withdrawal document uses the same decimal gross pay as the database", async () => {
+  const response = await withdrawalDocument(attendance, totals);
+  expect(response.status).toBe(200);
+  expect((await response.json()).summary).toEqual(expect.arrayContaining([
+    { label: "ค่าแรงสะสม", value: "10.12 บาท" },
+    { label: "ค่าแรงคงเหลือหลังเบิก", value: "5.12 บาท" },
+  ]));
+});
+
+test("payroll read routes reject missing or mis-scoped calculations and preserve valid zero values", async () => {
+  for (const [attendanceResponse, totalsResponse, status] of [
+    [attendance, totals, 200],
+    [attendance, null, 500],
+    [{ ...attendance, summary: {} }, totals, 500],
+    [{ ...attendance, month: "2026-09" }, totals, 500],
+  ] as const) {
+    const user = loadSourceModule<typeof import("../src/app/api/lanflow/time-tracking/user/route")>(
+      "src/app/api/lanflow/time-tracking/user/route.ts", payrollReadFixture(attendanceResponse, totalsResponse),
+    );
+    const workspace = await user.GET(new NextRequest("http://localhost/user?month=" + month));
+    expect.soft(workspace.status).toBe(status);
+    if (status === 200) {
+      expect((await workspace.json()).wageInfo).toEqual({
+        totalDays: 1, grossPay: 10.12, remainingBalance: 10.12, totalDebt: 0,
+      });
+    }
+    expect.soft((await withdrawalDocument(attendanceResponse, totalsResponse)).status).toBe(status);
+  }
+});
 
 for (const sourceType of ["payroll", "withdrawal"]) for (const [message, status] of [
   ["Authentication required", 401], ["Forbidden", 403], ["private document database transport failure", 500],
@@ -29,6 +99,162 @@ const dependencies = (rpc: () => Promise<unknown>) => ({
   "@/lib/server/auth": {
     requireAuth: async () => ({ ok: true, auth: { sub: id, canManageTimePayroll: true }, supabase: { rpc } }),
   },
+});
+
+function employeeMutation(rpc: () => Promise<unknown>, requireAuth = dependencies(rpc)["@/lib/server/auth"].requireAuth) {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/time-tracking/user/route")>(
+    "src/app/api/lanflow/time-tracking/user/route.ts", { "@/lib/server/auth": { requireAuth } },
+  );
+  return (action: string, payload: object) => route.POST(new NextRequest("http://localhost/user", {
+    method: "POST", body: JSON.stringify({ action, payload }),
+  }));
+}
+
+test("employee mutations only confirm a matching database acknowledgement", async () => {
+  const otherId = "a7310000-0000-4000-8000-000000000005";
+  let data: unknown;
+  const post = employeeMutation(async () => ({ data, error: null }));
+  for (const [action, payload, valid, invalid] of [
+    ["REQUEST_WITHDRAWAL", { amount: 150 }, { id, status: "pending" }, null],
+    ["REQUEST_WITHDRAWAL_ADJUSTMENT", { withdrawal_id: id, target_amount: 150 }, { id: otherId, status: "pending" }, { id: otherId, status: "rejected" }],
+    ["WITHDRAW_WITHDRAWAL_ADJUSTMENT", { adjustment_id: id }, { id, status: "withdrawn" }, { id: otherId, status: "withdrawn" }],
+    ["DELETE_TRANSACTION", { transaction_id: id }, { sourceId: id, sourceType: "transaction", status: "deleted" },
+      { sourceId: otherId, sourceType: "transaction", status: "deleted" }],
+  ] as const) {
+    data = valid;
+    const result = await post(action, payload);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ success: true, result: valid });
+    data = invalid;
+    const uncertain = await post(action, payload);
+    expect.soft(uncertain.status).toBe(503);
+    expect.soft(await uncertain.json()).not.toHaveProperty("success");
+  }
+});
+
+test("employee withdrawal rejects amounts smaller than one satang before writing", async () => {
+  let calls = 0;
+  const post = employeeMutation(async () => { calls++; return { data: { id, status: "pending" }, error: null }; });
+  expect((await post("REQUEST_WITHDRAWAL", { amount: 0.01 })).status).toBe(200);
+  expect((await post("REQUEST_WITHDRAWAL", { amount: 0.009 })).status).toBe(400);
+  expect(calls).toBe(1);
+});
+
+test("employee mutations explain temporary cash count locks and missing adjustment requests", async () => {
+  for (const [message, expected] of [
+    ["CASH_COUNT_ACTIVE: สาขากำลังนับเงิน", "สาขากำลังนับเงิน"],
+    ["CASH_COUNT_OVERDUE_LOCKED: สาขาเกินกำหนดนับเงิน", "สาขาเกินกำหนดนับเงิน"],
+    ["ADJUSTMENT_NOT_FOUND", "ไม่พบรายการนี้"],
+  ] as const) {
+    const post = employeeMutation(async () => ({ data: null, error: { code: "P0001", message } }));
+    const response = await post("WITHDRAW_WITHDRAWAL_ADJUSTMENT", { adjustment_id: id });
+    expect.soft(response.status).toBe(409);
+    const body = await response.json();
+    expect.soft(body.error).toContain(expected);
+    if (message.startsWith("CASH_COUNT_OVERDUE_LOCKED")) expect.soft(body.errorCode).toBe("CASH_COUNT_OVERDUE_LOCKED");
+  }
+});
+
+test("employee mutation contains a thrown authentication failure", async () => {
+  const post = employeeMutation(async () => { throw new Error("must not call RPC"); }, async () => { throw new Error("private auth diagnostic"); });
+  const response = await post("REQUEST_WITHDRAWAL", { amount: 150 }).catch(() => null);
+  expect(response?.status).toBe(500);
+  expect(await response?.json()).toEqual({ error: "ดำเนินการข้อมูลเวลาและเงินเดือนไม่สำเร็จ" });
+});
+
+function managerMutation(rpc: () => Promise<unknown>) {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/time-tracking/admin/route")>(
+    "src/app/api/lanflow/time-tracking/admin/route.ts", dependencies(rpc),
+  );
+  return (action: string, payload: object) => route.POST(new NextRequest("http://localhost/admin", {
+    method: "POST", body: JSON.stringify({ action, payload }),
+  }));
+}
+
+test("manager mutations confirm the right decision, deleted source and newly created payroll slip", async () => {
+  const otherId = "a7310000-0000-4000-8000-000000000005";
+  let data: unknown;
+  const post = managerMutation(async () => ({ data, error: null }));
+  const slip = { id: otherId, profile_id: id, month, net_pay: 0, status: "APPROVED" };
+  const deletion = { sourceId: id, sourceType: "payroll_slip", status: "deleted" };
+  for (const [action, payload, valid, invalid] of [
+    ["ADMIN_REQUEST_WITHDRAWAL_ADJUSTMENT", { withdrawal_id: id, target_amount: 150, expense_location_id: null },
+      { id: otherId, status: "approved" }, [null]],
+    ["DECIDE_WITHDRAWAL_ADJUSTMENT", { adjustment_id: id, status: "REJECTED" },
+      { id, status: "rejected" }, [{ id, status: "approved" }, { id: otherId, status: "rejected" }]],
+    ["DELETE_PAYROLL_SLIP", { slip_id: id }, deletion,
+      [{ ...deletion, sourceId: otherId }, { ...deletion, sourceType: "transaction" }]],
+    ["CREATE_PAYROLL_SLIP", { user_id: id, month, expected_net_pay: 0 }, slip,
+      [null, { ...slip, profile_id: otherId }, { ...slip, month: "2026-09" }, { ...slip, net_pay: 1 }]],
+  ] as const) {
+    data = valid;
+    const committed = await post(action, payload);
+    expect(committed.status).toBe(200);
+    expect(await committed.json()).toMatchObject({ success: true });
+    for (data of invalid) {
+      const uncertain = await post(action, payload);
+      expect.soft(uncertain.status).toBe(503);
+      expect.soft(await uncertain.json()).not.toHaveProperty("success");
+    }
+  }
+});
+
+test("manager approval confirms its decision and payment, including a valid replay", async () => {
+  const branch = "a7310000-0000-4000-8000-000000000008";
+  const payment = { channel: "branch_and_transfer", expenseLocationId: branch, transferAmount: "50.25", expectedSourceAmount: 150 };
+  const allocation = { ...payment, contractVersion: 1, transferAmount: 50.25, branchPaidAmount: 99.75 };
+  const approval = { sourceType: "payroll_slip", sourceId: id, status: "approved", payment: allocation };
+  const replay = { status: "approved", replayed: true, payment: allocation };
+  let data: unknown;
+  const post = managerMutation(async () => ({ data, error: null }));
+  for (const [receipt, status] of [
+    [approval, 200],
+    [replay, 200],
+    [null, 503],
+    [{ ...approval, status: "rejected" }, 503],
+    [{ ...approval, sourceId: branch }, 503],
+    [{ ...approval, payment: { ...allocation, transferAmount: 75 } }, 503],
+    [{ ...replay, payment: { ...allocation, expenseLocationId: id } }, 503],
+    [{ ...replay, sourceType: "payroll_slip", sourceId: branch }, 503],
+  ] as const) {
+    data = receipt;
+    const response = await post("APPROVE_PAYROLL_SLIP", { slip_id: id, status: "APPROVED", payment });
+    expect.soft(response.status).toBe(status);
+    if (status === 200) expect(await response.json()).toEqual({ success: true, result: receipt });
+  }
+  for (const status of ["APPROVED", "REJECTED"] as const) {
+    data = { sourceType: "payroll_slip", sourceId: id, status: status.toLowerCase() };
+    expect((await post("APPROVE_PAYROLL_SLIP", { slip_id: id, status })).status).toBe(200);
+  }
+});
+
+test("manager only confirms a payment change with the requested allocation", async () => {
+  const payment = { channel: "outside_system", expenseLocationId: null, transferAmount: null, expectedSourceAmount: 150 };
+  const allocation = { ...payment, contractVersion: 1, transferAmount: 0, branchPaidAmount: 0 };
+  let data: unknown;
+  const post = managerMutation(async () => ({ data, error: null }));
+  for (const [receipt, status] of [
+    [{ status: "updated", payment: allocation }, 200],
+    [{ status: "updated", payment: { ...allocation, expectedSourceAmount: 100 } }, 503],
+    [{ status: "updated", payment: { ...allocation, branchPaidAmount: 150 } }, 503],
+    [{ status: "updated", payment: null }, 503],
+  ] as const) {
+    data = receipt;
+    const response = await post("CHANGE_PAYMENT_ALLOCATION", { source_type: "transaction", source_id: id, payment });
+    expect.soft(response.status).toBe(status);
+  }
+});
+
+test("manager debt creation rejects amounts smaller than one satang before writing", async () => {
+  let writes = 0;
+  let data: unknown = { id, status: "approved" };
+  const post = managerMutation(async () => { writes++; return { data, error: null }; });
+  const values = { user_id: id, effective_date: month + "-01", description: "รายการทดสอบ" };
+  expect((await post("CREATE_DEBT", { ...values, amount: 0.01 })).status).toBe(200);
+  expect((await post("CREATE_DEBT", { ...values, amount: 0.009 })).status).toBe(400);
+  expect(writes).toBe(1);
+  data = null;
+  expect((await post("CREATE_DEBT", { ...values, amount: 100 })).status).toBe(503);
 });
 
 for (const endpoint of ["user", "admin"] as const) for (const [code, message, status] of [

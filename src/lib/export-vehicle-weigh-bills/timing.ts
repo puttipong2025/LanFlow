@@ -1,3 +1,5 @@
+import { isIsoTimestamp } from "@/lib/validation/primitives";
+
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1_000;
 const INITIAL_TRUCK_INBOUND_LOOKBACK_MS = 2 * 60 * 60 * 1_000;
 const DATE_TIME_INPUT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
@@ -38,7 +40,10 @@ export function bangkokDateTimeInputToMillis(value: string) {
   return wallClock.getTime() - BANGKOK_OFFSET_MS;
 }
 
-export function bangkokDateTimeInputToIso(value: string) {
+export function bangkokDateTimeInputToIso(value: string, original?: string | null) {
+  if (isIsoTimestamp(original) && value === bangkokDateTimeInput(new Date(original))) {
+    return original;
+  }
   const millis = bangkokDateTimeInputToMillis(value);
   return millis === null ? null : new Date(millis).toISOString();
 }

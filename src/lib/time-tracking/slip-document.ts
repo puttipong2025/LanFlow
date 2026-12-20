@@ -289,26 +289,20 @@ export function canCreateSlipDocument(status: string, cancelledAt: string | null
   return cancelledAt == null && (status === "PENDING" || status === "APPROVED");
 }
 
-export function buildWithdrawalSlipDocument({
-  source,
-  employeeName,
-  dailyWage,
-  totalPaidDays,
-  existingDeductions,
-  segments,
-  attendance,
-  generatedAt,
-}: {
+export function buildWithdrawalSlipDocument(input: {
   source: WithdrawalSource;
   employeeName: string;
-  dailyWage: number;
-  totalPaidDays: number;
   existingDeductions: number;
-  segments: PaidWorkSegment[];
-  attendance?: AttendanceSnapshot | null;
   generatedAt: string;
-}): TimePayrollSlipDocument {
-  const grossWage = Math.max(Math.trunc(totalPaidDays * dailyWage * 100) / 100, 0);
+} & (
+  { attendance: AttendanceSnapshot }
+  | { attendance?: null; dailyWage: number; totalPaidDays: number; segments: PaidWorkSegment[] }
+)): TimePayrollSlipDocument {
+  const { source, employeeName, existingDeductions, generatedAt } = input;
+  const totalPaidDays = input.attendance ? input.attendance.summary.paidDays : input.totalPaidDays;
+  const grossWage = input.attendance
+    ? input.attendance.summary.grossPay
+    : Math.max(Math.trunc(input.totalPaidDays * input.dailyWage * 100) / 100, 0);
   const availableWage = Math.max(grossWage - existingDeductions, 0);
   const wageRemaining = source.status === "PENDING"
     ? Math.max(availableWage - source.amount, 0)
@@ -343,7 +337,7 @@ export function buildWithdrawalSlipDocument({
       { label: "ค่าแรงคงเหลือหลังเบิก", value: formatMoney(wageRemaining) },
       { label: "ยอดเบิกที่ยังหักไม่หมด", value: formatMoney(outstanding) },
     ],
-    calendar: attendance ? calendarForAttendance(attendance) : calendarForMonth(month, segments),
+    calendar: input.attendance ? calendarForAttendance(input.attendance) : calendarForMonth(month, input.segments),
     sourceRows: [],
     notice: source.status === "PENDING"
       ? "ประมาณการหากอนุมัติ โดยคำนวณจากข้อมูลปัจจุบันในระบบ เอกสารนี้รับรองสถานะคำขอ ไม่ใช่หลักฐานการรับเงิน"

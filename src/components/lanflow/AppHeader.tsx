@@ -75,6 +75,7 @@ export function AppHeader({
   onLocationChange,
   onLogout,
   online,
+  authPaused = false,
   serviceUnavailable,
   alertCheck,
   businessCacheStatus,
@@ -88,6 +89,7 @@ export function AppHeader({
   onLocationChange: (locationId: string) => void;
   onLogout: () => void | Promise<void>;
   online: boolean;
+  authPaused?: boolean;
   alertCheck?: { checking: boolean; error: string | null; checkNow: () => unknown };
   serviceUnavailable: boolean;
   businessCacheStatus?: BusinessCacheStatus;
@@ -216,7 +218,7 @@ export function AppHeader({
         />
 
         <div className="landscape-compact-actions flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-          <OfflineReadinessStatus key={`${profile.id}:${selectedLocationId}`} userId={profile.id} locationId={selectedLocationId} online={online} businessCacheStatus={businessCacheStatus} canEditCacheSettings={profile.role === "super_admin"} />
+          <OfflineReadinessStatus key={`${profile.id}:${selectedLocationId}`} userId={profile.id} locationId={selectedLocationId} online={online} authPaused={authPaused} businessCacheStatus={businessCacheStatus} canEditCacheSettings={profile.role === "super_admin"} />
           <div ref={locationMenuRef} className="landscape-branch-selector relative min-w-0 sm:min-w-64">
             <button
               ref={locationButtonRef}

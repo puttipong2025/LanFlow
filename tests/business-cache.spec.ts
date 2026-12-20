@@ -176,11 +176,60 @@ test("batch route distinguishes positive deletion from an invisible or missing r
   const missing = "00000000-0000-4000-8000-000000000004";
   const api = loadSourceModule<typeof import("../src/app/api/lanflow/business-cache/route")>("src/app/api/lanflow/business-cache/route.ts", {
     "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { locationIds: [branch] }, supabase: {
-      rpc: async () => ({ data: [{ id, record_status: "deleted", revision_no: 2 }], error: null }),
+      rpc: async () => ({ data: [{ id, location_id: branch, record_status: "deleted", revision_no: 2 }], error: null }),
     } }) },
   });
   const response = await api.POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ locationId: branch, ids: [id, missing] }) }));
   expect((await response.json()).checks).toEqual([{ billId: id, state: "deleted", revisionNo: 2 }, { billId: missing, state: "unknown" }]);
+});
+
+test("cache batch refuses ambiguous or invalid deletion acknowledgements", async () => {
+  const id = snapshot().billId;
+  const branch = "00000000-0000-4000-8000-000000000003";
+  const deletion = { id, location_id: branch, record_status: "deleted", revision_no: 2 };
+  let rows: unknown;
+  const api = loadSourceModule<typeof import("../src/app/api/lanflow/business-cache/route")>(
+    "src/app/api/lanflow/business-cache/route.ts", {
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { locationIds: [branch] }, supabase: {
+        rpc: async () => ({ data: rows, error: null }),
+      } }) },
+    },
+  );
+  for (rows of [
+    [{ ...deletion, location_id: "00000000-0000-4000-8000-000000000004" }],
+    [deletion, { ...deletion, record_status: "active" }],
+    [{ ...deletion, revision_no: null }],
+  ]) {
+    const response = await api.POST(new Request("http://localhost", {
+      method: "POST", body: JSON.stringify({ locationId: branch, ids: [id] }),
+    }));
+    expect.soft(response.status).toBe(503);
+    expect.soft(await response.json()).not.toHaveProperty("checks");
+  }
+});
+
+test("cache batch limits the body before reading receipts", async () => {
+  const branch = "00000000-0000-4000-8000-000000000003";
+  let reads = 0;
+  const api = loadSourceModule<typeof import("../src/app/api/lanflow/business-cache/route")>(
+    "src/app/api/lanflow/business-cache/route.ts", {
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { locationIds: [branch] }, supabase: {
+        rpc: async () => { reads++; return { data: [], error: null }; },
+      } }) },
+    },
+  );
+  const response = await api.POST(new Request("http://localhost", {
+    method: "POST", body: JSON.stringify({ locationId: branch, ids: [snapshot().billId], padding: " ".repeat(9 * 1024) }),
+  }));
+  expect(response.status).toBe(413);
+  expect(reads).toBe(0);
+  const ids = Array.from({ length: 100 }, (_, index) => "00000000-0000-4000-8000-" + String(index).padStart(12, "0"));
+  const fullBatch = await api.POST(new Request("http://localhost", {
+    method: "POST", body: JSON.stringify({ locationId: branch, ids }),
+  }));
+  expect(fullBatch.status).toBe(200);
+  expect((await fullBatch.json()).checks).toEqual(ids.map(billId => ({ billId, state: "unknown" })));
+  expect(reads).toBe(1);
 });
 
 test("receipt repair uses server-decorated approval/relation restrictions and rebuilds its matching receipt", async () => {

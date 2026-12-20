@@ -145,6 +145,7 @@ export function useExportVehicleWeighBills({
   }, [locationId, authFetch]);
 
   const create = useCallback(async (payload: ExportVehicleWeighBillPayload) => {
+    const requestScope = scopeRef.current;
     const response = await authFetch(API_BASE, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -152,7 +153,7 @@ export function useExportVehicleWeighBills({
     });
     await assertApiResponse(response);
     const created = await response.json() as WexMutationReceipt;
-    await reload();
+    if (requestScope === scopeRef.current) await reload();
     return created;
   }, [locationId, reload, authFetch]);
 
@@ -161,6 +162,7 @@ export function useExportVehicleWeighBills({
     expectedRevision: number,
     payload: ExportVehicleWeighBillPayload,
   ) => {
+    const requestScope = scopeRef.current;
     const response = await authFetch(`${API_BASE}/${encodeURIComponent(wexId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -168,7 +170,7 @@ export function useExportVehicleWeighBills({
     });
     await assertApiResponse(response);
     const updated = await response.json() as WexMutationReceipt;
-    await reload();
+    if (requestScope === scopeRef.current) await reload();
     return updated;
   }, [reload, authFetch]);
 

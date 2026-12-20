@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { requireAuth } from "@/lib/server/auth";
 import { rpcErrorMessage, rpcErrorStatus } from "@/lib/server/time-payroll-rpc-errors";
+import { readTimePayrollAmounts } from "@/lib/server/time-payroll-readback";
 import { paymentAllocationSourceLabel } from "@/lib/time-tracking/payment-label";
 import {
   buildPayrollSlipDocument,
@@ -28,7 +29,7 @@ async function sourceMetadata(
   },
 ) {
   const [profile, approver] = await Promise.all([
-    supabase.from("profiles").select("name, daily_wage").eq("id", source.profile_id).maybeSingle(),
+    supabase.from("profiles").select("name").eq("id", source.profile_id).maybeSingle(),
     source.approved_by
       ? supabase.from("profiles").select("name").eq("id", source.approved_by).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -39,7 +40,6 @@ async function sourceMetadata(
 
   return {
     employeeName: profile.data.name as string,
-    dailyWage: Number(profile.data.daily_wage) || 0,
     approverName: approver.data?.name as string | undefined,
     paymentLabel: paymentAllocationSourceLabel({
       channel: source.payment_channel,
@@ -121,11 +121,7 @@ export async function GET(
     if (!metadata) return NextResponse.json({ error: "ไม่พบเอกสาร" }, { status: 404 });
     if (totalsResponse.error) throw totalsResponse.error;
     if (attendanceResponse.error) throw attendanceResponse.error;
-    if (attendanceResponse.data?.mode !== "EXCEPTIONS") {
-      throw new Error("Unsupported attendance mode");
-    }
-
-    const existingDeductions = Number(totalsResponse.data?.usedThisMonth || 0);
+    const { usedThisMonth } = readTimePayrollAmounts(attendanceResponse.data, totalsResponse.data, month);
     return NextResponse.json(buildWithdrawalSlipDocument({
       source: {
         ...source,
@@ -134,10 +130,7 @@ export async function GET(
         payment_label: source.status === "APPROVED" ? metadata.paymentLabel : null,
       },
       employeeName: metadata.employeeName,
-      dailyWage: metadata.dailyWage,
-      totalPaidDays: Number(attendanceResponse.data?.summary?.paidDays) || 0,
-      existingDeductions,
-      segments: [],
+      existingDeductions: usedThisMonth,
       attendance: attendanceResponse.data,
       generatedAt: new Date().toISOString(),
     }));

@@ -1,4 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { assertApiResponse, authFetch } from "@/lib/auth-fetch";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
@@ -7,6 +8,43 @@ import { mapRubberBillFeedRow } from "@/lib/rubber-bills/map-feed-row";
 import { isIsoTimestamp, isJsonObject, isoTimestampMicros, isUuid } from "@/lib/validation/primitives";
 import type { Location, RubberBill } from "@/types";
 import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
+
+export function limitApprovalBranchLoads() {
+  let active = 0;
+  const waiting = new Set<() => void>();
+
+  return async function load<T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    if (active === 3) {
+      await new Promise<void>((resolve, reject) => {
+        const start = () => {
+          signal.removeEventListener("abort", cancel);
+          active++;
+          resolve();
+        };
+        const cancel = () => {
+          waiting.delete(start);
+          reject(signal.reason);
+        };
+        waiting.add(start);
+        signal.addEventListener("abort", cancel, { once: true });
+      });
+    } else {
+      active++;
+    }
+    try {
+      signal.throwIfAborted();
+      return await task();
+    } finally {
+      active--;
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      }
+    }
+  };
+}
 
 async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal, fetcher = authFetch) {
   const bills = new Map<string, RubberBill>();
@@ -53,12 +91,14 @@ export function useRubberApprovalQueue(
 ) {
   const product = usePurchaseProduct();
   const fetcher = usePurchaseFetch();
+  const loadBranch = useMemo(limitApprovalBranchLoads, []);
   const branches = locationFilter === "all" ? locations : locations.filter(({ id }) => id === locationFilter);
   return useQueries({
     queries: branches.map(({ id }) => ({
       queryKey: [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), "approvalQueue", ownerUserId, id, product],
       enabled: online,
-      queryFn: ({ signal }: { signal: AbortSignal }) => loadBranchApprovalQueue(id, signal, fetcher),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        loadBranch(signal, () => loadBranchApprovalQueue(id, signal, fetcher)),
     })),
     combine: (results) => {
       const failed = results.filter((result) => result.isError);
@@ -76,8 +116,11 @@ export function useRubberApprovalQueue(
       return {
         bills: ordered.map(({ bill }) => bill),
         error: failed[0]?.error,
-        isLoading: results.some((result) => result.isLoading),
-        isRetrying: failed.some((result) => result.isFetching),
+        // Retrying a branch without cached rows briefly returns it to loading.
+        isLoading: results.some((result) => result.isLoading && !result.isFetched),
+        settledBranches: results.filter((result) => result.isFetched || result.isSuccess).length,
+        totalBranches: results.length,
+        isRetrying: results.some((result) => result.isFetching && (result.isError || (result.isLoading && result.isFetched))),
         retryFailed: () => Promise.all(failed.map((result) => result.refetch({ cancelRefetch: false }))),
       };
     },

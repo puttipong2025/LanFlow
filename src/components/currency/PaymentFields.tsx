@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { cn } from "@/lib/cn";
 import { CountryFlag } from "./CountryFlag";
-import { billPayment, directPayment, formatKip, paymentReferenceBaht, type CurrencyMode, type CurrencyPayment, type KipSettings } from "@/lib/currency/payment";
+import { billPayment, purchaseBillPayment, directPayment, formatKip, paymentReferenceBaht, type CurrencyMode, type CurrencyPayment, type KipSettings } from "@/lib/currency/payment";
 
-export function CurrencyFlags({ mode }: { mode: CurrencyMode }) {
+function CurrencyFlags({ mode }: { mode: CurrencyMode }) {
   return <span aria-hidden="true" className="inline-flex items-center gap-1">{mode !== "kip" && <CountryFlag country="th" />}{mode !== "baht" && <CountryFlag country="la" />}</span>;
 }
-export function PaymentFields({ direction, settings, total, initial, onConfirm, onBack, busy = false, error }: {
+export function PaymentFields({ direction, settings, total, initial, onConfirm, onBack, busy = false, error, purchase = false }: {
   direction: "income" | "expense"; settings: KipSettings; total?: number; initial?: CurrencyPayment;
   onConfirm: (payment: CurrencyPayment) => void; onBack: () => void; busy?: boolean; error?: string | null;
+  purchase?: boolean;
 }) {
   const [mode, setMode] = useState<CurrencyMode | null>(null);
   const [baht, setBaht] = useState(initial ? String(initial.baht) : "");
@@ -19,10 +20,14 @@ export function PaymentFields({ direction, settings, total, initial, onConfirm, 
   if (mode) try {
     payment = total === undefined
       ? directPayment(mode, mode === "kip" ? 0 : baht === "" ? NaN : Number(baht), mode === "baht" ? 0 : kip === "" ? NaN : Number(kip), rate)
-      : billPayment(mode, total, mode === "mixed" ? baht === "" ? NaN : Number(baht) : 0, rate);
+      : purchase ? purchaseBillPayment(mode, total, mode === "mixed" ? baht === "" ? NaN : Number(baht) : 0, rate, initial)
+        : billPayment(mode, total, mode === "mixed" ? baht === "" ? NaN : Number(baht) : 0, rate);
     payment.rateRevision = initial?.rateRevision ?? settings.revision;
     if (total === undefined) paymentReferenceBaht(payment);
-  } catch (reason) { payment = undefined; inputError = reason instanceof Error ? reason.message : "กรอกยอดเงินให้ถูกต้อง"; }
+  } catch (reason) { payment = undefined; inputError = reason instanceof Error ? reason.message : "กรอกยอดเงินให้ถูกต้อง";
+    if (purchase && inputError === "ยอดกีบหลังปัดต้องมากกว่า 0") inputError = mode === "mixed"
+      ? "ยอดกีบหลังปัดเป็น 0 กรุณาลดยอดจ่ายบาทหรือเปลี่ยนวิธีจ่าย" : "ยอดกีบหลังปัดเป็น 0 กรุณาเปลี่ยนวิธีจ่าย";
+  }
   const button = "focus-ring min-h-11 rounded-md border border-black/15 px-4 py-2 text-sm font-semibold disabled:opacity-50";
   return <div className="space-y-4" aria-busy={busy}>
     {total !== undefined && <div className="flex justify-between rounded-md bg-field p-3 text-sm"><span>ยอดบิล</span><strong className="tabular-nums">{total.toLocaleString("th-TH")} บาท</strong></div>}
@@ -40,7 +45,7 @@ export function PaymentFields({ direction, settings, total, initial, onConfirm, 
           {mode !== "baht" && <div className="flex justify-between gap-2"><span>กีบ</span><strong className="tabular-nums">{payment ? formatKip(payment.kip) : "—"}</strong></div>}
         </section>
         {payment && total !== undefined && mode !== "baht" && <details className="text-sm text-ink/65"><summary>รายละเอียดการแปลงและปัดเศษ</summary><p className="text-pretty tabular-nums">ก่อนปัด {payment.kipBeforeRounding.toLocaleString("th-TH")} กีบ · ส่วนต่าง {payment.roundingDifference.toLocaleString("th-TH")} กีบ</p></details>}
-        {inputError && (baht !== "" || kip !== "") && <p role="alert" className="text-pretty text-sm text-clay">{inputError}</p>}
+        {inputError && (mode === "kip" || baht !== "" || kip !== "") && <p role="alert" className="text-pretty text-sm text-clay">{inputError}</p>}
       </>}
     {!rate && <p role="alert" className="text-pretty text-sm text-clay">ผู้จัดการต้องกำหนดอัตราสาขาก่อนใช้งาน</p>}
     {error && <p role="alert" className="text-pretty text-sm text-clay">{error}</p>}

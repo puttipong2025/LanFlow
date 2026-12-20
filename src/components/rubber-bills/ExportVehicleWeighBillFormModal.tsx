@@ -20,6 +20,7 @@ import {
   initialWexTruckInboundAt,
 } from "@/lib/export-vehicle-weigh-bills/timing";
 import { cn } from "@/lib/cn";
+import { isoTimestampMicros } from "@/lib/validation/primitives";
 import type { WexCarrierOption, WexDetails, WexRubberExportOption } from "@/types/export-vehicle-weigh-bills";
 
 type DraftLine = {
@@ -60,10 +61,6 @@ function normalizePlate(value: string) {
   return value.trim().replace(/\s+/g, " ").toLocaleUpperCase("th");
 }
 
-function toIso(value: string) {
-  return bangkokDateTimeInputToIso(value);
-}
-
 function carrierReference(carrierId: string) {
   return carrierId.slice(-8);
 }
@@ -81,6 +78,7 @@ export function ExportVehicleWeighBillFormModal({
   carriers,
   optionsLoading,
   optionsError,
+  onRetryOptions,
   onSubmit,
   onClose,
 }: {
@@ -91,10 +89,12 @@ export function ExportVehicleWeighBillFormModal({
   carriers: WexCarrierOption[];
   optionsLoading: boolean;
   optionsError: string | null;
+  onRetryOptions: () => void;
   onSubmit: (payload: ExportVehicleWeighBillPayload) => Promise<void>;
   onClose: () => void;
 }) {
   const isEditing = Boolean(details);
+  const saveBlocked = !online || optionsLoading || (isEditing && optionsError !== null);
   const [lines, setLines] = useState<DraftLine[]>(() => (
     details?.lines.map(detailLine) ?? [emptyLine(initialWexTruckInboundAt())]
   ));
@@ -120,12 +120,13 @@ export function ExportVehicleWeighBillFormModal({
     const inbound = Number(line.inboundWeight);
     const outbound = Number(line.outboundWeight);
     return Number.isFinite(inbound) && Number.isFinite(outbound) && outbound > inbound
-      ? outbound - inbound
+      ? (Math.round(outbound * 100) - Math.round(inbound * 100)) / 100
       : 0;
   }), [lines]);
-  const weighingComplete = useMemo(() => lines.every((line) => {
-    const inboundAt = toIso(line.inboundAt);
-    const outboundAt = toIso(line.outboundAt);
+  const weighingComplete = useMemo(() => lines.every((line, index) => {
+    const original = details?.lines[index];
+    const inboundAt = bangkokDateTimeInputToIso(line.inboundAt, original?.inboundAt);
+    const outboundAt = bangkokDateTimeInputToIso(line.outboundAt, original?.outboundAt);
     const inboundWeight = Number(line.inboundWeight);
     const outboundWeight = Number(line.outboundWeight);
     return Boolean(
@@ -134,13 +135,15 @@ export function ExportVehicleWeighBillFormModal({
       && Number.isFinite(inboundWeight)
       && Number.isFinite(outboundWeight)
       && outboundWeight > inboundWeight
-      && Date.parse(outboundAt as string) > Date.parse(inboundAt as string)
+      && isoTimestampMicros(outboundAt as string) > isoTimestampMicros(inboundAt as string)
     );
-  }), [lines]);
-  const vehicleNetWeight = lineNetWeights.reduce((sum, weight) => sum + Math.max(weight, 0), 0);
+  }), [details, lines]);
+  const vehicleWeightHundredths = lineNetWeights.reduce((sum, weight) => sum + Math.round(weight * 100), 0);
   const selectedExports = rubberOptions.filter((option) => selectedIds.includes(option.rubberExportId));
-  const reservedRubberWeight = selectedExports.reduce((sum, option) => sum + option.currentWeight, 0);
-  const remainingWeight = vehicleNetWeight - reservedRubberWeight;
+  const reservedWeightHundredths = selectedExports.reduce((sum, option) => sum + Math.round(option.currentWeight * 100), 0);
+  const vehicleNetWeight = vehicleWeightHundredths / 100;
+  const reservedRubberWeight = reservedWeightHundredths / 100;
+  const remainingWeight = (vehicleWeightHundredths - reservedWeightHundredths) / 100;
 
   useEffect(() => {
     if (!weighingComplete && selectedIds.length > 0) setSelectedIds([]);
@@ -251,7 +254,7 @@ export function ExportVehicleWeighBillFormModal({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!online || savingRef.current) return;
+    if (saveBlocked || savingRef.current) return;
     const normalizedLines: ExportVehicleWeighBillLineInput[] = [];
     const seenPlates = new Set<string>();
     const sharedCarrierName = lines[0].carrierName.trim();
@@ -288,8 +291,11 @@ export function ExportVehicleWeighBillFormModal({
       const vehicleRegistration = normalizePlate(line.vehicleRegistration);
       const inboundWeight = Number(line.inboundWeight);
       const outboundWeight = Number(line.outboundWeight);
-      const inboundAt = toIso(line.inboundAt);
-      const outboundAt = outboundWeight === 0 ? null : toIso(line.outboundAt);
+      const original = details?.lines[index];
+      const inboundAt = bangkokDateTimeInputToIso(line.inboundAt, original?.inboundAt);
+      const outboundAt = outboundWeight === 0
+        ? null
+        : bangkokDateTimeInputToIso(line.outboundAt, original?.outboundAt);
       if (!vehicleRegistration) {
         setError(`กรุณากรอกทะเบียน${vehicleRole}`);
         return;
@@ -315,7 +321,7 @@ export function ExportVehicleWeighBillFormModal({
         setError(`เมื่อชั่งออกแล้ว กรุณาระบุเวลาออกและน้ำหนักขาออกให้มากกว่าน้ำหนักขาเข้าของ${vehicleRole}`);
         return;
       }
-      if (outboundAt && Date.parse(outboundAt) <= Date.parse(inboundAt)) {
+      if (outboundAt && isoTimestampMicros(outboundAt) <= isoTimestampMicros(inboundAt)) {
         setError(`เวลาออกของ${vehicleRole}ต้องหลังเวลาเข้า`);
         return;
       }
@@ -333,7 +339,7 @@ export function ExportVehicleWeighBillFormModal({
       setError("ต้องชั่งออกรถทุกคันก่อนเลือกรายการ REX");
       return;
     }
-    if (reservedRubberWeight > vehicleNetWeight) {
+    if (reservedWeightHundredths > vehicleWeightHundredths) {
       setError("น้ำหนัก REX ที่เลือกต้องไม่เกินน้ำหนักสุทธิรถรวม");
       return;
     }
@@ -413,10 +419,15 @@ export function ExportVehicleWeighBillFormModal({
           <div><h3 id="wex-rex-title" className="text-balance font-bold text-ink">จองรายการ REX ที่ขายออกแล้ว</h3><p className="text-pretty text-sm text-ink/60">เลือกได้ 0 รายการขึ้นไปหลังชั่งออกรถครบทุกคัน; ระบบ Server ตรวจสิทธิ์ สาขา การจองซ้ำ และน้ำหนักอีกครั้ง</p></div>
           {!weighingComplete && <p role="status" className="rounded-md bg-amber/15 px-3 py-2 text-sm font-semibold text-amber-900">รอชั่งออก — ยังไม่สามารถเลือกหรือจอง REX ได้</p>}
           <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-md bg-field p-3"><p className="text-xs text-ink/60">น้ำหนักสุทธิรถรวม</p><p className="font-bold tabular-nums">{formatExportVehicleWeighBillNumber(vehicleNetWeight)} กก.</p></div><div className="rounded-md bg-field p-3"><p className="text-xs text-ink/60">น้ำหนัก REX ที่เลือก</p><p className="font-bold tabular-nums">{formatExportVehicleWeighBillNumber(reservedRubberWeight)} กก.</p></div><div className={remainingWeight < 0 ? "rounded-md bg-red-50 p-3" : "rounded-md bg-mint/40 p-3"}><p className="text-xs text-ink/60">น้ำหนักคงเหลือ</p><p className="font-bold tabular-nums">{formatExportVehicleWeighBillNumber(remainingWeight)} กก.</p></div></div>
-          {optionsLoading ? <p role="status" className="text-sm font-semibold text-ink/60">กำลังโหลดรายการ REX ที่เลือกได้...</p> : optionsError ? <p role="alert" className="text-sm font-semibold text-red-700">{optionsError}</p> : rubberOptions.length === 0 ? <p className="rounded-md bg-field px-4 py-3 text-sm text-ink/60">ไม่มี REX ที่ขายออกและพร้อมจองในสาขานี้</p> : <fieldset className="overflow-hidden rounded-md border border-black/10"><legend className="sr-only">เลือกรายการ REX</legend><div className="max-h-64 overflow-y-auto divide-y divide-black/5">{rubberOptions.map((option) => <label key={option.rubberExportId} className={`flex items-center justify-between gap-3 bg-white px-3 py-3 ${weighingComplete ? "cursor-pointer hover:bg-field" : "cursor-not-allowed opacity-60"}`}><span className="flex min-w-0 items-center gap-3"><input type="checkbox" aria-label={`เลือก ${option.exportNo}`} disabled={!weighingComplete} checked={selectedIds.includes(option.rubberExportId)} onChange={() => toggleExport(option.rubberExportId)} className="focus-ring size-4 accent-leaf" /><span className="font-semibold text-ink">{option.exportNo}</span></span><span className="shrink-0 tabular-nums text-sm text-ink/70">{formatExportVehicleWeighBillNumber(option.currentWeight)} กก.</span></label>)}</div></fieldset>}
+          {optionsLoading ? <p role="status" className="text-sm font-semibold text-ink/60">กำลังโหลดรายการ REX ที่เลือกได้...</p> : optionsError !== null ? (
+            <div className="space-y-2">
+              <p role="alert" className="text-sm font-semibold text-red-700">{optionsError}</p>
+              <button type="button" disabled={!online || saving} onClick={onRetryOptions} className="focus-ring rounded-md bg-river px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">โหลดตัวเลือกอีกครั้ง</button>
+            </div>
+          ) : rubberOptions.length === 0 ? <p className="rounded-md bg-field px-4 py-3 text-sm text-ink/60">ไม่มี REX ที่ขายออกและพร้อมจองในสาขานี้</p> : <fieldset className="overflow-hidden rounded-md border border-black/10"><legend className="sr-only">เลือกรายการ REX</legend><div className="max-h-64 overflow-y-auto divide-y divide-black/5">{rubberOptions.map((option) => <label key={option.rubberExportId} className={`flex items-center justify-between gap-3 bg-white px-3 py-3 ${weighingComplete ? "cursor-pointer hover:bg-field" : "cursor-not-allowed opacity-60"}`}><span className="flex min-w-0 items-center gap-3"><input type="checkbox" aria-label={`เลือก ${option.exportNo}`} disabled={!weighingComplete} checked={selectedIds.includes(option.rubberExportId)} onChange={() => toggleExport(option.rubberExportId)} className="focus-ring size-4 accent-leaf" /><span className="font-semibold text-ink">{option.exportNo}</span></span><span className="shrink-0 tabular-nums text-sm text-ink/70">{formatExportVehicleWeighBillNumber(option.currentWeight)} กก.</span></label>)}</div></fieldset>}
         </section>
 
-        <div className="modal-actions flex flex-wrap justify-end gap-2"><button type="button" disabled={saving} onClick={onClose} className="focus-ring h-11 rounded-md bg-actionSecondary px-4 font-semibold text-white disabled:opacity-50">ยกเลิก</button><button type="submit" disabled={!online || saving || optionsLoading} title={!online ? "บันทึก WEX ได้เมื่อออนไลน์เท่านั้น" : undefined} className="focus-ring inline-flex h-11 items-center gap-2 rounded-md bg-commit px-4 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving && <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{isEditing ? "บันทึกการแก้ไข" : "บันทึก WEX"}</button></div>
+        <div className="modal-actions flex flex-wrap justify-end gap-2"><button type="button" disabled={saving} onClick={onClose} className="focus-ring h-11 rounded-md bg-actionSecondary px-4 font-semibold text-white disabled:opacity-50">ยกเลิก</button><button type="submit" disabled={saving || saveBlocked} title={!online ? "บันทึก WEX ได้เมื่อออนไลน์เท่านั้น" : undefined} className="focus-ring inline-flex h-11 items-center gap-2 rounded-md bg-commit px-4 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving && <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{isEditing ? "บันทึกการแก้ไข" : "บันทึก WEX"}</button></div>
       </form>
     </ModalShell>
   );

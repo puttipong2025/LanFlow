@@ -1,11 +1,11 @@
 import { readPurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, requireSystemManager } from "@/lib/server/auth";
-import { reportErrorResponse } from "@/lib/server/report-response";
+import { isReportMutationReceipt, reportErrorResponse, reportMutationUnconfirmedResponse } from "@/lib/server/report-response";
 import type { ReportDetails } from "@/types/reports";
-import { reportDatePart } from "@/lib/reports/report-date";
+import { reportDatePart as datePart } from "@/lib/reports/report-date";
 import { chunkUniqueIds } from "@/lib/server/chunk-ids";
-import { isUuid } from "@/lib/server/rubber-export-response";
+import { isUuidV1ToV8 as isUuid } from "@/lib/validation/primitives";
 import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { parsePaymentBundleDetailPage } from "@/lib/payment-bundle-detail";
 import { parsePurchaseTransferEvidence } from "@/lib/reports/purchase-transfer-evidence";
@@ -24,10 +24,6 @@ function ids(items: Item[], type: string) {
 function number(value: unknown) {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function datePart(value: unknown) {
-  return reportDatePart(value);
 }
 
 async function rowsByIds(
@@ -90,14 +86,14 @@ async function paymentBundleChildren(
 }
 
 export async function GET(request: NextRequest, context: RouteContext) {
-  const result = await requireAuth(request);
-  if (!result.ok) return result.response;
-
-  const { reportId } = await context.params;
-  if (!isUuid(reportId)) {
-    return NextResponse.json({ error: "รหัสรายงานไม่ถูกต้อง" }, { status: 400, headers: NO_STORE_HEADERS });
-  }
   try {
+    const result = await requireAuth(request);
+    if (!result.ok) return result.response;
+
+    const { reportId } = await context.params;
+    if (!isUuid(reportId)) {
+      return NextResponse.json({ error: "รหัสรายงานไม่ถูกต้อง" }, { status: 400, headers: NO_STORE_HEADERS });
+    }
     const { data: header, error: headerError } = await result.supabase
       .from("report_batches")
       .select("id, report_no, location_id, cutoff_at, previous_report_id, created_by_name, created_at, locations(name)")
@@ -381,17 +377,20 @@ export async function GET(request: NextRequest, context: RouteContext) {
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
-  const result = await requireSystemManager(request);
-  if (!result.ok) return result.response;
-  const { reportId } = await context.params;
-  if (!isUuid(reportId)) {
-    return NextResponse.json({ error: "รหัสรายงานไม่ถูกต้อง" }, { status: 400 });
-  }
   try {
+    const result = await requireSystemManager(request);
+    if (!result.ok) return result.response;
+    const { reportId } = await context.params;
+    if (!isUuid(reportId)) {
+      return NextResponse.json({ error: "รหัสรายงานไม่ถูกต้อง" }, { status: 400, headers: NO_STORE_HEADERS });
+    }
     const { data, error } = await result.supabase.rpc("delete_report_batch", {
       p_report_id: reportId,
     });
     if (error) return reportErrorResponse(error.message);
+    if (!isReportMutationReceipt(data) || data.status !== "deleted" || data.id.toLowerCase() !== reportId.toLowerCase()) {
+      return reportMutationUnconfirmedResponse();
+    }
     return NextResponse.json(data, { headers: NO_STORE_HEADERS });
   } catch (error) {
     return reportErrorResponse(error instanceof Error ? error.message : "ลบรายงานไม่สำเร็จ");

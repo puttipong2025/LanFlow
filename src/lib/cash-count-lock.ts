@@ -1,4 +1,5 @@
 export const CASH_COUNT_OVERDUE_CODE = "CASH_COUNT_OVERDUE_LOCKED";
+export const CASH_COUNT_ACTIVE_CODE = "CASH_COUNT_ACTIVE";
 export const CASH_COUNT_OVERDUE_MESSAGE = "สาขาเกินกำหนดนับเงิน กรุณานับเงินหรือให้ผู้มีสิทธิ์ปลดล็อกชั่วคราว หากมีงานค้างต้องปลดล็อกเพื่อจัดการก่อนเริ่มนับ";
 export function isCashCountOverdueError(value: unknown) {
   return typeof value === "string" && value.includes(CASH_COUNT_OVERDUE_CODE);

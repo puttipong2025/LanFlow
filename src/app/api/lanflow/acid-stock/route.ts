@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
 import { summarizeUpstreamError } from "@/lib/server/auth-access-failure";
+import { isoTimestampMicros } from "@/lib/validation/primitives";
+import { parseSyncedStockResult } from "@/lib/stock-command-result";
 import {
   isIsoTimestamp,
+  isJsonObject as isRecord,
   isNonNegativeNumeric12Scale2,
+  isUuid,
 } from "@/lib/server/management-route-error";
 
 export const dynamic = "force-dynamic";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MOVEMENT_TYPES = new Set(["all", "receive", "transfer", "sale", "rubber_bill"]);
 const STOCK_SOURCE_TYPES = new Set([
@@ -43,8 +46,17 @@ type MovementCursor = {
   movementId: string;
 };
 
+type MovementRow = Record<string, unknown> & {
+  tx_date: string;
+  created_at: string;
+  movement_id: string;
+  quantity_delta: number;
+  amount: number;
+  report_lock_no: string | null;
+};
+
 type MovementPage = {
-  rows: Array<Record<string, unknown>>;
+  rows: MovementRow[];
   hasMore: boolean;
   nextTxDate: string | null;
   nextCreatedAt: string | null;
@@ -65,15 +77,15 @@ function decodeCursor(value: string): MovementCursor | null {
   try {
     const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as MovementCursor;
     return parsed?.version === 2
-      && UUID.test(parsed.ownerUserId)
-      && UUID.test(parsed.locationId)
+      && isUuid(parsed.ownerUserId)
+      && isUuid(parsed.locationId)
       && typeof parsed.scope === "string"
       && parsed.scope.length <= 1024
       && isIsoDate(parsed.txDate)
       && isIsoTimestamp(parsed.createdAt)
       && typeof parsed.movementId === "string"
       && parsed.movementId.length > 0
-      ? parsed
+      ? { ...parsed, ownerUserId: parsed.ownerUserId.toLowerCase(), locationId: parsed.locationId.toLowerCase() }
       : null;
   } catch {
     return null;
@@ -92,15 +104,11 @@ function canAccessLocation(auth: { canAccessSystemManager: boolean; locationIds:
   return auth.canAccessSystemManager || auth.locationIds.includes(locationId);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
 
-function isMovementRow(value: unknown): value is Record<string, unknown> {
+function isMovementRow(value: unknown): value is MovementRow {
   if (!isRecord(value)) return false;
   return typeof value.movement_id === "string"
     && value.movement_id.length > 0
@@ -127,11 +135,27 @@ function isMovementRow(value: unknown): value is Record<string, unknown> {
     && isNullableString(value.report_lock_no);
 }
 
-function isMovementPage(value: unknown, locationId: string): value is MovementPage {
+function hasExpectedMovementOrder(rows: MovementRow[], cursor: MovementCursor | null) {
+  const boundary = cursor ? { tx_date: cursor.txDate, created_at: cursor.createdAt, movement_id: cursor.movementId } : null;
+  return rows.every((row, index) => {
+    const previous = index === 0 ? boundary : rows[index - 1];
+    if (!previous) return true;
+    if (row.tx_date !== previous.tx_date) return row.tx_date < previous.tx_date;
+    const time = isoTimestampMicros(row.created_at);
+    const previousTime = isoTimestampMicros(previous.created_at);
+    if (time !== previousTime) return time < previousTime;
+    return row.movement_id < previous.movement_id;
+  });
+}
+
+function isMovementPage(value: unknown, locationId: string, cursor: MovementCursor | null, limit: number): value is MovementPage {
   if (
     !isRecord(value)
     || !Array.isArray(value.rows)
+    || value.rows.length > limit
     || !value.rows.every((row) => isMovementRow(row) && row.location_id === locationId)
+    || new Set(value.rows.map(row => row.movement_id)).size !== value.rows.length
+    || !hasExpectedMovementOrder(value.rows, cursor)
     || typeof value.hasMore !== "boolean"
   ) {
     return false;
@@ -154,10 +178,6 @@ function isMovementPage(value: unknown, locationId: string): value is MovementPa
     && nextTxDate === lastRow.tx_date
     && nextCreatedAt === lastRow.created_at
     && nextMovementId === lastRow.movement_id;
-}
-
-function isUuid(value: unknown): value is string {
-  return typeof value === "string" && UUID.test(value);
 }
 
 function parseStockBalances(value: unknown) {
@@ -184,44 +204,6 @@ function parseStockBalances(value: unknown) {
   return balances;
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function parseSyncedStockResult(
-  data: Record<string, unknown>,
-  payload: Record<string, unknown>,
-) {
-  if (
-    payload.action === "receive"
-    && data.id === payload.entryId
-    && isNonEmptyString(data.serverBillNo)
-    && isIsoTimestamp(data.serverReceivedAt)
-  ) {
-    return {
-      status: "synced",
-      id: data.id,
-      serverBillNo: data.serverBillNo,
-      serverReceivedAt: data.serverReceivedAt,
-    };
-  }
-  if (
-    payload.action === "transfer"
-    && data.outId === payload.outId
-    && data.inId === payload.inId
-    && isNonEmptyString(data.transferBillNo)
-    && isIsoTimestamp(data.serverReceivedAt)
-  ) {
-    return {
-      status: "synced",
-      outId: data.outId,
-      inId: data.inId,
-      transferBillNo: data.transferBillNo,
-      serverReceivedAt: data.serverReceivedAt,
-    };
-  }
-  return null;
-}
 
 function parseStockCommand(payload: Record<string, unknown>): StockCommand | null {
   if (payload.action === "receive") {
@@ -235,9 +217,9 @@ function parseStockCommand(payload: Record<string, unknown>): StockCommand | nul
       && isNonNegativeNumeric12Scale2(payload.amount))) return null;
     return {
       action: "receive",
-      entryId: payload.entryId,
-      locationId: payload.locationId,
-      productId: payload.productId,
+      entryId: payload.entryId.toLowerCase(),
+      locationId: payload.locationId.toLowerCase(),
+      productId: payload.productId.toLowerCase(),
       txDate: payload.txDate,
       quantity: payload.quantity,
       amount: payload.amount,
@@ -246,10 +228,10 @@ function parseStockCommand(payload: Record<string, unknown>): StockCommand | nul
   if (payload.action === "transfer") {
     if (!(isUuid(payload.outId)
       && isUuid(payload.inId)
-      && payload.outId !== payload.inId
+      && payload.outId.toLowerCase() !== payload.inId.toLowerCase()
       && isUuid(payload.fromLocationId)
       && isUuid(payload.toLocationId)
-      && payload.fromLocationId !== payload.toLocationId
+      && payload.fromLocationId.toLowerCase() !== payload.toLocationId.toLowerCase()
       && isUuid(payload.productId)
       && typeof payload.txDate === "string"
       && isIsoDate(payload.txDate)
@@ -257,11 +239,11 @@ function parseStockCommand(payload: Record<string, unknown>): StockCommand | nul
       && payload.quantity > 0)) return null;
     return {
       action: "transfer",
-      outId: payload.outId,
-      inId: payload.inId,
-      fromLocationId: payload.fromLocationId,
-      toLocationId: payload.toLocationId,
-      productId: payload.productId,
+      outId: payload.outId.toLowerCase(),
+      inId: payload.inId.toLowerCase(),
+      fromLocationId: payload.fromLocationId.toLowerCase(),
+      toLocationId: payload.toLocationId.toLowerCase(),
+      productId: payload.productId.toLowerCase(),
       txDate: payload.txDate,
       quantity: payload.quantity,
     };
@@ -284,10 +266,11 @@ export async function GET(request: NextRequest) {
   const result = await requireAuth(request);
   if (!result.ok) return result.response;
 
-  const locationId = request.nextUrl.searchParams.get("locationId");
-  if (!locationId || !UUID.test(locationId)) {
+  const rawLocationId = request.nextUrl.searchParams.get("locationId");
+  if (!isUuid(rawLocationId)) {
     return NextResponse.json({ error: "พารามิเตอร์สาขาไม่ถูกต้อง" }, { status: 400 });
   }
+  const locationId = rawLocationId.toLowerCase();
   if (!canAccessLocation(result.auth, locationId)) {
     return NextResponse.json({ error: "ไม่มีสิทธิ์ดูสต็อกของสาขานี้" }, { status: 403 });
   }
@@ -375,7 +358,7 @@ export async function GET(request: NextRequest) {
     console.error("Stock movements unavailable", summarizeUpstreamError(movementResult.error));
     return stockReadErrorResponse();
   }
-  if (!isMovementPage(movementResult.data, locationId)) {
+  if (!isMovementPage(movementResult.data, locationId, cursor, limit)) {
     console.error("Stock movements read returned an invalid payload");
     return stockReadErrorResponse();
   }
@@ -398,8 +381,8 @@ export async function GET(request: NextRequest) {
     locationId: row.location_id,
     productId: row.product_id,
     productName: row.product_name,
-    quantityDelta: Number(row.quantity_delta ?? 0),
-    amount: Number(row.amount ?? 0),
+    quantityDelta: row.quantity_delta,
+    amount: row.amount,
     displayBillNo: row.display_bill_no,
     txType: row.tx_type,
     createdByUserId: row.created_by_user_id,
@@ -407,9 +390,9 @@ export async function GET(request: NextRequest) {
     createdByPhone: row.created_by_phone,
     createdAt: row.created_at,
     relationLockReason: row.relation_lock_reason,
-    reportLockNo: row.report_lock_no ?? null,
+    reportLockNo: row.report_lock_no,
   }));
-  const hasMore = Boolean(page.hasMore);
+  const hasMore = page.hasMore;
   const nextCursor = hasMore && page.nextTxDate && page.nextCreatedAt && page.nextMovementId
     ? encodeCursor({
         version: 2,

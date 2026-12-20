@@ -1,21 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { hasSystemManagerAccess, requireAuth } from "@/lib/server/auth";
-import { isIsoTimestamp } from "@/lib/validation/primitives";
+import {
+  DASHBOARD_HEADERS as NO_STORE_HEADERS,
+  dashboardUnavailable,
+  validDashboardMoneyHistory,
+} from "@/lib/server/dashboard-response";
+import { isIsoTimestamp, isUuid, sameUuid } from "@/lib/validation/primitives";
 import type {
   DashboardMoneyHistory,
   DashboardMoneyHistoryAction,
 } from "@/types/dashboard";
 
 export const dynamic = "force-dynamic";
-
-const UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
-
-type RawHistory = Omit<DashboardMoneyHistory, "nextCursor"> & {
-  nextCursor: { at: string; id: string } | null;
-};
 
 function decodeCursor(cursor: string | null) {
   if (!cursor) return { at: null, id: null };
@@ -26,7 +23,7 @@ function decodeCursor(cursor: string | null) {
     const id = decoded.slice(separator + 1);
     if (
       separator < 1 ||
-      !UUID.test(id) ||
+      !isUuid(id) ||
       !isIsoTimestamp(at)
     ) return null;
     return { at, id };
@@ -57,15 +54,11 @@ async function readMoneyHistory(request: NextRequest) {
   }
 
   const locationId = request.nextUrl.searchParams.get("locationId");
-  const canAccess =
-    locationId &&
-    UUID.test(locationId) &&
-    (hasSystemManagerAccess(result.auth) ||
-      result.auth.locationIds.includes(locationId));
-  if (!canAccess) {
+  if (!isUuid(locationId) || (!hasSystemManagerAccess(result.auth)
+    && !result.auth.locationIds.some(id => sameUuid(id, locationId)))) {
     return NextResponse.json(
       { error: "ไม่มีสิทธิ์เข้าถึงสาขา" },
-      { status: 403 },
+      { status: 403, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -87,7 +80,7 @@ async function readMoneyHistory(request: NextRequest) {
   const { data, error } = await result.supabase.rpc(
     "get_dashboard_money_history",
     {
-      p_location_id: locationId,
+      p_location_id: locationId.toLowerCase(),
       ...(page === null ? {} : { p_page: page }),
       p_event_date: eventDate,
       p_action: action as DashboardMoneyHistoryAction,
@@ -110,23 +103,19 @@ async function readMoneyHistory(request: NextRequest) {
     );
   }
 
-  const payload = data as RawHistory | null;
-  if (!payload || !Array.isArray(payload.rows) || !payload.counts) {
-    return NextResponse.json(
-      { error: "ข้อมูลรายการเงินไม่สมบูรณ์" },
-      { status: 500 },
-    );
+  if (!validDashboardMoneyHistory(data)) {
+    return dashboardUnavailable("ข้อมูลรายการเงินไม่สมบูรณ์ กรุณาลองใหม่");
   }
 
-  const nextCursor = payload.nextCursor
+  const nextCursor = data.nextCursor
     ? Buffer.from(
-        `${payload.nextCursor.at}|${payload.nextCursor.id}`,
+        `${data.nextCursor.at}|${data.nextCursor.id}`,
         "utf8",
       ).toString("base64")
     : null;
 
   return NextResponse.json(
-    { ...payload, nextCursor } satisfies DashboardMoneyHistory,
+    { ...data, nextCursor } satisfies DashboardMoneyHistory,
     { headers: NO_STORE_HEADERS },
   );
 }

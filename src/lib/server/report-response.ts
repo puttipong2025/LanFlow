@@ -1,6 +1,18 @@
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
+import { isJsonObject, isUuidV1ToV8 } from "@/lib/validation/primitives";
 import { NextResponse } from "next/server";
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
+
+export function isReportMutationReceipt(value: unknown): value is Record<string, unknown> & { id: string; reportNo: string } {
+  return isJsonObject(value) && isUuidV1ToV8(value.id)
+    && typeof value.reportNo === "string" && value.reportNo.trim().length > 0;
+}
+
+export function reportMutationUnconfirmedResponse() {
+  return NextResponse.json({ error: "ยังยืนยันผลการเปลี่ยนแปลงรายงานไม่ได้ กรุณาเปิดรายการล่าสุดเพื่อตรวจสอบ" }, {
+    status: 503, headers: NO_STORE_HEADERS,
+  });
+}
 
 const REPORT_ERROR_GROUPS = [
   {

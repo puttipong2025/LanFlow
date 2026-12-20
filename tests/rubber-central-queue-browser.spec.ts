@@ -5,7 +5,11 @@ import { selectAppLocation, selectedAppLocationId, confirmCurrentBranchIfRequire
 import { installThresholdAlertHandler } from "./helpers/dismiss-threshold-alert";
 import { assertSafeIntegrationTarget } from "./support/integration-target";
 
-const sql = (query: string) => execFileSync("docker", ["exec", "supabase_db_webapp", "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c", query], { encoding: "utf8", windowsHide: true }).trim();
+const sql = (query: string) => {
+  const target = assertSafeIntegrationTarget(process.env.NEXT_PUBLIC_SUPABASE_URL!);
+  const container = target.port === "57461" ? "supabase_db_lanflow-queue-1217-local" : "supabase_db_webapp";
+  return execFileSync("docker", ["exec", container, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c", query], { encoding: "utf8", windowsHide: true }).trim();
+};
 async function openBills(page: Page, branch: string) {
   await installThresholdAlertHandler(page);
   await page.goto("/");
@@ -211,7 +215,7 @@ for (const stage of ["local", "lost-response"] as const) {
       });
       await page.getByRole("button", { name: "เพิ่มบิลยาง", exact: true }).click();
       await confirmCurrentBranchIfRequired(page);
-      const modal = page.getByRole("dialog", { name: "บิลเครื่องชั่งเล็ก", exact: true });
+      const modal = page.getByRole("dialog").filter({ has: page.locator('input[placeholder*="ค้นหาชื่อ หรือ รหัสสมาชิก"]') });
       await modal.locator('input[placeholder*="ค้นหาชื่อ หรือ รหัสสมาชิก"]').fill(marker);
       await page.keyboard.press("Escape");
       const weigh = modal.locator("table").first().locator("tbody tr").first();
@@ -238,6 +242,10 @@ for (const stage of ["local", "lost-response"] as const) {
       await expect.poll(() => sql(`select count(*) from public.rubber_bills where location_id='${branch}' and client_temp_id='${identity.id}'`), { timeout: 45_000 }).toBe("1");
       await expect(resumed.getByRole("row").filter({ hasText: marker }).getByText("ซิงก์แล้ว", { exact: true })).toBeVisible({ timeout: 45_000 });
       expect(sql(`select command_id from private.rubber_queue_jobs where location_id='${branch}'`)).toBe(identity.command);
+      const receipt = sql(`select server_bill_no from public.rubber_bills where location_id='${branch}' and client_temp_id='${identity.id}'`);
+      expect(receipt).toBeTruthy();
+      expect(sql(`select sum(i.net_weight)::numeric(12,2) from public.rubber_bill_items i join public.rubber_bills b on b.id=i.bill_id
+        where b.location_id='${branch}' and b.client_temp_id='${identity.id}' and i.item_type='weigh'`)).toBe("100.00");
       expect(downloads).toBe(0);
     } finally {
       release(); await context.close();

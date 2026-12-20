@@ -31,6 +31,24 @@ test("settings route rejects invalid inputs, stale changes and unauthorized mana
   allowed = false; expect((await put(10)).status).toBe(403); expect(writes).toBe(2);
 });
 
+test("settings only acknowledge the submitted revision or its immediate successor", async () => {
+  let revision = 4;
+  const api = loadSourceModule<typeof import("../src/app/api/lanflow/business-cache/settings/route")>(
+    "src/app/api/lanflow/business-cache/settings/route.ts", {
+      "@/lib/server/auth": { requireRole: async () => ({ ok: true, supabase: {
+        rpc: async () => ({ data: { intervalMinutes: 10, revision }, error: null }),
+      } }) },
+    },
+  );
+  for (const [returned, status] of [[4, 200], [5, 200], [3, 503], [6, 503]]) {
+    revision = returned;
+    const response = await api.PUT(new Request("http://localhost", {
+      method: "PUT", body: JSON.stringify({ intervalMinutes: 10, expectedRevision: 4 }),
+    }));
+    expect.soft(response.status).toBe(status);
+  }
+});
+
 test("timer pauses while hidden/offline, uses new shared interval and stops cleanly", async () => {
   let online = true, hidden = false, minutes: number | null = 10, calls = 0;
   let scheduled: { callback: () => void; delay: number } | undefined;

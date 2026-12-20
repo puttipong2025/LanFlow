@@ -4,6 +4,132 @@ import { buildRubberBillReceiptModel } from "../src/components/rubber-bills/bill
 import { installThresholdAlertHandler } from "./helpers/dismiss-threshold-alert";
 import { confirmCurrentBranchIfRequired, selectedAppLocationId } from "./helpers/select-app-location";
 
+test.describe("Purchase outage and paging", () => {
+  test.use({ storageState: "playwright/.auth/super_admin.json" });
+
+  test("temporary auth failure holds an open purchase form until a manual session check", async ({ page, context }) => {
+    test.setTimeout(90_000);
+    let outage = false;
+    let failedChecks = 0;
+    let writes = 0;
+    await page.route("**/api/auth/me", route => {
+      if (!outage) return route.continue();
+      failedChecks++;
+      return route.fulfill({ status: 503, json: { error: "temporary auth outage" } });
+    });
+    await page.route("**/api/lanflow/rubber-bills", route => {
+      if (route.request().method() === "POST") { writes++; return route.abort(); }
+      return route.continue();
+    });
+    await installThresholdAlertHandler(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "บิลยาง", exact: true }).click();
+    await page.getByRole("button", { name: "เพิ่มบิลยาง", exact: true }).click();
+    await confirmCurrentBranchIfRequired(page);
+    const draft = page.locator('input[placeholder*="ค้นหาชื่อ หรือ รหัสสมาชิก"]');
+    await draft.fill("Draft during auth outage");
+
+    const sessionCookie = (await context.cookies()).find(({ name }) => /^sb-.+-auth-token(?:\.\d+)?$/.test(name));
+    expect(sessionCookie).toBeDefined();
+    outage = true;
+    await page.evaluate((channelName) => {
+      const channel = new BroadcastChannel(channelName);
+      channel.postMessage({ event: "TOKEN_REFRESHED", session: null });
+      channel.close();
+    }, sessionCookie!.name.replace(/\.\d+$/, ""));
+
+    const recovery = page.getByRole("dialog", { name: "ยังยืนยันตัวตนไม่ได้" });
+    await expect.poll(() => failedChecks, { timeout: 30_000 }).toBeGreaterThan(0);
+    await expect(recovery).toBeVisible({ timeout: 15_000 });
+    await expect(draft).toHaveValue("Draft during auth outage");
+    await recovery.getByRole("button", { name: "ลองเชื่อมต่อใหม่" }).click();
+    await expect(recovery.getByRole("button", { name: "ลองเชื่อมต่อใหม่" })).toBeEnabled();
+    outage = false;
+    await recovery.getByRole("button", { name: "ลองเชื่อมต่อใหม่" }).click();
+    await expect(recovery).toHaveCount(0);
+    await expect(draft).toHaveValue("Draft during auth outage");
+    expect(writes).toBe(0);
+  });
+
+  test.describe("Mocked feed", () => {
+    test.use({ serviceWorkers: "block" });
+    test("the 101-bill list loads more at pages 6 and 11 and retains page 5 on failure", async ({ page }) => {
+      test.setTimeout(90_000);
+      const starts: number[] = [];
+      let failNext = true;
+      let nextSearchRequestWaiting = false;
+      let releaseSearchRequest!: () => void;
+      const heldSearchRequest = new Promise<void>((resolve) => { releaseSearchRequest = resolve; });
+      await installThresholdAlertHandler(page);
+      await page.route("**/api/lanflow/rubber-bills/feed?*", async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.get("mode") !== "latest") return route.continue();
+        expect(params.get("limit")).toBe("50");
+        const start = Number(params.get("cursor") ?? 0);
+        starts.push(start);
+        if (start === 50 && failNext) return route.fulfill({ status: 503, json: { error: "Temporary feed failure" } });
+        if (start === 50 && params.get("search") === "paging customer") {
+          nextSearchRequestWaiting = true;
+          await heldSearchRequest;
+        }
+        const end = Math.min(start + 50, 101);
+        const exactSearch = params.get("search") === "paging customer 101";
+        const rows = Array.from({ length: exactSearch ? 1 : end - start }, (_, index) => {
+          const number = exactSearch ? 101 : start + index + 1;
+          const id = `e1010000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+          const createdAt = new Date(Date.UTC(2026, 11, 19, 0, 0, 101 - number)).toISOString();
+          return {
+            id, client_temp_id: id, bill_no: `Paging bill ${number}`, bill_date: "2026-12-19",
+            location_id: params.get("locationId"), customer_name: `Paging customer ${number}`,
+            created_at: createdAt, server_received_at: createdAt, client_created_at: createdAt,
+            bill_type: "weighing", record_status: "active", product_type: "rubber", revision_no: 1,
+          };
+        });
+        const hasMore = !exactSearch && end < 101;
+        return route.fulfill({ json: { rows, hasMore, nextCursor: hasMore ? String(end) : null } });
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: "บิลยาง", exact: true }).click();
+      const pagination = page.getByRole("navigation", { name: "แบ่งหน้าตาราง" });
+      const next = pagination.getByRole("button", { name: "ถัดไป", exact: true });
+      await expect(pagination).toContainText("จาก 50 รายการ");
+      await pagination.getByRole("button", { name: "ไปหน้าที่ 5", exact: true }).click();
+      expect([...new Set(starts)]).toEqual([0]);
+      await next.click();
+      await expect(page.getByText("Temporary feed failure")).toBeVisible();
+      await expect(pagination.getByRole("button", { name: "ไปหน้าที่ 5", exact: true })).toHaveAttribute("aria-current", "page");
+      failNext = false;
+      await next.click();
+      await expect(pagination.getByRole("button", { name: "ไปหน้าที่ 6", exact: true })).toHaveAttribute("aria-current", "page");
+      await pagination.getByRole("button", { name: "ไปหน้าที่ 9", exact: true }).click();
+      await next.click();
+      await next.click();
+      await expect(pagination.getByRole("button", { name: "ไปหน้าที่ 11", exact: true })).toHaveAttribute("aria-current", "page");
+      await expect(page.getByRole("row").filter({ hasText: "Paging customer 101" })).toHaveCount(1);
+      expect(starts.at(-1)).toBe(100);
+      const pageSize = page.getByRole("combobox", { name: "จำนวนแถวต่อหน้า" });
+      for (const size of [25, 50]) {
+        await pageSize.selectOption(String(size));
+        await expect(pagination).toContainText(`แสดง 1 ถึง ${size} จาก 101 รายการ`);
+      }
+
+      const search = page.getByLabel("ค้นหา:");
+      try {
+        await search.fill("Paging customer");
+        await expect(pagination).toContainText("จาก 50 รายการ");
+        await next.click();
+        await expect.poll(() => nextSearchRequestWaiting).toBe(true);
+        await search.fill("Paging customer 101");
+        await expect(pagination).toContainText("แสดง 1 ถึง 1 จาก 1 รายการ");
+      } finally {
+        releaseSearchRequest();
+      }
+      await expect(pagination).toContainText("แสดง 1 ถึง 1 จาก 1 รายการ");
+      await expect(page.getByRole("row").filter({ hasText: "Paging customer 101" })).toHaveCount(1);
+    });
+  });
+});
+
 test("superadmin shared interval uses zero focus behavior and schedules metadata only while online", async ({ browser }) => {
   test.setTimeout(120_000);
   const context = await browser.newContext({ storageState: "playwright/.auth/super_admin.json" });
@@ -103,7 +229,7 @@ async function seedLegacyReceipt(page: Page, branch: string) {
     revisionNo: 1, bill, receipt: buildRubberBillReceiptModel(bill) };
   await page.evaluate(async ({ snapshot, branch }) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("lanflow_sync_db", 8); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+      const request = indexedDB.open("lanflow_sync_db"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
     });
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(["rubber_bill_receipts", "business_cache_meta"], "readwrite");
@@ -126,7 +252,7 @@ test("cache repair survives offline projection; reconnect preserves a real open 
     const { ids, locationId } = route.request().postDataJSON();
     const snapshots = await page.evaluate(async (branch: string) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open("lanflow_sync_db", 8); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+        const request = indexedDB.open("lanflow_sync_db"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
       });
       const data = await new Promise<Array<{ billId: string }>>(resolve => {
         const request = db.transaction("rubber_bill_receipts").objectStore("rubber_bill_receipts").index("locationId").getAll(branch);
@@ -149,7 +275,7 @@ test("cache repair survives offline projection; reconnect preserves a real open 
     await page.getByRole("button", { name: "บิลยาง", exact: true }).click();
     await page.getByRole("button", { name: "เพิ่มบิลยาง", exact: true }).click();
     await confirmCurrentBranchIfRequired(page);
-    const modal = page.getByRole("dialog", { name: "บิลเครื่องชั่งเล็ก", exact: true });
+    const modal = page.getByRole("dialog").filter({ has: page.locator('input[placeholder*="ค้นหาชื่อ หรือ รหัสสมาชิก"]') });
     await expect(modal).toBeVisible();
     const name = modal.locator('input[placeholder*="ค้นหาชื่อ หรือ รหัสสมาชิก"]');
     await name.fill("Keep this unfinished form");

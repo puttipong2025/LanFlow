@@ -1,6 +1,26 @@
 import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 
+test("API failures retain public route messages and their HTTP status", async () => {
+  const auth = loadSourceModule<typeof import("../src/lib/auth-fetch")>("src/lib/auth-fetch.ts", {});
+  for (const [payload, expected] of [
+    [{ error: "กรุณานับเงินก่อนดำเนินการ" }, "กรุณานับเงินก่อนดำเนินการ"],
+    [{ errorMessage: "ราคาเกินเพดานอนุมัติ" }, "ราคาเกินเพดานอนุมัติ"],
+    [{ error: {}, errorMessage: "ไม่มีสิทธิ์ตรวจราคา" }, "ไม่มีสิทธิ์ตรวจราคา"],
+    [{ error: "", errorMessage: "เชื่อมต่อใหม่อีกครั้ง" }, "เชื่อมต่อใหม่อีกครั้ง"],
+    [null, "Service Unavailable"],
+    [{ error: { unexpected: true } }, "Service Unavailable"],
+  ] as const) {
+    const response = Response.json(payload, { status: 503, statusText: "Service Unavailable" });
+    const error = await auth.assertApiResponse(response).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(auth.ApiResponseError);
+    expect(error).toMatchObject({ status: 503, message: expected });
+  }
+  await auth.assertApiResponse(Response.json(null));
+  const plain = new Response("ระบบกำลังปรับปรุง", { status: 503 });
+  await expect(Promise.resolve(auth.assertApiResponse(plain))).rejects.toMatchObject({ status: 503, message: "ระบบกำลังปรับปรุง" });
+});
+
 test("reconnect sends central work without invoking empty or duplicate legacy uploaders", async () => {
   let central = 0, legacy = 0, income = 0;
   const hook = loadSourceModule<typeof import("../src/hooks/useLanFlowOfflineSyncCoordinator")>(
@@ -43,6 +63,29 @@ test("concurrent queue session checks share a request and later checks observe a
   expect(calls).toBe(2);
   finish(Response.json({ profile: { id: "new-owner", role: "admin", locationIds: ["branch-a"] } }));
   expect(await next).toBe(false);
+});
+
+test("auth recovery pauses a concurrent queue check and a purchase write until manually cleared", async () => {
+  const urls: string[] = [];
+  let finish!: (response: Response) => void;
+  const auth = loadSourceModule<typeof import("../src/lib/auth-fetch")>("src/lib/auth-fetch.ts", {
+    "@/lib/network-abort": {
+      abortableFetch: (url: string) => {
+        urls.push(url);
+        return url === "/api/auth/me" ? new Promise<Response>((resolve) => { finish = resolve; }) : Promise.resolve(Response.json({}));
+      },
+    },
+  });
+  const running = auth.canSyncCurrentSession("owner", "branch");
+  auth.setAuthRecoveryPending(true);
+  finish(Response.json({ profile: { id: "owner", role: "admin", locationIds: ["branch"] } }));
+  expect(await running).toBe(false);
+  expect(await auth.canSyncCurrentSession("owner", "branch")).toBe(false);
+  const request = { method: "POST" };
+  expect((await auth.authFetch("/api/lanflow/rubber-bills/queue", request)).status).toBe(503);
+  expect(urls).toEqual(["/api/auth/me"]);
+  auth.setAuthRecoveryPending(false);
+  expect((await auth.authFetch("/api/lanflow/rubber-bills/queue", request)).status).toBe(200);
 });
 
 for (const boundary of ["session", "realtime-auth"] as const) {

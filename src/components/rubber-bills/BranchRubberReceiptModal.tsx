@@ -88,7 +88,7 @@ export function BranchRubberReceiptModal({
         setRemainingYardWeight(0);
       }
     } catch (caught) {
-      if (caught instanceof Error && caught.name === "AbortError") return;
+      if (controller.signal.aborted || (caught instanceof Error && caught.name === "AbortError")) return;
       setError(caught instanceof Error ? caught.message : copy("โหลดรายการส่งออกยางไม่สำเร็จ"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);

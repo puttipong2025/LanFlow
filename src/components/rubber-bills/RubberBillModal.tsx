@@ -527,7 +527,7 @@ export function RubberBillModal({
       closeOnEscape={Boolean(paymentDraft)}
       size={paymentDraft ? "compact" : "wide"}
     >
-      {paymentDraft && <PaymentFields direction="expense" total={paymentDraft.netTotal} initial={paymentDraft.currencyPayment}
+      {paymentDraft && <PaymentFields purchase direction="expense" total={paymentDraft.netTotal} initial={paymentDraft.currencyPayment}
         settings={selectedLocation.kipSettings ?? { visible: false, rate: paymentDraft.currencyPayment?.rate ?? 0, revision: 0 }}
         busy={isSubmitting} error={validationErrors[0]} onBack={() => setPaymentDraft(null)} onConfirm={payment => void confirmPayment(payment)} />}
       <form onSubmit={handleSubmit} className={cn("space-y-0", paymentDraft && "hidden")} noValidate>

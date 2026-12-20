@@ -79,9 +79,9 @@ export async function writeFormDraft<T>(
       data,
       updatedAt: Date.now(),
     } satisfies StoredFormDraft<T>);
-    transaction.onerror = () => {
+    transaction.onerror = transaction.onabort = () => {
       db.close();
-      reject(transaction.error);
+      reject(transaction.error ?? new Error("Form draft write transaction aborted"));
     };
     transaction.oncomplete = () => {
       db.close();
@@ -95,9 +95,9 @@ export async function deleteFormDraft(partition: FormDraftPartition) {
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(STORE_NAME, "readwrite");
     transaction.objectStore(STORE_NAME).delete(draftKey(partition));
-    transaction.onerror = () => {
+    transaction.onerror = transaction.onabort = () => {
       db.close();
-      reject(transaction.error);
+      reject(transaction.error ?? new Error("Form draft delete transaction aborted"));
     };
     transaction.oncomplete = () => {
       db.close();

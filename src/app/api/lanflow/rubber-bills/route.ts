@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { fscPurchaseIssue, parseFscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { isNumberedRubberFinal, isRubberBillNumbering } from "@/lib/rubber-bills/numbering-contract";
 import { isValidRubberPriceAdjustmentTarget } from "@/lib/rubber-bills/calculations";
+import { purchaseKipPaymentIssue } from "@/lib/rubber-bills/payment-validation";
 import { requireAuth } from "@/lib/server/auth";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
@@ -163,6 +164,12 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+
+    const paymentIssue = purchaseKipPaymentIssue(payload);
+    if (paymentIssue) return NextResponse.json({
+      status: "failed", errorCode: "PURCHASE_PAYMENT_REJECTED", commandId: payload.commandId,
+      clientTempId: payload.clientTempId, operation: payload.operation, errorMessage: paymentIssue,
+    }, { status: 400, headers: { "Cache-Control": "private, no-store, max-age=0" } });
 
     if (payload.expectedServerId !== undefined) {
       const expectedBill = await authResult.supabase

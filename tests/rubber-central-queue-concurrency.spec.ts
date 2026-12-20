@@ -253,7 +253,8 @@ test("concurrent workers and a report transaction cannot duplicate effects or cr
   }
 });
 
-test("scheduled database worker completes an admitted command with no browser or HTTP requests", async () => {
+for (const ending of ["cancel", "submit"] as const) {
+test(`scheduled database worker completes a woken command after cash count (${ending}) without a browser`, async () => {
   test.setTimeout(45_000);
   expect(sql("select schedule from cron.job where jobname='rubber-central-queue' and active")).toBe("30 seconds");
   const branch = crypto.randomUUID(), actor = crypto.randomUUID(), bill = crypto.randomUUID(), command = crypto.randomUUID();
@@ -271,7 +272,20 @@ test("scheduled database worker completes an admitted command with no browser or
       values('${bill}','${bill}','CQL','CQS','original:${bill}','synced','active','${branch}','CQS',current_date-2,'Cron fixture','weighing',
       100,3800,38,0,3800,1,'2000-01-01','${actor}','Cron operator','0000000000');
       select set_config('request.jwt.claim.sub','${actor}',true);
-      select public.submit_rubber_queue('${payload}'::jsonb);commit;`);
+      select public.submit_rubber_queue('${payload}'::jsonb);
+      update private.rubber_queue_jobs set state='paused',error_code='CASH_COUNT_PAUSED',
+        next_attempt_at=clock_timestamp()+interval '15 minutes' where command_id='${command}';
+      -- Model a job already paused by a cash-count lock. The public start RPC
+      -- rejects a fixture with existing pending work by design.
+      insert into public.cash_count_sessions(location_id,cutoff_at,expires_at,started_by_user_id,started_by_name,started_by_phone,system_balance)
+      values('${branch}',now(),now()+interval '30 minutes','${actor}','Cron operator','0000000000',0);
+      commit;`);
+    expect(sql(`select (next_attempt_at>clock_timestamp())::text from private.rubber_queue_jobs where command_id='${command}'`)).toBe("true");
+    const counts = JSON.stringify({ "1000": 0, "500": 0, "100": 0, "50": 0, "20": 0, "10": 0, "5": 0, "2": 0, "1": 0 });
+    const endSession = ending === "cancel" ? "public.cancel_cash_count_session(id)"
+      : `public.submit_cash_count_v3(id,'${counts}'::jsonb)`;
+    sql(`select set_config('request.jwt.claim.sub','${actor}',true);
+      select ${endSession} from public.cash_count_sessions where location_id='${branch}' and status='active';`);
     // Only observational SQL from here: no HTTP/browser/manual worker invocation.
     await expect.poll(() => sql(`select state from private.rubber_queue_jobs where command_id='${command}'`),
       { timeout: 38_000, intervals: [500, 1_000, 2_000] }).toBe("done");
@@ -286,7 +300,10 @@ test("scheduled database worker completes an admitted command with no browser or
       delete from public.dashboard_money_events where location_id='${branch}';
       delete from public.dashboard_branch_snapshots where location_id='${branch}';
       delete from public.document_deletion_audits where location_id='${branch}';
+      delete from public.cash_counts where location_id='${branch}';
+      delete from public.cash_count_sessions where location_id='${branch}';
       delete from public.user_locations where location_id='${branch}';delete from public.profiles where id='${actor}';
       delete from public.locations where id='${branch}';delete from auth.users where id='${actor}';commit;`);
   }
 });
+}

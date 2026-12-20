@@ -136,7 +136,7 @@ const CashCountModule = dynamic(
 const BranchBonusModule = dynamic(() => import("@/components/branch-bonus/IndividualBonusModule").then(m => m.IndividualBonusModule), { loading: ModuleLoadingState });
 export function LanFlowApp() {
   const auth = useAuthContext();
-  if (auth.profile?.role === "user") return <UserTimePayrollApp />;
+  if (auth.profile?.role === "user") return <UserTimePayrollApp key={auth.profile.id} />;
   return <BusinessLanFlowApp key={auth.profile?.id} />;
 }
 
@@ -456,6 +456,7 @@ function BusinessLanFlowApp() {
   const businessCacheStatus = useLanFlowOfflineSyncCoordinator({
     locationId: selectedLocationId,
     ownerUserId: queueOwnerUserId,
+    authPaused: auth.mode === "reconnecting",
   });
 
   const selectedLocation = locations.find((location) => location.id === selectedLocationId) ?? locations[0];
@@ -656,7 +657,7 @@ function BusinessLanFlowApp() {
           locationBadgeTotals={locationBadgeTotals} locationBadgeCounts={badgeError ? undefined : visibleActionableBadgeCounts}
           onLocationChange={changeSelectedLocation}
           onLogout={() => withBonusLeaveGuard(() => void auth.logout())}
-          online={online} browserApprovalCounts={browserApprovals.byLocation} businessCacheStatus={businessCacheStatus}
+          online={online} authPaused={auth.mode === "reconnecting"} browserApprovalCounts={browserApprovals.byLocation} businessCacheStatus={businessCacheStatus}
           serviceUnavailable={serviceUnavailable}
         />
         <NavigationTabs

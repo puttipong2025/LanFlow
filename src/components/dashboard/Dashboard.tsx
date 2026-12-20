@@ -1,11 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import type { Location } from "@/types";
 import type {
-  DashboardManagerConfig,
   DashboardMoneyHistoryAction,
   DashboardMoneyHistoryRow,
   DashboardRefreshRequest,
@@ -126,6 +125,7 @@ const ACTION_FILTERS: Array<{
   { value: "update", label: "แก้ไข" },
   { value: "delete", label: "ลบ" },
 ];
+const INTERVAL_API = "/api/lanflow/dashboard/config/interval";
 
 export function Dashboard({
   selectedLocation,
@@ -142,8 +142,7 @@ export function Dashboard({
   const [historyDate, setHistoryDate] = useState<string | null>(null);
   const [historyAction, setHistoryAction] =
     useState<DashboardMoneyHistoryAction>("all");
-  const [managerConfig, setManagerConfig] =
-    useState<DashboardManagerConfig | null>(null);
+  const [intervalMinutes, setIntervalMinutes] = useState<number | null>(null);
   const [managerBusy, setManagerBusy] = useState<"save" | "refresh" | null>(
     null,
   );
@@ -156,6 +155,7 @@ export function Dashboard({
   const [manualRefreshError, setManualRefreshError] = useState<string | null>(
     null,
   );
+  const refreshRequest = useRef<AbortController | null>(null);
   const requestedVersion =
     manualRequest?.locationId === selectedLocation.id
       ? manualRequest.requestedVersion
@@ -173,6 +173,11 @@ export function Dashboard({
     historyPage,
   );
 
+  useLayoutEffect(() => () => {
+    refreshRequest.current?.abort();
+    refreshRequest.current = null;
+  }, [selectedLocation.id]);
+
   useEffect(() => {
     setHistoryPage(1);
     setHistoryDate(null);
@@ -185,28 +190,27 @@ export function Dashboard({
 
   useEffect(() => {
     if (!online || !canConfigureDashboard) {
-      setManagerConfig(null);
+      setIntervalMinutes(null);
       return;
     }
     let active = true;
-    const params = new URLSearchParams({ locationId: selectedLocation.id });
-    void authFetch(`/api/lanflow/dashboard/config?${params}`, {
+    void authFetch(INTERVAL_API, {
       cache: "no-store",
     })
       .then(async (response) => {
         await assertApiResponse(response);
-        return response.json() as Promise<DashboardManagerConfig>;
+        return response.json() as Promise<{ intervalMinutes: number }>;
       })
       .then((config) => {
-        if (active) setManagerConfig(config);
+        if (active) setIntervalMinutes(config.intervalMinutes);
       })
       .catch(() => {
-        if (active) setManagerConfig(null);
+        if (active) setIntervalMinutes(null);
       });
     return () => {
       active = false;
     };
-  }, [canConfigureDashboard, online, selectedLocation.id]);
+  }, [canConfigureDashboard, online]);
 
   useEffect(() => {
     if (!manualRequest || manualRequest.locationId !== selectedLocation.id) {
@@ -237,7 +241,7 @@ export function Dashboard({
       setManagerBusy((current) => current === "refresh" ? null : current);
       return;
     }
-    if (snapshot.data.status === "failed") {
+    if (snapshot.data.status === "failed" && snapshot.data.sourceVersion >= manualRequest.requestedVersion) {
       toast.error(snapshot.data.lastError || "คำนวณ Dashboard ไม่สำเร็จ");
       setManualRequest(null);
       setManualLongRunning(false);
@@ -246,29 +250,17 @@ export function Dashboard({
   }, [manualRequest, selectedLocation.id, snapshot.data]);
 
   async function saveRefreshInterval() {
-    if (!managerConfig) return;
+    if (intervalMinutes === null || !online || !canConfigureDashboard || managerBusy) return;
     setManagerBusy("save");
     try {
-      const params = new URLSearchParams({ locationId: selectedLocation.id });
-      const response = await authFetch(
-        `/api/lanflow/dashboard/config?${params}`,
-        {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            locationId: selectedLocation.id,
-            intervalMinutes: managerConfig.intervalMinutes,
-            purchaseAverageMin: managerConfig.thresholds.purchaseAverageMin,
-            netCashMin: managerConfig.thresholds.netCashMin,
-            stockItems: managerConfig.thresholds.stockItems.map((item) => ({
-              productId: item.productId,
-              minimumBalance: item.minimumBalance,
-            })),
-          }),
-        },
-      );
+      const response = await authFetch(INTERVAL_API, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ intervalMinutes }),
+      });
       await assertApiResponse(response);
-      setManagerConfig(await response.json());
+      const saved = await response.json() as { intervalMinutes: number };
+      setIntervalMinutes(saved.intervalMinutes);
       toast.success("บันทึกรอบคำนวณ Dashboard แล้ว");
     } catch (error) {
       if (!isNetworkCancellation(error)) {
@@ -282,6 +274,9 @@ export function Dashboard({
   }
 
   async function requestRefresh() {
+    if (!online || !canRequestDashboardRefresh || managerBusy || refreshRequest.current) return;
+    const controller = new AbortController();
+    refreshRequest.current = controller;
     setManagerBusy("refresh");
     setManualLongRunning(false);
     setManualRefreshError(null);
@@ -291,9 +286,11 @@ export function Dashboard({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ locationId: selectedLocation.id }),
+        signal: controller.signal,
       });
       await assertApiResponse(response);
       const refresh = await response.json() as DashboardRefreshRequest;
+      if (controller.signal.aborted) return;
       if (
         !Number.isSafeInteger(refresh.requestedVersion) ||
         refresh.requestedVersion < 1
@@ -308,28 +305,35 @@ export function Dashboard({
       });
       await snapshot.refetch();
     } catch (error) {
-      if (!isNetworkCancellation(error)) {
+      if (!controller.signal.aborted && !isNetworkCancellation(error)) {
         const message =
           error instanceof Error ? error.message : "สั่งคำนวณใหม่ไม่สำเร็จ";
         setManualRefreshError(message);
         toast.error(message);
       }
     } finally {
-      if (!accepted) setManagerBusy(null);
+      if (refreshRequest.current === controller) {
+        refreshRequest.current = null;
+        if (!accepted) setManagerBusy((current) => current === "refresh" ? null : current);
+      }
     }
   }
 
+  const displayStatus =
+    snapshot.data && requestedVersion !== null && snapshot.data.sourceVersion < requestedVersion
+      ? "queued"
+      : snapshot.data?.status;
   const refreshWorking =
     managerBusy === "refresh" ||
-    snapshot.data?.status === "queued" ||
-    snapshot.data?.status === "running";
-  const freshnessLabel = snapshot.data
-    ? dashboardStatusLabel(snapshot.data.status, snapshot.data.isOverdue)
+    displayStatus === "queued" ||
+    displayStatus === "running";
+  const freshnessLabel = displayStatus
+    ? dashboardStatusLabel(displayStatus, snapshot.data?.isOverdue)
     : null;
   const dashboardControls =
     (canConfigureDashboard || canRequestDashboardRefresh) && (
     <section className="flex flex-wrap items-end gap-3 rounded-xl border border-mint/80 bg-white p-4 shadow-panel">
-      {canConfigureDashboard && managerConfig && (
+      {canConfigureDashboard && intervalMinutes !== null && (
         <>
           <label className="text-sm font-semibold text-ink">
             รอบคำนวณกลางทั้งระบบ (นาที)
@@ -338,17 +342,9 @@ export function Dashboard({
               min={10}
               max={1440}
               step={1}
-              value={managerConfig.intervalMinutes}
-              onChange={(event) =>
-                setManagerConfig((current) =>
-                  current
-                    ? {
-                        ...current,
-                        intervalMinutes: Number(event.target.value),
-                      }
-                    : current,
-                )
-              }
+              value={intervalMinutes}
+              disabled={managerBusy === "save"}
+              onChange={(event) => setIntervalMinutes(Number(event.target.value))}
               className="focus-ring mt-1 block h-10 w-40 rounded-md border border-black/15 px-3"
             />
           </label>
@@ -388,20 +384,20 @@ export function Dashboard({
         role="status"
         aria-live="polite"
         className={`text-pretty text-xs ${
-          manualRefreshError || snapshot.data?.status === "failed"
+          manualRefreshError || displayStatus === "failed"
             ? "font-semibold text-danger"
             : "text-ink/50"
         }`}
       >
         {manualRefreshError
           ? manualRefreshError
-          : snapshot.data?.status === "failed"
+          : displayStatus === "failed"
             ? "อัปเดตไม่สำเร็จ · ระบบจะลองใหม่อัตโนมัติ"
             : manualLongRunning
           ? "ใช้เวลานานกว่าปกติ ระบบยังคำนวณอยู่"
-          : snapshot.data?.status === "queued"
+          : displayStatus === "queued"
             ? "อยู่ในคิวคำนวณ"
-            : snapshot.data?.status === "running"
+            : displayStatus === "running"
               ? "กำลังคำนวณ"
               : canConfigureDashboard
                 ? "อัปเดตภายในรอบที่ตั้งเมื่อระบบทำงานปกติ · ปุ่มนี้เริ่มคำนวณทันที"
@@ -457,11 +453,11 @@ export function Dashboard({
     return (
       <div className="space-y-5">
         <section className="rounded-xl border border-mint/80 bg-white p-6 text-center shadow-panel">
-          {snapshot.data.status !== "failed" && (
+          {displayStatus !== "failed" && (
             <LoaderCircle className="mx-auto animate-spin text-leaf" size={22} aria-hidden="true" />
           )}
           <h2 className="mt-3 text-balance text-lg font-bold text-ink">
-            {snapshot.data.status === "failed" ? "ยังไม่มีผลคำนวณภาพรวม" : "กำลังเตรียม Dashboard"} · {selectedLocation.name}
+            {displayStatus === "failed" ? "ยังไม่มีผลคำนวณภาพรวม" : "กำลังเตรียม Dashboard"} · {selectedLocation.name}
           </h2>
           <p className="mt-1 text-pretty text-sm text-ink/55">
             ระบบจะเก็บผลสำเร็จล่าสุดไว้หนึ่งชุดต่อสาขา
@@ -496,8 +492,8 @@ export function Dashboard({
             : "ยังไม่เคยคำนวณ"}
         </p>
         {freshnessLabel && (
-          <p role="status" aria-live="polite" className={cn("mt-1 text-pretty text-sm font-semibold", snapshot.data.isOverdue ? "text-amber-900" : snapshot.data.status === "failed" ? "text-danger" : "text-ink/65")}>
-            {freshnessLabel}{snapshot.data.status === "failed" ? " · ระบบจะลองใหม่อัตโนมัติ" : ""}
+          <p role="status" aria-live="polite" className={cn("mt-1 text-pretty text-sm font-semibold", snapshot.data.isOverdue ? "text-amber-900" : displayStatus === "failed" ? "text-danger" : "text-ink/65")}>
+            {freshnessLabel}{displayStatus === "failed" ? " · ระบบจะลองใหม่อัตโนมัติ" : ""}
           </p>
         )}
       </div>

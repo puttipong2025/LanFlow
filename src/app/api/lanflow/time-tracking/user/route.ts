@@ -5,54 +5,21 @@ import { chunkUniqueIds } from "@/lib/server/chunk-ids";
 import { buildPayrollPeriodState, type PayrollPeriodRow } from "@/lib/time-tracking/period-state";
 import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { readTimeTrackingActionRequest } from "../action-request";
-import { rpcConnectionFailure } from "@/lib/server/time-payroll-rpc-errors";
+import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
+import { rpcConnectionFailure, rpcErrorMessage, rpcErrorStatus } from "@/lib/server/time-payroll-rpc-errors";
+import { readTimePayrollAmounts } from "@/lib/server/time-payroll-readback";
+import { isDeletedTimePayrollSourceReceipt, isNewTimePayrollRequestReceipt, unconfirmedTimePayrollMutation } from "@/lib/server/time-payroll-mutation-receipts";
+import { isJsonObject, isUuid, sameUuid } from "@/lib/validation/primitives";
 
 export const dynamic = "force-dynamic";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function rpcErrorStatus(message: string) {
-  if (/Authentication required/i.test(message)) return 401;
-  if (/Forbidden|access denied/i.test(message)) return 403;
-  if (/MONTH_CLOSED|REPORT_LOCKED|ADJUSTMENT_(STALE|NO_OP|PENDING_EXISTS|ALREADY_DECIDED|BELOW_CLOSED_FLOOR)|already been decided/i.test(message)) return 409;
-  return 400;
-}
-
-function rpcErrorMessage(message: string) {
-  if (/Authentication required/i.test(message)) return "กรุณาเข้าสู่ระบบใหม่ก่อนทำรายการ";
-  const closedMonth = message.match(/MONTH_CLOSED:([0-9]{4}-[0-9]{2})/)?.[1];
-  if (closedMonth) return `เดือน ${closedMonth} มีสลิปเงินเดือนแล้ว กรุณาลบสลิปก่อน`;
-  if (/FUTURE_EFFECTIVE_DATE/i.test(message)) return "วันที่รายการต้องไม่เกินวันปัจจุบัน";
-  if (/INVALID_AMOUNT/i.test(message)) return "จำนวนเงินต้องมากกว่า 0";
-  if (/INVALID_ADJUSTMENT_TARGET/i.test(message)) return "ยอดเบิกใหม่ต้องเป็น 0 ขึ้นไปและมีทศนิยมไม่เกิน 2 ตำแหน่ง";
-  if (/WITHDRAWAL_NOT_REPORT_LOCKED/i.test(message)) return "ปรับยอดได้เฉพาะรายการเบิกที่ถูกล็อกโดยรายงานแล้ว";
-  if (/ADJUSTMENT_PENDING_EXISTS/i.test(message)) return "รายการเบิกนี้มีคำขอปรับยอดรออนุมัติอยู่แล้ว";
-  if (/ADJUSTMENT_NO_OP/i.test(message)) return "ยอดเบิกใหม่ต้องต่างจากยอดปัจจุบัน";
-  if (/ADJUSTMENT_STALE/i.test(message)) return "ยอดเบิกปัจจุบันเปลี่ยนแล้ว กรุณารีเฟรชและตรวจยอดใหม่";
-  const adjustmentFloor = message.match(/ADJUSTMENT_BELOW_CLOSED_FLOOR:([0-9.]+)/i)?.[1];
-  if (adjustmentFloor) return `ยอดเบิกใหม่ต้องไม่น้อยกว่ายอดที่ปิดสลิปแล้ว ${adjustmentFloor} บาท`;
-  if (/PENDING_ONLY/i.test(message)) return "ลบได้เฉพาะรายการที่ยังรออนุมัติ";
-  if (/Forbidden/i.test(message)) return "คุณไม่มีสิทธิ์ทำรายการนี้";
-  return "ไม่สามารถทำรายการได้ กรุณาลองใหม่";
-}
-
 function rpcFailure(error: { message: string; code?: string }) {
-  const connectionFailure = rpcConnectionFailure(error); if (connectionFailure) return connectionFailure;
+  const failure = rpcConnectionFailure(error) ?? cashCountLockResponse(error.message);
+  if (failure) return failure;
   return NextResponse.json(
     { error: rpcErrorMessage(error.message) },
     { status: rpcErrorStatus(error.message) },
   );
-}
-
-function bangkokCurrentMonth() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Bangkok",
-    year: "numeric",
-    month: "2-digit",
-  }).formatToParts(new Date());
-  const year = Number(parts.find((part) => part.type === "year")?.value);
-  const month = Number(parts.find((part) => part.type === "month")?.value);
-  return `${year}-${String(month).padStart(2, "0")}`;
 }
 
 export async function GET(request: NextRequest) {
@@ -62,14 +29,15 @@ export async function GET(request: NextRequest) {
   const requestedUserId = new URL(request.url).searchParams.get("userId");
   const targetUserId = requestedUserId || result.auth.sub;
   if (
-    !UUID_PATTERN.test(targetUserId)
+    !isUuid(targetUserId)
     || (targetUserId !== result.auth.sub && !result.auth.canManageTimePayroll)
   ) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
   try {
-    const month = new URL(request.url).searchParams.get("month") || bangkokCurrentMonth();
+    const today = bangkokDateString();
+    const month = new URL(request.url).searchParams.get("month") || today.slice(0, 7);
     if (!/^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/.test(month)) {
       return NextResponse.json({ error: "เดือนไม่ถูกต้อง" }, { status: 400 });
     }
@@ -168,6 +136,7 @@ export async function GET(request: NextRequest) {
     for (const response of [transactions, attendance, totals, adjustmentSummaries]) {
       if (response.error) throw response.error;
     }
+    const { paidDays, grossPay, usedThisMonth, totalDebt } = readTimePayrollAmounts(attendance.data, totals.data, month);
 
     const recentTransactionRows = transactions.data || [];
     const actionableIds = new Set(actionableTransactions.map((row) => row.id));
@@ -195,13 +164,9 @@ export async function GET(request: NextRequest) {
       adjustmentSourceRows = sourceChunks.flat();
     }
 
-    const totalDays = Number(attendance.data?.summary?.paidDays || 0);
-    const grossPay = Number(attendance.data?.summary?.grossPay || 0);
-    const usedThisMonth = Number(totals.data?.usedThisMonth || 0);
-    const totalDebt = Number(totals.data?.totalDebt || 0);
     const periodState = buildPayrollPeriodState(
       activePeriods as PayrollPeriodRow[],
-      bangkokDateString(),
+      today,
     );
 
     if (!periodState.hasPeriodHistory) {
@@ -214,7 +179,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       wageInfo: {
-        totalDays,
+        totalDays: paidDays,
         grossPay,
         remainingBalance: Math.max(grossPay - usedThisMonth, 0),
         totalDebt,
@@ -251,34 +216,32 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const result = await requireAuth(request, { allowUserLanflow: true });
-  if (!result.ok) return result.response;
-
-  const body = await readTimeTrackingActionRequest(request);
-  if (!body) {
-    return NextResponse.json({ error: "ข้อมูลคำขอไม่ถูกต้อง" }, { status: 400 });
-  }
-  const payload = body.payload;
-  const supabase = result.supabase;
-
   try {
+    const result = await requireAuth(request, { allowUserLanflow: true });
+    if (!result.ok) return result.response;
+
+    const body = await readTimeTrackingActionRequest(request);
+    if (!body) return NextResponse.json({ error: "ข้อมูลคำขอไม่ถูกต้อง" }, { status: 400 });
+    const { payload } = body;
+    const { supabase } = result;
+
     if (body.action === "REQUEST_WITHDRAWAL") {
       const { amount } = payload;
-      if (typeof amount !== "number" || !Number.isFinite(amount)) {
-        return NextResponse.json({ error: "ข้อมูลรายการไม่ถูกต้อง" }, { status: 400 });
+      if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0.01) {
+        return NextResponse.json({ error: "ยอดเบิกต้องไม่น้อยกว่า 0.01 บาท" }, { status: 400 });
       }
       const { data, error } = await supabase.rpc("request_time_tracking_withdrawal", {
         p_amount: amount,
       });
       if (error) return rpcFailure(error);
+      if (!isNewTimePayrollRequestReceipt(data)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
     if (body.action === "REQUEST_WITHDRAWAL_ADJUSTMENT") {
       const { withdrawal_id, target_amount, reason } = payload;
       if (
-        typeof withdrawal_id !== "string"
-        || !UUID_PATTERN.test(withdrawal_id)
+        !isUuid(withdrawal_id)
         || typeof target_amount !== "number"
         || !Number.isFinite(target_amount)
         || (reason != null && typeof reason !== "string")
@@ -292,24 +255,28 @@ export async function POST(request: NextRequest) {
         p_reason: typeof reason === "string" ? reason.slice(0, 500) : null,
       });
       if (error) return rpcFailure(error);
+      if (!isNewTimePayrollRequestReceipt(data)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
     if (body.action === "WITHDRAW_WITHDRAWAL_ADJUSTMENT") {
       const { adjustment_id } = payload;
-      if (typeof adjustment_id !== "string" || !UUID_PATTERN.test(adjustment_id)) {
+      if (!isUuid(adjustment_id)) {
         return NextResponse.json({ error: "รหัสคำขอไม่ถูกต้อง" }, { status: 400 });
       }
       const { data, error } = await supabase.rpc("withdraw_time_tracking_withdrawal_adjustment", {
         p_adjustment_id: adjustment_id,
       });
       if (error) return rpcFailure(error);
+      if (!isJsonObject(data) || data.status !== "withdrawn" || !sameUuid(data.id, adjustment_id)) {
+        return unconfirmedTimePayrollMutation();
+      }
       return NextResponse.json({ success: true, result: data });
     }
 
     if (body.action === "DELETE_TRANSACTION") {
       const { transaction_id } = payload;
-      if (typeof transaction_id !== "string" || !UUID_PATTERN.test(transaction_id)) {
+      if (!isUuid(transaction_id)) {
         return NextResponse.json({ error: "รหัสรายการไม่ถูกต้อง" }, { status: 400 });
       }
       const { data, error } = await supabase.rpc("delete_time_tracking_source_permanently", {
@@ -317,6 +284,9 @@ export async function POST(request: NextRequest) {
         p_source_id: transaction_id,
       });
       if (error) return rpcFailure(error);
+      if (!isDeletedTimePayrollSourceReceipt(data, "transaction", transaction_id)) {
+        return unconfirmedTimePayrollMutation();
+      }
       return NextResponse.json({ success: true, deleted: true, result: data });
     }
 

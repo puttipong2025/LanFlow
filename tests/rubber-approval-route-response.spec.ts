@@ -135,6 +135,51 @@ test("installed Supabase RPC resolves transport failures through its error resul
   expect(result.error?.message).toContain("synthetic transport failure");
 });
 
+test("approval price access reports a Supabase connection failure as private and retryable", async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-requests/price-access/route")>(
+    "src/app/api/lanflow/rubber-bills/approval-requests/price-access/route.ts", {
+      "@/lib/server/auth": {
+        requireRubberApprover: async () => ({ ok: true, supabase: transportFailingSupabaseClient() }),
+      },
+    },
+  );
+  const requestId = "71000000-0000-4000-8000-000000000021";
+  const response = await route.GET({ nextUrl: new URL(`http://local/?ids=${requestId}`) } as never);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(response.headers.get("retry-after")).toBe("3");
+  expect(await response.json()).toEqual({ errorMessage: "ตรวจเพดานอนุมัติไม่สำเร็จ" });
+});
+
+test("approval price access preserves a business rejection and a valid result", async () => {
+  const requestId = "71000000-0000-4000-8000-000000000021";
+  const data = [{ requestId, maxPrice: 40, priceCap: 42, allowed: true }];
+  let forbidden = true;
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-requests/price-access/route")>(
+    "src/app/api/lanflow/rubber-bills/approval-requests/price-access/route.ts", {
+      "@/lib/server/auth": {
+        requireRubberApprover: async () => ({ ok: true, supabase: {
+          rpc: async () => forbidden
+            ? { data: null, error: { code: "P0001", message: "FORBIDDEN: ไม่มีสิทธิ์ตรวจราคา" }, status: 400 }
+            : { data, error: null, status: 200 },
+        } }),
+      },
+    },
+  );
+  const request = { nextUrl: new URL(`http://local/?ids=${requestId}`) } as never;
+  const denied = await route.GET(request);
+  expect(denied.status).toBe(403);
+  expect(denied.headers.has("retry-after")).toBe(false);
+  expect(await denied.json()).toEqual({ errorMessage: "ไม่มีสิทธิ์ตรวจราคา" });
+
+  forbidden = false;
+  const allowed = await route.GET(request);
+  expect(allowed.status).toBe(200);
+  expect(allowed.headers.get("cache-control")).toContain("no-store");
+  expect(await allowed.json()).toEqual(data);
+});
+
 function authFailureRouteDependencies() {
   return {
     "@/lib/server/auth": {

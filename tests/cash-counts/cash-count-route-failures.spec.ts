@@ -6,6 +6,26 @@ import { CashCountInputError, cashCountErrorResponse, cashCountUnavailableRespon
 const id = "cc310000-0000-4000-8000-000000000001";
 const counts = { "1000": 0, "500": 0, "100": 0, "50": 0, "20": 0, "10": 0, "5": 0, "2": 0, "1": 0 };
 
+test("a successful session read stays available when optional cleanup cannot be scheduled", async () => {
+  const data = { session: { id } };
+  for (const unregistered of [false, true]) {
+    const route = loadSourceModule<typeof import("../../src/app/api/lanflow/cash-counts/session/route")>(
+      "src/app/api/lanflow/cash-counts/session/route.ts", {
+        "next/server": { NextResponse, after: () => {
+          if (unregistered) throw new Error("after(): waitUntil is not available");
+        } },
+        "@/lib/server/auth": { requireAuth: async () => ({
+          ok: true, auth: { sub: id }, supabase: { rpc: async () => ({ data, error: null }) },
+        }) },
+        "@/lib/server/cash-count-evidence-cleanup": {},
+      },
+    );
+    const response = await route.GET(new NextRequest(`http://localhost/cash-counts/session?locationId=${id}`));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(data);
+  }
+});
+
 for (const operation of ["unlock", "submit", "cancel"] as const) {
   for (const mode of ["normal", "after-unavailable", "rpc-failure"] as const) {
     test(`${operation} preserves the committed result when background registration is ${mode}`, async () => {
@@ -38,7 +58,7 @@ for (const operation of ["unlock", "submit", "cancel"] as const) {
       expect(writes).toBe(mode === "rpc-failure" ? 0 : 1);
       expect(response.status).toBe(mode === "rpc-failure" ? 503 : operation === "submit" ? 201 : 200);
       if (mode !== "rpc-failure") expect(await response.json()).toEqual(data);
-      expect(scheduled).toBe(mode === "normal" ? operation === "unlock" ? 1 : 2 : 0);
+      expect(scheduled).toBe(mode === "normal" ? 1 : 0);
     });
   }
 }
@@ -243,7 +263,7 @@ test("successful submission does not wait for remote unused-file cleanup", async
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(cleanupStarted).toBe(false);
   expect((await response).status).toBe(201);
-  expect(tasks).toHaveLength(2);
+  expect(tasks).toHaveLength(1);
 });
 
 test("image 404 still means a genuinely missing count", async () => {

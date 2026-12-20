@@ -31,11 +31,20 @@ function reportsRoute(view: "current" | "deletions") {
       } },
     }) },
   });
-  return { queries: () => queries, get: (at: string) => {
-    const cursor = Buffer.from(JSON.stringify({ version: 1, ownerUserId: owner, locationId: owner, view, at, id: boundaryId })).toString("base64url");
-    return module.GET(new NextRequest(`http://localhost/reports?locationId=${owner}&view=${view}&cursor=${cursor}`));
+  return { queries: () => queries, get: (at?: string) => {
+    const params = new URLSearchParams({ locationId: owner, view });
+    if (at) params.set("cursor", Buffer.from(JSON.stringify({ version: 1, ownerUserId: owner, locationId: owner, view, at, id: boundaryId })).toString("base64url"));
+    return module.GET(new NextRequest(`http://localhost/reports?${params}`));
   } };
 }
+
+test("the first report page marks its first row as latest without a second database query", async () => {
+  const route = reportsRoute("current");
+  const response = await route.get();
+  expect(response.status).toBe(200);
+  expect((await response.json()).reports.map((row: { isLatestActive: boolean }) => row.isLatestActive)).toEqual([true, false]);
+  expect(route.queries()).toBe(1);
+});
 
 for (const view of ["current", "deletions"] as const) {
   test(`${view} report pages preserve rows separated by PostgreSQL microseconds`, async () => {

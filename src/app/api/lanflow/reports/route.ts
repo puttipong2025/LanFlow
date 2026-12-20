@@ -2,16 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, hasSystemManagerAccess } from "@/lib/server/auth";
 import type { AuthTokenPayload } from "@/lib/server/auth";
 import {
+  isReportMutationReceipt,
   reportCreateErrorResponse,
   reportErrorResponse,
+  reportMutationUnconfirmedResponse,
 } from "@/lib/server/report-response";
 import {
   deletionAuditColumns,
   mapDeletionAuditRow,
 } from "@/lib/server/deletion-audit-response";
-import { isUuid } from "@/lib/server/rubber-export-response";
 import { pendingWorkErrorResponse } from "@/lib/server/pending-work-response";
-import { isIsoTimestamp } from "@/lib/validation/primitives";
+import { isIsoTimestamp, isNonNegativePostgresInteger, isUuidV1ToV8 as isUuid } from "@/lib/validation/primitives";
 
 export const dynamic = "force-dynamic";
 
@@ -53,28 +54,28 @@ function canAccessReports(
 }
 
 export async function GET(request: NextRequest) {
-  const result = await requireAuth(request);
-  if (!result.ok) return result.response;
-
-  const locationId = request.nextUrl.searchParams.get("locationId");
-  if (!isUuid(locationId)) {
-    return NextResponse.json({ error: "รหัสสาขาไม่ถูกต้อง" }, { status: 400 });
-  }
-  if (!canAccessReports(result.auth, locationId)) {
-    return NextResponse.json({ error: "ไม่มีสิทธิ์ดูรายงานของสาขานี้" }, { status: 403 });
-  }
-
-  const view = request.nextUrl.searchParams.get("view") === "deletions" ? "deletions" : "current";
-  const cursorValue = request.nextUrl.searchParams.get("cursor");
-  const cursor = cursorValue ? decodeCursor(cursorValue) : null;
-  if (cursorValue && !cursor) {
-    return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400 });
-  }
-  if (cursor && (cursor.ownerUserId !== result.auth.sub || cursor.locationId !== locationId || cursor.view !== view)) {
-    return NextResponse.json({ error: "cursor ไม่ตรงกับขอบเขตรายงาน" }, { status: 400 });
-  }
-
   try {
+    const result = await requireAuth(request);
+    if (!result.ok) return result.response;
+
+    const locationId = request.nextUrl.searchParams.get("locationId");
+    if (!isUuid(locationId)) {
+      return NextResponse.json({ error: "รหัสสาขาไม่ถูกต้อง" }, { status: 400 });
+    }
+    if (!canAccessReports(result.auth, locationId)) {
+      return NextResponse.json({ error: "ไม่มีสิทธิ์ดูรายงานของสาขานี้" }, { status: 403 });
+    }
+
+    const view = request.nextUrl.searchParams.get("view") === "deletions" ? "deletions" : "current";
+    const cursorValue = request.nextUrl.searchParams.get("cursor");
+    const cursor = cursorValue ? decodeCursor(cursorValue) : null;
+    if (cursorValue && !cursor) {
+      return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400 });
+    }
+    if (cursor && (cursor.ownerUserId !== result.auth.sub || cursor.locationId !== locationId || cursor.view !== view)) {
+      return NextResponse.json({ error: "cursor ไม่ตรงกับขอบเขตรายงาน" }, { status: 400 });
+    }
+
     if (view === "deletions") {
       if (!hasSystemManagerAccess(result.auth)) {
         return NextResponse.json({ error: "ไม่มีสิทธิ์ดูประวัติการลบ" }, { status: 403 });
@@ -115,7 +116,7 @@ export async function GET(request: NextRequest) {
     if (cursor) reportsQuery = reportsQuery.or(`created_at.lt.${cursor.at},and(created_at.eq.${cursor.at},id.lt.${cursor.id})`);
     const [{ data, error }, latestResult] = await Promise.all([
       reportsQuery,
-      result.supabase
+      cursor ? result.supabase
         .from("report_batches")
         .select("id")
         .eq("location_id", locationId)
@@ -123,14 +124,15 @@ export async function GET(request: NextRequest) {
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
         .limit(1)
-        .maybeSingle(),
+        .maybeSingle() : null,
     ]);
 
     if (error) return reportErrorResponse(error.message);
-    if (latestResult.error) return reportErrorResponse(latestResult.error.message);
+    if (latestResult?.error) return reportErrorResponse(latestResult.error.message);
 
-    const latestActiveId = latestResult.data?.id;
     const page = (data ?? []).slice(0, 50);
+    // The first page already starts with the latest report in this same read.
+    const latestActiveId = cursor ? latestResult?.data?.id : page[0]?.id;
     const reports = page.map((row) => {
       const location = Array.isArray(row.locations) ? row.locations[0] : row.locations;
       const count = Array.isArray(row.report_items) ? row.report_items[0]?.count : 0;
@@ -166,19 +168,19 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: Request) {
-  const result = await requireAuth(request);
-  if (!result.ok) return result.response;
-  const payload = await request.json().catch(() => null) as { locationId?: string } | null;
-  const locationId = payload?.locationId;
-
-  if (!isUuid(locationId)) {
-    return NextResponse.json({ error: "รหัสสาขาไม่ถูกต้อง" }, { status: 400 });
-  }
-  if (!canAccessReports(result.auth, locationId)) {
-    return NextResponse.json({ error: "ไม่มีสิทธิ์สร้างรายงานของสาขานี้" }, { status: 403 });
-  }
-
   try {
+    const result = await requireAuth(request);
+    if (!result.ok) return result.response;
+    const payload = await request.json().catch(() => null) as { locationId?: string } | null;
+    const locationId = payload?.locationId;
+
+    if (!isUuid(locationId)) {
+      return NextResponse.json({ error: "รหัสสาขาไม่ถูกต้อง" }, { status: 400 });
+    }
+    if (!canAccessReports(result.auth, locationId)) {
+      return NextResponse.json({ error: "ไม่มีสิทธิ์สร้างรายงานของสาขานี้" }, { status: 403 });
+    }
+
     // Finish a small due batch in a separate transaction before report locks.
     // The report RPC still authoritatively rechecks every blocker afterwards.
     await result.supabase.rpc("wake_rubber_queue", { p_location_id: locationId });
@@ -204,6 +206,9 @@ export async function POST(request: Request) {
       }
       return response;
     }
+
+    if (!isReportMutationReceipt(data) || !isIsoTimestamp(data.cutoffAt)
+      || !isNonNegativePostgresInteger(data.itemCount) || data.itemCount < 1) return reportMutationUnconfirmedResponse();
 
     return NextResponse.json(data, {
       status: 201,

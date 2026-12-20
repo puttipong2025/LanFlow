@@ -36,6 +36,12 @@ test("failed snapshots, even without a summary, wake at next retry instead of st
   expect(dashboardPollInterval(snapshot({ status: "failed", nextCheckAt: new Date(now - 1).toISOString() }), null, now)).toBe(5_000);
 });
 
+test("a failed snapshot from an older version does not delay a new manual request", () => {
+  const failed = snapshot({ status: "failed", sourceVersion: 2 });
+  expect(dashboardPollInterval(failed, 3, now)).toBe(1_000);
+  expect(dashboardPollInterval(failed, 2, now)).toBe(60_000);
+});
+
 test("pending manual and queued work remain fast while dirty work follows the server deadline", () => {
   expect(dashboardPollInterval(snapshot(), 2, now)).toBe(1_000);
   expect(dashboardPollInterval(snapshot({ status: "queued" }), null, now)).toBe(5_000);

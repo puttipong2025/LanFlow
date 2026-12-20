@@ -15,9 +15,7 @@ const snapshot = dump.split(/\r?\n/).filter(line => !line.trimStart().startsWith
   .replace(/^CREATE FUNCTION /gm, 'CREATE OR REPLACE FUNCTION ')
   .replace(/^CREATE VIEW /gm, 'CREATE OR REPLACE VIEW ')
   .replace(/^CREATE TRIGGER /gm, 'CREATE OR REPLACE TRIGGER ')
-  .replace(/^CREATE SCHEMA /gm, 'CREATE SCHEMA IF NOT EXISTS ')
-  .replace(/^CREATE TABLE /gm, 'CREATE TABLE IF NOT EXISTS ')
-  .replace(/^CREATE SEQUENCE /gm, 'CREATE SEQUENCE IF NOT EXISTS ')
+  .replace(/^CREATE (SCHEMA|TABLE|SEQUENCE) (?:IF NOT EXISTS )*/gm, 'CREATE $1 IF NOT EXISTS ')
   .replace(/^[\t ]+$/gm, '')
   .replace(/\n{4,}/g, '\n\n\n').trimEnd() + '\n';
 for (const match of original.matchAll(/^CREATE (?:OR REPLACE )?(?:TABLE|VIEW|FUNCTION|TYPE) (?:IF NOT EXISTS )?("[^"]+"\."[^"]+")/gm)) {

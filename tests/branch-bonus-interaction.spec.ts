@@ -35,6 +35,71 @@ function nodes(tree:any):any[] {
   return tree&&typeof tree==="object"&&tree.props?[tree,...nodes(tree.props.children)]:[];
 }
 const button=(tree:any,name:string)=>nodes(tree).find(n=>n.type==="button"&&n.props.children===name);
+
+for (const reconnect of [false, true]) {
+  for (const outcome of ["success", "failure"]) {
+    test(`an individual bonus page preserves the active list (reconnect=${reconnect}, ${outcome})`, async () => {
+      const state = runtime();
+      const more = deferred<{ rows: unknown[]; hasMore: boolean }>();
+      let listReads = 0;
+      const row = (id: string, profileName: string) => ({ id, profileName, amount: 10,
+        createdAt: "2020-01-02T00:00:00Z", days: [] });
+      const old = row("ba030000-0000-4000-8000-000000000001", "Obsolete employee");
+      const current = row("ba030000-0000-4000-8000-000000000002", "Current employee");
+      const tail = row("ba030000-0000-4000-8000-000000000003", "Obsolete next page");
+      const client = {
+        pendingIndividualBonus: () => null,
+        readIndividualDraft: () => null,
+        readIndividualBonus: async (params: Record<string, string>) => {
+          if (params.view === "context") return { month: "2020-01", employees: [], locations: [], calendar: [] };
+          if (params.before) return more.promise;
+          return ++listReads === 1 ? { rows: [old], hasMore: true } : { rows: [current], hasMore: false };
+        },
+      };
+      const module = loadSourceModule<typeof import("../src/components/branch-bonus/IndividualBonusModule")>(
+        "src/components/branch-bonus/IndividualBonusModule.tsx", {
+          react: state.react, "react/jsx-runtime": jsxRuntime,
+          "@/lib/branch-bonus/individual-client": client,
+          "@/components/shared/AlertDialog": { AlertDialog: () => null },
+          "./IndividualBonusCalendar": { IndividualBonusCalendar: () => null },
+          "./IndividualBonusSettings": { IndividualBonusSettings: () => null },
+          "./IndividualBonusReview": { IndividualBonusReview: () => null },
+        }, { window: { addEventListener: () => {}, removeEventListener: () => {} } },
+      );
+      const render = (online = true) => state.render(() => module.IndividualBonusModule({
+        profile: { id: "owner", role: "super_admin" } as never, online,
+      }));
+      const people = (tree: any) => nodes(tree).filter(node => node.type === "article")
+        .map(node => nodes(node).find(child => child.type === "button").props.children[0]);
+      try {
+        render();
+        await tick();
+        let tree = render();
+        expect(people(tree)).toEqual(["Obsolete employee"]);
+        button(tree, "โหลดโบนัสเพิ่ม").props.onClick();
+        await tick();
+        if (reconnect) {
+          render(false);
+          render();
+          await tick();
+          tree = render();
+          expect(people(tree)).toEqual(["Current employee"]);
+        }
+        if (outcome === "success") more.resolve({ rows: [tail], hasMore: false });
+        else more.reject(new Error("Next page failed"));
+        await tick();
+        tree = render();
+        expect(people(tree)).toEqual(reconnect ? ["Current employee"]
+          : outcome === "success" ? ["Obsolete employee", "Obsolete next page"] : ["Obsolete employee"]);
+        expect(nodes(tree).some(node => node.type === "p" && node.props.children === "Next page failed"))
+          .toBe(!reconnect && outcome === "failure");
+      } finally {
+        more.resolve({ rows: [], hasMore: false });
+        state.close();
+      }
+    });
+  }
+}
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
 function deferred<T>() {
   let resolve!:(value:T)=>void, reject!:(error:Error)=>void;
@@ -253,53 +318,66 @@ test("an empty difference page offers an explicit retry",async()=>{
   }finally{retry.close();}
 });
 
-function recoveryHarness(kind:"batch"|"legacy",status:number) {
-  const state=runtime(),storage=new Map<string,string>(),sent:any[]=[];
-  const input={...newBonusSettings(),exportIds:[locationId],rate:.02,
-    metrics:{burden:{weight:0,target:null},loss:{weight:100,target:10},counts:{weight:0,target:null},age:{weight:0,target:null}}};
-  const id="b0070000-0000-4000-8000-000000000001";
-  const intent=kind==="batch"
-    ? {version:1,id,ownerId:locationId,locationId,referenceExcludedLocationIds:["b0060000-0000-4000-8000-000000000002"],review:"b".repeat(32),periods:[{key:"0",input,expected:"a".repeat(32),finalAmount:null}]}
-    : {id,ownerId:locationId,locationId,input,expected:"a".repeat(32),finalAmount:null};
-  const storageKey=kind==="batch"?`lanflow:bonus-batch:${locationId}:${locationId}`:`lanflow:bonus-intent:${locationId}:${locationId}`;
-  storage.set(storageKey,JSON.stringify(intent));
-  const window={setTimeout,clearTimeout,addEventListener:()=>{},removeEventListener:()=>{},
-    localStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),removeItem:(key:string)=>storage.delete(key)}};
-  let failure=status;
-  const auth=loadSourceModule<typeof import("../src/lib/auth-fetch")>("src/lib/auth-fetch.ts",{
-    "@/lib/network-abort":{abortableFetch:async(_url:string,init:any)=>{
-      if(!init?.body)return Response.json({rows:[],hasMore:false});
-      sent.push(JSON.parse(init.body));
-      return failure?Response.json({error:"temporary recovery failure"},{status:failure}):Response.json({id,results:[],deletedIds:[]});
-    }},
-  },{window});
-  const dependencies:any={react:state.react,"react/jsx-runtime":jsxRuntime,"@/lib/auth-fetch":auth,
-    "@/components/shared/ModalShell":{ModalShell:Modal},"@/components/shared/AlertDialog":{AlertDialog:()=>null},
-    "./bonus-display":{primaryButton:"",secondaryButton:""}};
-  for(const name of ["BonusRequired","BonusSettings","BonusSources","BonusChanges","BonusSummary","BonusExports","BonusDecimalField"]) dependencies[`./${name}`]={[name]:()=>null};
-  const module=kind==="batch"
-    ? loadSourceModule<typeof import("../src/components/branch-bonus/BonusBatchForm")>("src/components/branch-bonus/BonusBatchForm.tsx",dependencies,{window,DOMException})
-    : loadSourceModule<typeof import("../src/hooks/useBranchBonuses")>("src/hooks/useBranchBonuses.ts",dependencies,{window});
-  const render=()=>state.render(()=>kind==="batch"
-    ? (module as typeof import("../src/components/branch-bonus/BonusBatchForm")).BonusBatchForm({locationId,ownerId:locationId,saved:()=>{}})
-    : (module as typeof import("../src/hooks/useBranchBonuses")).useBranchBonuses(locationId,locationId,true));
-  return {render,retry:async()=>{const result=render();if(kind==="batch")button(result,"ตรวจผลคำขอเดิมทั้งชุด").props.onClick();else await result.retryLegacy();await tick();},
-    pending:()=>storage.get(storageKey),id,sent,succeed:()=>{failure=0;},close:()=>state.close()};
+function recoveryHarness(status: number) {
+  const state = runtime(), storage = new Map<string, string>(), sent: any[] = [];
+  const input = { ...newBonusSettings(), exportIds: [locationId], rate: .02,
+    metrics: { burden: { weight: 0, target: null }, loss: { weight: 100, target: 10 },
+      counts: { weight: 0, target: null }, age: { weight: 0, target: null } } };
+  const id = "b0070000-0000-4000-8000-000000000001";
+  const intent = { version: 1, id, ownerId: locationId, locationId,
+    referenceExcludedLocationIds: ["b0060000-0000-4000-8000-000000000002"],
+    review: "b".repeat(32), periods: [{ key: "0", input, expected: "a".repeat(32), finalAmount: null }] };
+  const storageKey = `lanflow:bonus-batch:${locationId}:${locationId}`;
+  storage.set(storageKey, JSON.stringify(intent));
+  const window = { setTimeout, clearTimeout, addEventListener: () => {}, removeEventListener: () => {},
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) } };
+  let failure = status;
+  const auth = loadSourceModule<typeof import("../src/lib/auth-fetch")>("src/lib/auth-fetch.ts", {
+    "@/lib/network-abort": { abortableFetch: async (_url: string, init: RequestInit) => {
+      if (!init?.body) return Response.json({ rows: [], hasMore: false });
+      sent.push(JSON.parse(String(init.body)));
+      return failure ? Response.json({ error: "temporary recovery failure" }, { status: failure })
+        : Response.json({ id, results: [], deletedIds: [] });
+    } },
+  }, { window });
+  const dependencies: any = { react: state.react, "react/jsx-runtime": jsxRuntime, "@/lib/auth-fetch": auth,
+    "@/components/shared/ModalShell": { ModalShell: Modal },
+    "@/components/shared/AlertDialog": { AlertDialog: () => null },
+    "./bonus-display": { primaryButton: "", secondaryButton: "" } };
+  for (const name of ["BonusRequired", "BonusSettings", "BonusSources", "BonusChanges", "BonusSummary", "BonusExports", "BonusDecimalField"]) {
+    dependencies[`./${name}`] = { [name]: () => null };
+  }
+  const module = loadSourceModule<typeof import("../src/components/branch-bonus/BonusBatchForm")>(
+    "src/components/branch-bonus/BonusBatchForm.tsx", dependencies, { window, DOMException });
+  const render = () => state.render(() => module.BonusBatchForm({ locationId, ownerId: locationId, saved: () => {} }));
+  return { render, retry: async () => {
+    button(render(), "ตรวจผลคำขอเดิมทั้งชุด").props.onClick();
+    await tick();
+  }, pending: () => storage.get(storageKey), id, sent, succeed: () => { failure = 0; }, close: () => state.close() };
 }
-for(const kind of ["batch","legacy"] as const){
-  for(const status of [401,403,408,429,503])test(`${kind} recovery retains the exact pending identity after HTTP ${status}`,async()=>{
-    const h=recoveryHarness(kind,status);
-    try{
-      const before=h.pending();await h.retry();
+
+for (const status of [401, 403, 408, 429, 503]) {
+  test(`batch recovery retains the exact pending identity after HTTP ${status}`, async () => {
+    const h = recoveryHarness(status);
+    try {
+      const before = h.pending();
+      await h.retry();
       expect(h.pending()).toBe(before);
-      h.succeed();await h.retry();expect(h.pending()).toBeUndefined();
-      expect(h.sent.map(body=>body.id)).toEqual([h.id,h.id]);
-      if(kind==="batch")expect(h.sent.map(body=>body.referenceExcludedLocationIds)).toEqual([["b0060000-0000-4000-8000-000000000002"],["b0060000-0000-4000-8000-000000000002"]]);
-    }finally{h.close();}
+      h.succeed();
+      await h.retry();
+      expect(h.pending()).toBeUndefined();
+      expect(h.sent.map(body => body.id)).toEqual([h.id, h.id]);
+      expect(h.sent.map(body => body.referenceExcludedLocationIds)).toEqual([
+        ["b0060000-0000-4000-8000-000000000002"], ["b0060000-0000-4000-8000-000000000002"],
+      ]);
+    } finally { h.close(); }
   });
-  for(const status of [400,409])test(`${kind} recovery still clears a definitive HTTP ${status} rejection`,async()=>{
-    const h=recoveryHarness(kind,status);
-    try{await h.retry();expect(h.pending()).toBeUndefined();}finally{h.close();}
+}
+for (const status of [400, 409]) {
+  test(`batch recovery still clears a definitive HTTP ${status} rejection`, async () => {
+    const h = recoveryHarness(status);
+    try { await h.retry(); expect(h.pending()).toBeUndefined(); } finally { h.close(); }
   });
 }
 
@@ -347,49 +425,4 @@ test("invalid decimal text stays invalid when refocused without a correction",()
     const tree=h.refocus();expect(Number.isNaN(h.value())).toBe(true);
     expect(nodes(tree).find(n=>n.type==="input").props.value).toBe("invalid");
   }finally{h.close();}
-});
-
-function listMutationHarness(deleteStatus=200) {
-  const state=runtime(),pending=deferred<Response>(),signals:Array<AbortSignal|undefined>=[];
-  const removed="b0070000-0000-4000-8000-000000000001",remaining="b0070000-0000-4000-8000-000000000002";
-  const row=(id:string)=>({id,periodStart:"2020-01-01",periodEnd:"2020-01-01",createdAt:"2020-01-02T00:00:00Z",createdByName:"Test",finalAmount:10,suggestedAmount:10,weight:100});
-  const stale={rows:[row(removed),row(remaining)],hasMore:false},fresh={rows:[row(remaining)],hasMore:false};
-  const auth=loadSourceModule<typeof import("../src/lib/auth-fetch")>("src/lib/auth-fetch.ts",{
-    "@/lib/network-abort":{abortableFetch:async(_url:string,init:any)=>{
-      if(init?.method==="POST")return Response.json(deleteStatus===200?{deleted:true}:{error:"delete failed"},{status:deleteStatus});
-      signals.push(init.signal);
-      return signals.length===1?Response.json(stale):signals.length===2?pending.promise:Response.json(fresh);
-    }},
-  });
-  const module=loadSourceModule<typeof import("../src/hooks/useBranchBonuses")>("src/hooks/useBranchBonuses.ts",{react:state.react,"@/lib/auth-fetch":auth});
-  return {removed,remaining,signals,render:():ReturnType<typeof module.useBranchBonuses>=>state.render(()=>module.useBranchBonuses(locationId,locationId,true)),
-    release:()=>pending.resolve(Response.json(stale)),close:()=>state.close()};
-}
-test("confirmed bonus deletion removes its row before any follow-up read",async()=>{
-  const h=listMutationHarness();
-  try{
-    h.render();await tick();const api=h.render();expect(api.list.rows).toHaveLength(2);
-    expect(await api.remove(h.removed)).toBe(true);
-    expect(h.render().list.rows.map(row=>row.id)).toEqual([h.remaining]);
-  }finally{h.close();}
-});
-test("deletion cancels an older bonus list read and allows an immediate refresh",async()=>{
-  const h=listMutationHarness();
-  try{
-    h.render();await tick();let api=h.render();const old=api.load("list");await tick();api=h.render();
-    expect(await api.remove(h.removed)).toBe(true);
-    await h.render().load("list");
-    expect(h.signals).toHaveLength(3);expect(h.signals[1]?.aborted).toBe(true);
-    h.release();await old;api=h.render();
-    expect(api.list.rows.map(row=>row.id)).toEqual([h.remaining]);expect(api.loading).toBeNull();
-  }finally{h.release();h.close();}
-});
-test("a failed bonus deletion preserves its row and the pending list read",async()=>{
-  const h=listMutationHarness(503);
-  try{
-    h.render();await tick();let api=h.render();const old=api.load("list");await tick();
-    expect(await h.render().remove(h.removed)).toBe(false);
-    expect(h.signals[1]?.aborted).toBe(false);h.release();await old;api=h.render();
-    expect(api.list.rows.map(row=>row.id)).toEqual([h.removed,h.remaining]);expect(api.error).toBe("delete failed");
-  }finally{h.release();h.close();}
 });

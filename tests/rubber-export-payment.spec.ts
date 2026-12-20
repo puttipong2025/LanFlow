@@ -40,10 +40,45 @@ test("details cannot disguise missing receiver metadata as paid, and legacy is r
   expect(isRubberExportPaymentDetail({ ...detail(), paymentStatus: "pending", revision: 0 }, id)).toBe(false);
 });
 test("payment and approval results must match operation, identity and revision", () => {
-  expect(isRubberExportPaymentResult({ id, status: "paid", revision: 2 }, id, "pay")).toBe(true);
-  expect(isRubberExportPaymentResult({ id, status: "pending", revision: 2 }, id, "pay")).toBe(false);
-  expect(isRubberExportPaymentResult({ id: locationId, status: "paid", revision: 2 }, id, "pay")).toBe(false);
+  expect(isRubberExportPaymentResult({ id, status: "paid", revision: 2 }, id, "pay", 1)).toBe(true);
+  expect(isRubberExportPaymentResult({ id, status: "pending", revision: 2 }, id, "pay", 1)).toBe(false);
+  expect(isRubberExportPaymentResult({ id: locationId, status: "paid", revision: 2 }, id, "pay", 1)).toBe(false);
   expect(isRubberExportPaymentResult({ id, status: "approved" }, id, "approved")).toBe(true);
+});
+
+test("payment routes require the expected receipt revision for payment and cancellation", async () => {
+  const requestId = "ed400000-0000-4000-8000-000000000004";
+  for (const [operation, status, expectedRevision, returnedRevisions] of [
+    ["pay", "paid", 4, [5, 4, 6]],
+    ["cancel", "pending", 4, [5, 4, 6]],
+    ["cancel", "pending_approval", 4, [4, 3, 5]],
+  ] as const) {
+    for (const [index, revision] of returnedRevisions.entries()) {
+      const data = { id, status, revision, ...(status === "pending_approval" ? { requestId } : {}) };
+      const response = await route(() => ({ data, error: null })).POST(request({ operation, revision: expectedRevision }), context());
+      expect.soft(response.status).toBe(index === 0 ? 200 : 500);
+    }
+  }
+});
+
+test("payment routes contain a thrown authentication failure", async () => {
+  const auth = { "@/lib/server/auth": { requireAuth: async () => { throw new Error("private auth diagnostics"); } } };
+  const payment = loadSourceModule<Handlers>("src/app/api/lanflow/rubber-export-payments/[id]/route.ts", auth);
+  const workspace = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-export-payments/route")>(
+    "src/app/api/lanflow/rubber-export-payments/route.ts", auth,
+  );
+  for (const read of [
+    () => workspace.GET(new NextRequest("http://local/rex?locationId=" + locationId)),
+    () => payment.GET(new Request("http://local/rex"), context()),
+    () => payment.POST(request({ operation: "pay", revision: 1 }), context()),
+  ]) {
+    const response = await read().catch(() => null);
+    expect.soft(response?.status).toBe(500);
+    if (response) {
+      expect(await response.json()).toHaveProperty("error");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+  }
 });
 test("new pending and cancellation keys produce actionable 409 responses", async () => {
   const response = pendingWorkErrorResponse({ message: "PENDING_WORK_BLOCKED", details: JSON.stringify({ blockers: [
@@ -215,6 +250,8 @@ test("post-commit refresh failures cannot reject a confirmed payment", async () 
   }, { console: { ...console, error: () => {} } });
   hook.useRubberExportPayments("owner", locationId, true, 1, id);
   expect(await mutation!.mutationFn({ id, operation: "pay", revision: 1 })).toEqual({ id, status: "paid", revision: 2 });
+  const error = await mutation!.mutationFn({ id, operation: "pay", revision: 2 }).then(() => null, cause => cause);
+  expect(error?.message).toContain("ยังยืนยันผลไม่ได้");
   expect(mutation!.onSuccess()).toBeUndefined();
   await new Promise(resolve => setTimeout(resolve, 0));
 });

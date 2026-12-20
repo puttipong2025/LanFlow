@@ -56,7 +56,6 @@ export async function preserveRubberApprovalInCache(queryClient: QueryClient, ev
 type RubberBillOperationalFeedPage = {
   bills: RubberBill[];
   nextCursor: string | null;
-  hasMore: boolean;
 };
 
 async function removeMatchingRubberBillFromOperationalFeedCache(

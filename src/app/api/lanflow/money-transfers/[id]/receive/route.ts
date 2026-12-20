@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 
+import { CASH_COUNT_OVERDUE_CODE } from "@/lib/cash-count-lock";
 import { requireAuth } from "@/lib/server/auth";
+import { summarizeUpstreamError } from "@/lib/server/auth-access-failure";
+import { cashCountActiveResponse, cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
 import {
   isIsoTimestamp,
   isJsonObject,
@@ -62,45 +65,65 @@ function isBranchReceiptResult(value: unknown, expectedId: string) {
     && value.slips.every(isBranchReceiptSlip);
 }
 
-function errorResponse(message: string) {
-  const publicMessage = message.replace(/^.*?(MT_[A-Z_]+:\s*)/, "");
-  const status = message.includes("MT_LOCATION_DENIED") || message.includes("MT_ACCESS_DENIED")
-    ? 403
-    : message.includes("MT_NOT_FOUND")
-      ? 404
-      : message.includes("MT_REVISION_CONFLICT")
-        ? 409
-        : 400;
-  if (!message.startsWith("MT_")) {
-    console.error("Branch money transfer receive RPC error:", message);
-    return NextResponse.json({ error: "ยืนยันรับเงินไม่สำเร็จ" }, { status: 500 });
+const errorHeaders = { "Cache-Control": "private, no-store" };
+
+const receiptErrors = new Map<string, { status: number; message: string }>([
+  ["MT_ACCESS_DENIED", { status: 403, message: "ไม่มีสิทธิ์ยืนยันรับเงิน" }],
+  ["MT_LOCATION_DENIED", { status: 403, message: "ไม่มีสิทธิ์เข้าถึงสาขาผู้รับ" }],
+  ["MT_NOT_FOUND", { status: 404, message: "ไม่พบรายการโอนเงินรอยืนยัน" }],
+  ["MT_REVISION_CONFLICT", { status: 409, message: "ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่" }],
+  ["MT_INVALID_PAYLOAD", { status: 400, message: "ข้อมูลยืนยันรับเงินไม่ครบ" }],
+  ["MT_BRANCH_TARGET_MISMATCH", { status: 400, message: "รายการโอนให้สาขาต้องเป็นของสาขาผู้รับ" }],
+  ["MT_SLIP_REQUIRED", { status: 400, message: "ต้องมีสลิปอย่างน้อยหนึ่งใบก่อนยืนยันรับเงิน" }],
+  ["REPORT_LOCKED", { status: 409, message: "รายการถูกล็อกโดยรายงาน ต้องลบรายงานล่าสุดก่อน" }],
+]);
+
+function receiptFailure(error: unknown) {
+  console.error("Branch money transfer receive failed", summarizeUpstreamError(error));
+  return NextResponse.json({ error: "ยืนยันรับเงินไม่สำเร็จ" }, { status: 500, headers: errorHeaders });
+}
+
+function rpcErrorResponse(error: { code: string; message: string }) {
+  if (error.code === "P0001") {
+    const [code] = error.message.split(":", 1);
+    const lock = code === CASH_COUNT_OVERDUE_CODE
+      ? cashCountLockResponse(error.message)
+      : cashCountActiveResponse(error.message);
+    if (lock) return lock;
+    const issue = receiptErrors.get(code);
+    if (issue) return NextResponse.json({ error: issue.message }, { status: issue.status, headers: errorHeaders });
   }
-  return NextResponse.json({ error: publicMessage }, { status });
+  return receiptFailure(error);
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(request);
-  if (!auth.ok) return auth.response;
-  const { id } = await params;
-  if (!isUuidV1ToV8(id)) return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
-  const transferId = id.toLowerCase();
+  try {
+    const auth = await requireAuth(request);
+    if (!auth.ok) return auth.response;
+    const { id } = await params;
+    if (!isUuidV1ToV8(id)) return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
+    const transferId = id.toLowerCase();
 
-  const payload: unknown = await request.json().catch(() => null);
-  if (!isJsonObject(payload) || !isNonNegativePostgresInteger(payload.revisionNo)) {
-    return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
-  }
+    const payload: unknown = await request.json().catch(() => null);
+    if (!isJsonObject(payload) || !isNonNegativePostgresInteger(payload.revisionNo)) {
+      return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
+    }
 
-  const { data, error } = await auth.supabase.rpc("receive_branch_money_transfer", {
-    p_transfer_id: transferId,
-    p_expected_revision: payload.revisionNo,
-  });
-  if (error) return errorResponse(error.message);
-  if (!isBranchReceiptResult(data, transferId)) {
-    console.error("Branch money transfer receive contract mismatch", { id: transferId });
-    return NextResponse.json(
-      { error: "ระบบไม่ตอบกลับผลการยืนยันรับเงินตามรูปแบบที่กำหนด" },
-      { status: 500 },
-    );
+    const { data, error } = await auth.supabase.rpc("receive_branch_money_transfer", {
+      p_transfer_id: transferId,
+      p_expected_revision: payload.revisionNo,
+    });
+    if (error) return rpcErrorResponse(error);
+
+    if (!isBranchReceiptResult(data, transferId)) {
+      console.error("Branch money transfer receive contract mismatch", { id: transferId });
+      return NextResponse.json(
+        { error: "ระบบไม่ตอบกลับผลการยืนยันรับเงินตามรูปแบบที่กำหนด" },
+        { status: 500, headers: errorHeaders },
+      );
+    }
+    return NextResponse.json(data);
+  } catch (error) {
+    return receiptFailure(error);
   }
-  return NextResponse.json(data);
 }

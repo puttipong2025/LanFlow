@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server/auth";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
-import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
+import { cashCountSyncLockResponse } from "@/lib/server/cash-count-lock-response";
 import {
   isIncomeExpenseSubmission,
   isIncomeExpenseSyncResult,
@@ -40,7 +40,8 @@ export async function POST(request: Request) {
     }
 
     const { data, error } = await supabase.rpc(payload.billNumbering ? "sync_numbered_income_expense" : "sync_income_expense", { payload });
-    const locked = cashCountLockResponse(error?.message ?? (data?.status === "failed" ? data.errorMessage : null));
+    const isFailure = data?.status === "failed" || data?.status === "conflict";
+    const locked = cashCountSyncLockResponse(error?.message ?? (isFailure ? data.errorMessage : null));
     if (locked) return locked;
 
     if (error) {
@@ -59,7 +60,7 @@ export async function POST(request: Request) {
     }
 
     const status = data.status;
-    const responsePayload = status === "failed" || status === "conflict"
+    const responsePayload = isFailure
       ? { ...data, errorMessage: publicIncomeExpenseErrorMessage(data.errorMessage, "บันทึกรายการรับ-จ่ายไม่สำเร็จ") }
       : data;
 

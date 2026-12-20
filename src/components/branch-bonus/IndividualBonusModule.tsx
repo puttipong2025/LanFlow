@@ -36,6 +36,7 @@ export function IndividualBonusModule({ profile, online, onOpenSource }: {
   const [listError, setListError] = useState<string | null>(null);
   const [leave, setLeave] = useState<(() => void) | null>(null), [reload, setReload] = useState(0);
   const flight = useRef(false), state = useRef({ input, mode, pending, working });
+  const listController = useRef<AbortController | null>(null);
   state.current = { input, mode, pending, working };
   const manager = canManageSystemFeatures(profile), busy = working || loading;
   const key = JSON.stringify(parseIndividualBonus(input));
@@ -53,6 +54,7 @@ export function IndividualBonusModule({ profile, online, onOpenSource }: {
   useEffect(() => {
     if (!online || !manager || mode !== "list") return;
     const controller = new AbortController();
+    listController.current = controller;
     void readIndividualBonus<typeof page>({ view: "list" }, controller.signal).then(data => { if (!controller.signal.aborted) { setPage(data); setListError(null); } })
       .catch(e => { if (!controller.signal.aborted) setListError(e instanceof Error ? e.message : "โหลดผลโบนัสไม่สำเร็จ"); });
     return () => controller.abort();
@@ -75,6 +77,20 @@ export function IndividualBonusModule({ profile, online, onOpenSource }: {
     flight.current = true; setWorking(true); reportError(null);
     try { await action(); } catch (e) { reportError(e instanceof Error ? e.message : "ทำรายการไม่สำเร็จ"); }
     finally { flight.current = false; setWorking(false); }
+  }
+  async function loadMore() {
+    const last = page.rows.at(-1);
+    const signal = listController.current?.signal;
+    if (!page.hasMore || !last || !signal || signal.aborted) return;
+    await run(async () => {
+      try {
+        const more = await readIndividualBonus<typeof page>({ view: "list", before: last.createdAt, beforeId: last.id }, signal);
+        if (!signal.aborted) setPage(current => current === page
+          ? { ...more, rows: [...current.rows, ...more.rows] } : current);
+      } catch (cause) {
+        if (!signal.aborted) throw cause;
+      }
+    }, setListError);
   }
   async function preview() {
     const canonical = parseIndividualBonus(input);
@@ -127,7 +143,7 @@ export function IndividualBonusModule({ profile, online, onOpenSource }: {
     {mode === "list" && <div className="space-y-3"><button type="button" className={secondaryButton} disabled={busy} onClick={() => setReload(n => n + 1)}>โหลดรายการโบนัสใหม่</button>
       {!loading && !page.rows.length && <p className="text-pretty rounded-lg bg-sand p-4">ยังไม่มีผลโบนัส กดสร้างโบนัสเพื่อเริ่มประเมินพนักงาน</p>}
       {page.rows.map(row => <article key={row.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-black/10 bg-white p-4"><button type="button" className="focus-ring min-w-0 flex-1 rounded text-left font-semibold" disabled={working} onClick={() => void run(async () => { setResult(await readIndividualBonus<IndividualBonusPreview>({ view: "detail", id: row.id })); setMode("detail"); })}>{row.profileName} · {row.days.length} วัน</button><strong className="tabular-nums">{bonusNumber(row.amount)} บาท</strong><button type="button" className={secondaryButton} disabled={working || !!pending} onClick={() => setDeletion(row)}>ลบผลโบนัส</button></article>)}
-      {page.hasMore && <button type="button" className={secondaryButton} disabled={working} onClick={() => void run(async () => { const last = page.rows.at(-1)!; const more = await readIndividualBonus<typeof page>({ view: "list", before: last.createdAt, beforeId: last.id }); setPage({ ...more, rows: [...page.rows, ...more.rows] }); }, setListError)}>โหลดโบนัสเพิ่ม</button>}
+      {page.hasMore && <button type="button" className={secondaryButton} disabled={working} onClick={() => void loadMore()}>โหลดโบนัสเพิ่ม</button>}
     </div>}
     {mode === "create" && context && <div className="space-y-4">
       <ol aria-label="ขั้นตอนประเมินโบนัส" className="grid grid-cols-3 gap-2">{steps.map((s, i) => <li key={s} aria-current={step === i + 1 ? "step" : undefined} className={cn("rounded-lg border p-3 text-sm font-semibold", step === i + 1 ? "border-leaf bg-mint/40 text-leaf" : "border-black/10 text-ink/60")}>{i + 1}. {s}</li>)}</ol>

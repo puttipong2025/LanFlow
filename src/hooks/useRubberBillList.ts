@@ -20,6 +20,7 @@ import {
 } from "@/lib/rubber-bills/local-feed";
 import { mapRubberBillFeedRow } from "@/lib/rubber-bills/map-feed-row";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { isJsonObject } from "@/lib/validation/primitives";
 import type { RubberBill } from "@/types";
 
 export type RubberBillListMode = "latest" | "unpriced" | "pending_approval" | "sync_problem";
@@ -28,7 +29,6 @@ export type RubberBillDocumentStatus = "any" | "editable" | "report_locked" | "i
 type FeedPage = {
   bills: RubberBill[];
   nextCursor: string | null;
-  hasMore: boolean;
 };
 
 async function localState(ownerUserId: string, locationId: string) {
@@ -112,7 +112,6 @@ export function useRubberBillList({
     enabled: Boolean(ownerUserId && locationId), networkMode: "always",
     queryFn: async () => ({ events: await getPendingEvents({ entity: "rubber_bills", ownerUserId, locationId }) }), staleTime: 0,
   });
-  const queryMode = mode === "sync_problem" ? "latest" : mode;
   const query = useInfiniteQuery({
     queryKey: moneyFlowQueryKeys.rubberBillOperationalFeed(
       ownerUserId, locationId, mode, documentStatus, normalizedSearch, product,
@@ -132,7 +131,7 @@ export function useRubberBillList({
           .map((event) => rubberBillFromSyncEvent(event, ownerUserId))
           .filter((bill): bill is RubberBill => bill !== null)
           .filter((bill) => purchaseProduct(bill) === product && matchesRubberBillSearch(bill, normalizedSearch));
-        return { bills, nextCursor: null, hasMore: false };
+        return { bills, nextCursor: null };
       }
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         const { events, snapshots } = await localState(ownerUserId, locationId);
@@ -144,26 +143,34 @@ export function useRubberBillList({
           .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
         return {
           bills: sortBills(merged, mode),
-          nextCursor: null, hasMore: false,
+          nextCursor: null,
         };
       }
 
       const params = new URLSearchParams({
         locationId,
-        mode: queryMode,
+        mode,
         documentStatus,
         search: normalizedSearch,
-        limit: pageParam ? "100" : "150",
+        limit: "50",
       });
       if (pageParam) params.set("cursor", pageParam);
       const response = await authFetch(`/api/lanflow/rubber-bills/feed?${params}`, { signal });
       await assertApiResponse(response);
-      const payload = await response.json() as {
-        rows?: Record<string, unknown>[];
-        nextCursor?: string | null;
-        hasMore?: boolean;
-      };
-      const serverBills = (payload.rows ?? []).map(mapRubberBillFeedRow);
+      const payload: unknown = await response.json().catch(() => null);
+      signal.throwIfAborted();
+      const invalidPage = "โหลดรายการบิลยางไม่สำเร็จ เพราะรูปแบบหน้าข้อมูลไม่ถูกต้อง";
+      if (!isJsonObject(payload) || !Array.isArray(payload.rows) || !payload.rows.every(isJsonObject)
+          || typeof payload.hasMore !== "boolean") {
+        throw new Error(invalidPage);
+      }
+      const { nextCursor } = payload;
+      if ((nextCursor !== null && typeof nextCursor !== "string")
+          || payload.hasMore !== (nextCursor !== null)
+          || (nextCursor !== null && (!payload.rows.length || !nextCursor.trim() || nextCursor === pageParam))) {
+        throw new Error(invalidPage);
+      }
+      const serverBills = payload.rows.map(mapRubberBillFeedRow);
       // A page is sufficient for additive caching, but never authoritative for
       // deleting receipts that may live outside the loaded cursor window.
       // Approval rows can include transient proposed values and must not replace
@@ -193,8 +200,7 @@ export function useRubberBillList({
         .filter((bill) => matchesRubberBillSearch(bill, normalizedSearch));
       return {
         bills: sortBills(merged, mode),
-        nextCursor: payload.nextCursor ?? null,
-        hasMore: Boolean(payload.hasMore),
+        nextCursor,
       };
     },
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,

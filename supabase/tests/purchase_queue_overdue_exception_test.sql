@@ -51,6 +51,16 @@ select private.process_rubber_queue_batch(20,'dd170001-0000-4000-8000-0000000000
 select extensions.is((select state from private.rubber_queue_jobs where client_temp_id='lock-fixture-13'),'paused','actual counting blocks even a pre-lock create');
 update public.cash_count_sessions set status='cancelled',ended_at=clock_timestamp()
 where id='dd170001-0000-4000-8000-000000000003';
+select extensions.ok((select bool_and(next_attempt_at<=clock_timestamp()) from private.rubber_queue_jobs
+ where client_temp_id='lock-fixture-13'),'ending the cash-count session wakes the paused job before manual unlock');
+insert into public.cash_count_sessions(id,location_id,cutoff_at,expires_at,started_by_user_id,started_by_name,started_by_phone)
+values('dd170001-0000-4000-8000-000000000004','dd170001-0000-4000-8000-000000000002',
+ clock_timestamp(),clock_timestamp()+interval '30 minutes','dd170001-0000-4000-8000-000000000001','Fixture','0899917171');
+select private.process_rubber_queue_batch(20,'dd170001-0000-4000-8000-000000000002');
+select extensions.is((select state from private.rubber_queue_jobs where client_temp_id='lock-fixture-13'),
+ 'paused','a woken job stays paused when a new count starts before the worker runs');
+update public.cash_count_sessions set status='cancelled',ended_at=clock_timestamp()
+where id='dd170001-0000-4000-8000-000000000004';
 select public.unlock_cash_count_overdue('dd170001-0000-4000-8000-000000000002');
 select extensions.ok((select bool_and(next_attempt_at<=clock_timestamp()) from private.rubber_queue_jobs where state='paused' and location_id='dd170001-0000-4000-8000-000000000002'),'unlock wakes cash paused jobs immediately');
 select private.process_rubber_queue_batch(20,'dd170001-0000-4000-8000-000000000002');

@@ -1,5 +1,6 @@
 import { purchaseContextDependencies } from "./helpers/purchase-context";
 import { expect, test } from "@playwright/test";
+import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { loadSourceModule } from "./helpers/load-source-module";
 
 const locationId = "71000000-0000-4000-8000-000000000021";
@@ -103,6 +104,41 @@ test("an explicit server rejection preserves its actionable save error", async (
 
 test("the date-rule save fails immediately when offline", async () => {
   await expect(savePolicy(Response.json(policy), false)).rejects.toThrow("ออนไลน์");
+});
+
+test("a locally rejected approval only invalidates approval queries for the submitted branch", async () => {
+  const client = new QueryClient();
+  const invalidated: unknown[] = [];
+  client.invalidateQueries = async filters => { invalidated.push(filters?.queryKey); };
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBillApprovals")>(
+    "src/hooks/useRubberBillApprovals.ts", purchaseContextDependencies({
+      react: { useState: (initial: () => unknown) => [initial(), () => {}], useEffect: () => {} },
+      "@tanstack/react-query": {
+        useQueryClient: () => client, useQuery: () => ({}),
+        useMutation: (options: ConstructorParameters<typeof MutationObserver>[1]) => {
+          const mutation = new MutationObserver(client, options);
+          return { mutateAsync: mutation.mutate.bind(mutation) };
+        },
+      },
+      "@/hooks/useActionableBadges": { ACTIONABLE_BADGES_QUERY_KEY: "badges" },
+      "@/lib/rubber-bills/central-sync": {
+        acceptRubberManagerCommand: async () => { throw new Error("Local queue rejected the command"); },
+      },
+    }),
+  );
+  const approvals = hook.useRubberBillApprovals({ locationId: "active-branch", ownerUserId: "owner" });
+  try {
+    await expect(approvals.approveRequest("request", "submitted-branch")).rejects.toThrow("Local queue rejected the command");
+    expect(invalidated).toEqual([
+      ["rubberBillOperationalFeed", "approvalQueue", "owner", "submitted-branch"],
+      ["rubberBillOperationalFeed", "owner", "submitted-branch"],
+      ["rubberBillWorkCounts", "owner", "submitted-branch"],
+      ["rubberBillWorkCounts", "owner", "all"],
+      ["badges"],
+    ]);
+  } finally {
+    client.clear();
+  }
 });
 
 function dateRuleForm() {

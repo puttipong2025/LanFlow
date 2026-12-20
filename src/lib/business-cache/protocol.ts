@@ -14,10 +14,11 @@ export function cacheMetadataKey(module: CacheModule, owner: string, branch: str
 
 export function validateReceiptChecks(value: unknown, expected: RubberBillReceiptSnapshot[], locationId: string): ReceiptCheck[] {
   if (!Array.isArray(value) || value.length !== expected.length) throw new Error("ตรวจข้อมูลบิลเดิมไม่ครบ");
-  const ids = new Set(expected.map(row => row.billId));
+  const remaining = new Map(expected.map(row => [row.billId, row]));
   for (const row of value) {
-    if (!row || !ids.delete(row.billId)) throw new Error("ข้อมูลอ้างอิงบิลไม่ตรงกัน");
-    const before = expected.find(item => item.billId === row.billId)!;
+    const before = remaining.get(row?.billId);
+    if (!before) throw new Error("ข้อมูลอ้างอิงบิลไม่ตรงกัน");
+    remaining.delete(row.billId);
     const revision = row.state === "active" ? row.snapshot?.revisionNo : row.revisionNo;
     if (!Number.isSafeInteger(revision) || revision < before.revisionNo) throw new Error("ข้อมูลบิลตอบกลับเป็นรุ่นเก่า");
     if (row.state === "active") {

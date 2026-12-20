@@ -4,11 +4,14 @@ import { useAuthContext } from "@/components/AuthProvider";
 import { LanFlowApp } from "@/components/LanFlowApp";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
+import dynamic from "next/dynamic";
 import { Loader2 } from "lucide-react";
 import { cacheAuthenticatedAppShell } from "@/lib/pwa-app-shell";
 
+const AuthRecoveryDialog = dynamic(() => import("@/components/AuthRecoveryDialog"), { ssr: false });
+
 export default function Home() {
-  const { isAuthenticated, isLoading } = useAuthContext();
+  const { isAuthenticated, isLoading, mode, refreshProfile } = useAuthContext();
   const router = useRouter();
 
   useEffect(() => {
@@ -50,5 +53,12 @@ export default function Home() {
     return null;
   }
 
-  return <LanFlowApp />;
+  return (
+    <>
+      <LanFlowApp />
+      {mode === "reconnecting" && (
+        <AuthRecoveryDialog onReconnect={refreshProfile} />
+      )}
+    </>
+  );
 }

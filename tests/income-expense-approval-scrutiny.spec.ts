@@ -155,10 +155,24 @@ test("submission cannot fall through to direct saving after a malformed 200 ackn
   expect(error).not.toBeNull();
 });
 
-for (const result of [{ status: "pending", requestId, matchedReasons: ["amount_threshold"] }, { status: "no_approval" }]) {
-  test(`submission control preserves valid ${result.status}`, async () => {
+for (const [label, result] of [
+  ["new pending request", { status: "pending", requestId, matchedReasons: ["amount_threshold"] }],
+  ["existing pending request", { status: "pending", requestId, requestStatus: "pending" }],
+  ["no approval required", { status: "no_approval" }],
+] as const) {
+  test("submission accepts " + label, async () => {
     const f = client(Response.json(result));
     expect(await f.hook.submitForApprovalIfNeeded({ title: "ทดสอบ", txDate: "2026-10-31", cost: 100, type: "expense" } as IncomeExpense, "create"))
       .toEqual({ requiresApproval: result.status === "pending" });
+  });
+}
+
+for (const status of [409, 200]) {
+  test("submission blocks direct saving after a conflict with HTTP " + status, async () => {
+    const f = client(Response.json({ status: "conflict", errorMessage: "รายการนี้ถูกลบแล้ว" }, { status }));
+    const error = await f.hook.submitForApprovalIfNeeded({
+      title: "ทดสอบ", txDate: "2026-10-31", cost: 100, type: "expense",
+    } as IncomeExpense, "delete").then(() => null, error => error);
+    expect(error?.message).toContain(status === 409 ? "รายการนี้ถูกลบแล้ว" : "ยังยืนยันผลคำขออนุมัติไม่ได้");
   });
 }

@@ -51,6 +51,150 @@ test("login uses the selected country before password authentication and rejects
   expect(sent).toHaveLength(1);
 });
 
+function authCheckHarness({ failCacheWrites = false } = {}) {
+  const states: unknown[] = [];
+  const effects: Array<() => unknown> = [];
+  const requests: Array<(response: Response) => void> = [];
+  let sessionEvent!: (event: string, session: { user: { id: string } }) => void;
+  const cache = new Map<string, string>();
+  const localStorage = {
+    get length() { return cache.size; },
+    key: (index: number) => [...cache.keys()][index] ?? null,
+    getItem: (key: string) => cache.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (failCacheWrites) throw new Error("Quota exceeded");
+      cache.set(key, value);
+    },
+    removeItem: (key: string) => cache.delete(key),
+  };
+  const { useAuth: invokeAuthHook } = loadSourceModule<typeof import("../src/hooks/use-auth")>("src/hooks/use-auth.ts", {
+    react: {
+      useCallback: (callback: unknown) => callback,
+      useEffect: (callback: () => unknown) => effects.push(callback),
+      useRef: (current: unknown) => ({ current }),
+      useState: (initial: unknown) => {
+        const index = states.push(initial) - 1;
+        return [initial, (value: unknown) => { states[index] = value; }];
+      },
+    },
+    "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
+    "@/lib/connectivity": { isDeviceOnline: () => true },
+    "@/lib/browser-bootstrap": { bootstrapBrowserApproval: async () => {} },
+    "@/lib/auth-fetch": {
+      authFetch: () => new Promise<Response>((resolve) => requests.push(resolve)),
+      setAuthRecoveryPending: () => {},
+    },
+    "@/lib/supabase/client": { createSupabaseBrowserClient: () => ({ auth: {
+      onAuthStateChange: (callback: typeof sessionEvent) => {
+        sessionEvent = callback;
+        return { data: { subscription: { unsubscribe: () => {} } } };
+      },
+    } }) },
+  }, { window: { localStorage }, localStorage });
+  const profile = (id: string) => Response.json({ profile: { id } });
+  const auth = invokeAuthHook();
+  return {
+    auth, states, requests, profile, cache,
+    start: () => effects[1](),
+    event: (event: string, id: string) => sessionEvent(event, { user: { id } }),
+  };
+}
+
+test("late manual Auth recovery cannot restore a previous account", async () => {
+  const { auth, states, requests, profile, event, start } = authCheckHarness();
+  start();
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](profile("first"));
+  await expect.poll(() => states[2]).toBe("online");
+
+  event("TOKEN_REFRESHED", "first");
+  await expect.poll(() => requests.length).toBe(2);
+  requests[1](Response.json({}, { status: 503 }));
+  await expect.poll(() => states[2]).toBe("reconnecting");
+  expect(states[0]).toEqual({ id: "first" });
+  const stale = auth.refreshProfile();
+  expect(auth.refreshProfile()).toBe(stale);
+  await expect.poll(() => requests.length).toBe(3);
+  event("SIGNED_IN", "second");
+  expect(states[0]).toBeNull();
+  await expect.poll(() => requests.length).toBe(4);
+  requests[3](profile("second"));
+  await expect.poll(() => states[0]).toEqual({ id: "second" });
+  requests[2](profile("first"));
+  expect(await stale).toBe(false);
+  expect(states[0]).toEqual({ id: "second" });
+  event("TOKEN_REFRESHED", "second");
+  await expect.poll(() => requests.length).toBe(5);
+  requests[4](Response.json({}, { status: 401 }));
+  await expect.poll(() => states[2]).toBe("signed_out");
+  expect(states[0]).toBeNull();
+});
+
+test("an account switch before the first profile response ignores the old account", async () => {
+  const { states, requests, profile, event, start, cache } = authCheckHarness();
+  start();
+  event("INITIAL_SESSION", "first");
+  await expect.poll(() => requests.length).toBe(1);
+  event("SIGNED_IN", "second");
+  requests[0](profile("first"));
+  await expect.poll(() => requests.length).toBe(2);
+  expect(states[0]).toBeNull();
+  expect(states[1]).toBe(true);
+  expect(cache.has("lanflow:auth-profile:first")).toBe(false);
+  requests[1](profile("second"));
+  await expect.poll(() => states[0]).toEqual({ id: "second" });
+  await expect.poll(() => states[1]).toBe(false);
+});
+
+test("Auth outage at startup cannot load another account's offline cache", async () => {
+  const { states, requests, event, start, cache } = authCheckHarness();
+  cache.set("lanflow:last-auth-user", "first");
+  cache.set("lanflow:auth-profile:first", JSON.stringify({ profile: { id: "first" }, validatedAt: new Date().toISOString() }));
+  start();
+  event("INITIAL_SESSION", "second");
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](Response.json({}, { status: 503 }));
+  await expect.poll(() => states[1]).toBe(false);
+  expect(states[0]).toBeNull();
+});
+
+test("Auth outage at startup keeps a valid offline cache for the current account", async () => {
+  const { states, requests, event, start, cache } = authCheckHarness();
+  cache.set("lanflow:last-auth-user", "first");
+  cache.set("lanflow:auth-profile:first", JSON.stringify({ profile: { id: "first" }, validatedAt: new Date().toISOString() }));
+  start();
+  event("INITIAL_SESSION", "first");
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](Response.json({}, { status: 503 }));
+  await expect.poll(() => states[1]).toBe(false);
+  expect(states[0]).toEqual({ id: "first" });
+  expect(states[2]).toBe("offline");
+});
+
+test("Auth remains available when an optional cache write fails", async () => {
+  const { states, requests, profile, start } = authCheckHarness({ failCacheWrites: true });
+  start();
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](profile("first"));
+  await expect.poll(() => states[1]).toBe(false);
+  expect(states[0]).toEqual({ id: "first" });
+  expect(states[2]).toBe("online");
+});
+
+test("an unauthorized response with a null body still ends the session", async () => {
+  const { auth, states, requests, profile, start } = authCheckHarness();
+  start();
+  await expect.poll(() => requests.length).toBe(1);
+  requests[0](profile("first"));
+  await expect.poll(() => states[2]).toBe("online");
+  const refresh = auth.refreshProfile();
+  await expect.poll(() => requests.length).toBe(2);
+  requests[1](Response.json(null, { status: 401 }));
+  expect(await refresh).toBe(false);
+  expect(states[2]).toBe("signed_out");
+  expect(states[0]).toBeNull();
+});
+
 const id = "a1380000-0000-4000-8000-000000000001";
 for (const [phone, expected] of [["+8562023123456", "+8562023123456"], ["+66812345678", "0812345678"]]) {
   test(`account creation stores an unambiguous profile phone for ${phone}`, async () => {

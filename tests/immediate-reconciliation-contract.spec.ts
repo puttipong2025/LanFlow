@@ -4,6 +4,8 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { moneyFlowQueryKeys } from "../src/lib/money-flow/query-keys";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { loadSourceModule } from "./helpers/load-source-module";
+import { purchaseContextDependencies } from "./helpers/purchase-context";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 function deferred<T = void>() {
@@ -2121,6 +2123,7 @@ test("confirmed Rubber Bill local cleanup remains best-effort across feed, recei
 
 test("an aborted Rubber Bill feed cannot finish a stale receipt snapshot write", async () => {
   const writeGate = deferred<void>();
+  let writeStarted = false;
   let snapshotPresent = false;
   let feedOptions: any;
   const bill = {
@@ -2133,7 +2136,7 @@ test("an aborted Rubber Bill feed cannot finish a stale receipt snapshot write",
     clientRecordedAt: "2026-10-07T01:00:00.000Z",
     revisionNo: 1,
   };
-  const hook = load("src/hooks/useRubberBillList.ts", {
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberBillList")>("src/hooks/useRubberBillList.ts", purchaseContextDependencies({
     "@tanstack/react-query": {
       useInfiniteQuery: (options: any) => {
         feedOptions = options;
@@ -2154,6 +2157,7 @@ test("an aborted Rubber Bill feed cannot finish a stale receipt snapshot write",
       getPendingEvents: async () => [],
       getRubberBillReceiptSnapshots: async () => [],
       putRubberBillReceiptSnapshots: async (_snapshots: unknown[], signal?: AbortSignal) => {
+        writeStarted = true;
         await writeGate.promise;
         if (!signal?.aborted) snapshotPresent = true;
       },
@@ -2171,7 +2175,7 @@ test("an aborted Rubber Bill feed cannot finish a stale receipt snapshot write",
     },
     "@/lib/rubber-bills/map-feed-row": { mapRubberBillFeedRow: () => bill },
     "@/lib/supabase/client": { createSupabaseBrowserClient: () => ({}) },
-  }, { navigator: { onLine: true } });
+  }), { navigator: { onLine: true } });
 
   hook.useRubberBillList({
     ownerUserId: "owner-1",
@@ -2183,9 +2187,9 @@ test("an aborted Rubber Bill feed cannot finish a stale receipt snapshot write",
   const controller = new AbortController();
   const reading = feedOptions.queryFn({ pageParam: null, signal: controller.signal });
   await tick();
+  expect(writeStarted).toBe(true);
 
   controller.abort();
-  snapshotPresent = false;
   writeGate.resolve();
   await reading;
 

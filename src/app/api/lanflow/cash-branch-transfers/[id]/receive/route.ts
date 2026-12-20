@@ -6,17 +6,18 @@ import { readCashTransferBody } from "@/lib/server/cash-branch-transfer-request"
 import { isJsonObject, isUuid } from "@/lib/server/management-route-error";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const result = await requireAuth(request);
-  if (!result.ok) return result.response;
-  const { id } = await params;
-  if (!isUuid(id)) return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
-  const body = await readCashTransferBody(request, "ข้อมูลไม่ถูกต้อง");
-  if (!body.ok) return body.response;
-  const { payload } = body;
-  if (!isCashDenominationCounts(payload.received)) {
-    return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
-  }
   try {
+    const result = await requireAuth(request);
+    if (!result.ok) return result.response;
+    const { id } = await params;
+    if (!isUuid(id)) return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
+    const body = await readCashTransferBody(request, "ข้อมูลไม่ถูกต้อง");
+    if (!body.ok) return body.response;
+    const { payload } = body;
+    if (!isCashDenominationCounts(payload.received)) {
+      return NextResponse.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
+    }
+
     const { data, error } = await result.supabase.rpc("receive_cash_branch_transfer", { p_transfer_id: id, payload });
     if (error) return cashTransferErrorResponse(error.message);
     if (!isJsonObject(data) || !isUuid(data.id) || data.id.toLowerCase() !== id.toLowerCase()

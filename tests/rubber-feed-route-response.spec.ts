@@ -6,6 +6,35 @@ import { loadSourceModule } from "./helpers/load-source-module";
 const locationId = "71000000-0000-4000-8000-000000000021";
 const caseVariantLocationId = "7a000000-0000-4000-8000-000000000021";
 
+for (const [product, rowProduct, status] of [
+  ["rubber", undefined, 200],
+  ["cassava", "cassava", 200],
+  ["cassava", "rubber", 500],
+  ["cassava", undefined, 500],
+  ["dried_cassava", "dried_cassava", 200],
+] as const) {
+  test(`bill feed checks the requested product (${product}, row ${rowProduct})`, async () => {
+    const billId = "71000000-0000-4000-8000-000000000023";
+    const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
+      "src/app/api/lanflow/rubber-bills/feed/route.ts",
+      feedRouteDependencies({
+        rows: [{
+          row_kind: "bill", id: billId, record_status: "active", approval_pending: false,
+          revision_no: 1, location_id: locationId, work_identity: `bill:${billId}`,
+          operational_sort_at: "2026-10-05T00:00:00Z", product_type: rowProduct, items: [],
+        }],
+        hasMore: false, nextSortAt: null, nextWorkIdentity: null,
+      }),
+    );
+    const response = await route.GET({
+      headers: new Headers({ "X-Lanflow-Product": product }),
+      nextUrl: new URL(`http://local/api/lanflow/rubber-bills/feed?locationId=${locationId}`),
+    } as never);
+
+    expect(response.status).toBe(status);
+  });
+}
+
 function feedRouteDependencies(data: unknown) {
   const supabase = { rpc: async () => ({ data, error: null }) };
   return {

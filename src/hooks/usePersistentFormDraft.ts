@@ -74,9 +74,10 @@ export function usePersistentFormDraft<T>({
       clearTimeout(writeTimerRef.current);
       writeTimerRef.current = null;
     }
+    const draftValue = overrideValue ?? latestValueRef.current;
     const write = pendingWriteRef.current
       .catch(() => {})
-      .then(() => writeFormDraft(stablePartition, overrideValue ?? latestValueRef.current));
+      .then(() => writeFormDraft(stablePartition, draftValue));
     pendingWriteRef.current = write;
     await write;
   }, [enabled, stablePartition]);

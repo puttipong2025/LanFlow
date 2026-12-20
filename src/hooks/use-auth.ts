@@ -5,7 +5,7 @@ import type { Profile } from "@/types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isDeviceOnline } from "@/lib/connectivity";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
-import { authFetch } from "@/lib/auth-fetch";
+import { authFetch, setAuthRecoveryPending } from "@/lib/auth-fetch";
 import { bootstrapBrowserApproval } from "@/lib/browser-bootstrap";
 import { OFFLINE_AUTH_MAX_AGE_MS } from "@/lib/offline-auth-policy";
 import { normalizePhoneToE164, type PhoneCountry } from "@/lib/phone";
@@ -17,14 +17,13 @@ type CachedProfile = {
   validatedAt: string;
 };
 
-export type AuthMode = "online" | "offline" | "signed_out";
+export type AuthMode = "online" | "offline" | "reconnecting" | "signed_out";
 
 export type AuthState = {
   profile: Profile | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   mode: AuthMode;
-  offlineUntil: string | null;
   otpRequired: boolean;
   login: (phone: string, password: string, country?: PhoneCountry) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
@@ -42,7 +41,8 @@ function readCachedProfile(): CachedProfile | null {
     const userId = window.localStorage.getItem(LAST_USER_KEY);
     if (!userId) return null;
     const raw = window.localStorage.getItem(profileCacheKey(userId));
-    return raw ? (JSON.parse(raw) as CachedProfile) : null;
+    const cached = raw ? JSON.parse(raw) as CachedProfile | null : null;
+    return cached?.profile?.id === userId ? cached : null;
   } catch {
     return null;
   }
@@ -51,11 +51,13 @@ function readCachedProfile(): CachedProfile | null {
 function cacheProfile(profile: Profile, validatedAt = new Date().toISOString()) {
   if (typeof window === "undefined") return;
 
-  window.localStorage.setItem(LAST_USER_KEY, profile.id);
-  window.localStorage.setItem(
-    profileCacheKey(profile.id),
-    JSON.stringify({ profile, validatedAt } satisfies CachedProfile)
-  );
+  try {
+    window.localStorage.setItem(
+      profileCacheKey(profile.id),
+      JSON.stringify({ profile, validatedAt } satisfies CachedProfile)
+    );
+    window.localStorage.setItem(LAST_USER_KEY, profile.id);
+  } catch { /* Browser storage is optional while online. */ }
 }
 
 export function clearOfflineAuthCache() {
@@ -77,89 +79,119 @@ function isOfflineCacheValid(cache: CachedProfile | null) {
   return Number.isFinite(validatedAt) && Date.now() - validatedAt <= OFFLINE_AUTH_MAX_AGE_MS;
 }
 
-function offlineDeadline(cache: CachedProfile | null) {
-  if (!cache) return null;
-  const validatedAt = new Date(cache.validatedAt).getTime();
-  if (!Number.isFinite(validatedAt)) return null;
-  return new Date(validatedAt + OFFLINE_AUTH_MAX_AGE_MS).toISOString();
-}
-
 export function useAuth(): AuthState {
   const online = useOnlineStatus();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [mode, setMode] = useState<AuthMode>("signed_out");
-  const [offlineUntil, setOfflineUntil] = useState<string | null>(null);
   const [otpRequired, setOtpRequired] = useState(false);
   const connectivityTransitionReady = useRef(false);
-
+  const currentProfile = useRef<Profile | null>(null);
+  const browserUserId = useRef<string | null>(null);
+  const waitingForAuth = useRef(false);
+  const refresh = useRef<{ controller: AbortController; promise: Promise<boolean> } | null>(null);
+  const setCurrentProfile = useCallback((value: Profile | null) => {
+    currentProfile.current = value;
+    setProfile(value);
+  }, []);
+  const resetSession = useCallback(() => {
+    refresh.current?.controller.abort();
+    refresh.current = null;
+    waitingForAuth.current = false;
+    setAuthRecoveryPending(false);
+    clearOfflineAuthCache();
+    setCurrentProfile(null);
+    setMode("signed_out");
+  }, [setCurrentProfile]);
 
   const applyOfflineCache = useCallback(() => {
+    const owner = currentProfile.current?.id ?? browserUserId.current;
+    if (!owner && isDeviceOnline()) return false;
     const cached = readCachedProfile();
-    if (!isOfflineCacheValid(cached)) return false;
+    if (!cached || !isOfflineCacheValid(cached) || (owner && cached.profile.id !== owner)) return false;
 
-    setProfile(cached!.profile);
+    setCurrentProfile(cached.profile);
     setMode("offline");
-    setOfflineUntil(offlineDeadline(cached));
+    return true;
+  }, [setCurrentProfile]);
+
+  const pauseAuth = useCallback(() => {
+    if (!currentProfile.current || (!isDeviceOnline() && !waitingForAuth.current)) return false;
+    waitingForAuth.current = true;
+    setAuthRecoveryPending(true);
+    setMode("reconnecting");
     return true;
   }, []);
 
-  const refreshProfile = useCallback(async () => {
-    try {
-      await bootstrapBrowserApproval();
-      const response = await authFetch("/api/auth/me", {
-        cache: "no-store",
-        credentials: "same-origin"
-      });
+  const checkProfile = useCallback((manual = false): Promise<boolean> => {
+    if (refresh.current) return refresh.current.promise;
+    if (waitingForAuth.current && !manual) return Promise.resolve(true);
+    const controller = new AbortController();
+    const handleUnavailable = () => {
+      if (controller.signal.aborted) return false;
+      if (pauseAuth()) return true;
+      if (applyOfflineCache()) return true;
+      resetSession();
+      return false;
+    };
 
-      if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
-          const failure = await response.clone().json().catch(() => ({}));
-          setOtpRequired(failure.errorCode === "OTP_REQUIRED");
-          clearOfflineAuthCache();
-          setProfile(null);
-          setMode("signed_out");
-          setOfflineUntil(null);
+    const promise = (async () => {
+      try {
+        await bootstrapBrowserApproval();
+        controller.signal.throwIfAborted();
+        const response = await authFetch("/api/auth/me", {
+          cache: "no-store",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        });
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403) {
+            const failure = await response.json().catch(() => ({}));
+            if (controller.signal.aborted) return false;
+            setOtpRequired(failure?.errorCode === "OTP_REQUIRED");
+            resetSession();
+            return false;
+          }
+          return handleUnavailable();
+        }
+        const data = (await response.json()) as { profile: Profile };
+        if (controller.signal.aborted) return false;
+        if (!data?.profile?.id || (browserUserId.current && data.profile.id !== browserUserId.current)) {
+          resetSession();
           return false;
         }
-        return applyOfflineCache();
+        waitingForAuth.current = false;
+        setAuthRecoveryPending(false);
+        setOtpRequired(false);
+        cacheProfile(data.profile);
+        setCurrentProfile(data.profile);
+        setMode("online");
+        return true;
+      } catch {
+        return handleUnavailable();
+      } finally {
+        if (refresh.current?.controller === controller) refresh.current = null;
       }
-
-      const data = (await response.json()) as { profile: Profile };
-      setOtpRequired(false);
-      cacheProfile(data.profile);
-      setProfile(data.profile);
-      setMode("online");
-      setOfflineUntil(null);
-      return true;
-    } catch {
-      return applyOfflineCache();
-    }
-  }, [applyOfflineCache]);
-
-  // Refresh profile and sign out if it fails — enforces source-of-truth contract:
-  // only /api/auth/me 200 or valid offline cache may keep user authenticated
-  const refreshOrSignOut = useCallback(async () => {
-    const ok = await refreshProfile();
-    if (!ok) {
-      clearOfflineAuthCache();
-      setProfile(null);
-      setMode("signed_out");
-      setOfflineUntil(null);
-    }
-  }, [refreshProfile]);
+    })();
+    refresh.current = { controller, promise };
+    return promise;
+  }, [applyOfflineCache, pauseAuth, resetSession, setCurrentProfile]);
+  const refreshProfile = useCallback(() => checkProfile(true), [checkProfile]);
 
   useEffect(() => {
     const handleAuthRequired = (event: Event) => {
-      clearOfflineAuthCache();
-      setProfile(null);
-      setMode("signed_out");
-      setOfflineUntil(null);
+      resetSession();
       setOtpRequired((event as CustomEvent<string>).detail === "OTP_REQUIRED");
     };
+    const handleAuthUnavailable = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === currentProfile.current?.id) pauseAuth();
+    };
     window.addEventListener("lanflow:auth-required", handleAuthRequired);
-    return () => window.removeEventListener("lanflow:auth-required", handleAuthRequired);
-  }, []);
+    window.addEventListener("lanflow:auth-unavailable", handleAuthUnavailable);
+    return () => {
+      window.removeEventListener("lanflow:auth-required", handleAuthRequired);
+      window.removeEventListener("lanflow:auth-unavailable", handleAuthUnavailable);
+    };
+  }, [pauseAuth, resetSession]);
 
   useEffect(() => {
     let active = true;
@@ -168,51 +200,53 @@ export function useAuth(): AuthState {
     async function initialize() {
       if (!isDeviceOnline()) {
         if (active) {
-          const restored = applyOfflineCache();
-          if (!restored) {
-            clearOfflineAuthCache();
-            setProfile(null);
-            setMode("signed_out");
-            setOfflineUntil(null);
-          }
+          if (!applyOfflineCache()) resetSession();
           setIsLoading(false);
         }
         return;
       }
 
       // Always revalidate when online; the API is the source of truth.
-      const refreshed = await refreshProfile();
+      await checkProfile();
+      while (active && refresh.current) await refresh.current.promise;
       if (active) {
-        if (!refreshed) {
-          // Neither /api/auth/me nor offline cache succeeded — sign out
-          clearOfflineAuthCache();
-          setProfile(null);
-          setMode("signed_out");
-          setOfflineUntil(null);
-        }
         setIsLoading(false);
       }
     }
 
     void initialize();
 
-    const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT") {
-        clearOfflineAuthCache();
-        setProfile(null);
-        setMode("signed_out");
-        setOfflineUntil(null);
+        browserUserId.current = null;
+        resetSession();
+        return;
+      }
+      const nextUser = session?.user.id;
+      const previousUser = currentProfile.current?.id ?? browserUserId.current;
+      const switched = Boolean(nextUser && previousUser && nextUser !== previousUser);
+      if (nextUser) browserUserId.current = nextUser;
+      if (switched) {
+        resetSession();
+        if (isDeviceOnline()) {
+          setIsLoading(true);
+          void initialize();
+          return;
+        }
       }
       if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
-        void refreshOrSignOut();
+        void checkProfile();
       }
     });
 
     return () => {
       active = false;
+      refresh.current?.controller.abort();
+      refresh.current = null;
+      setAuthRecoveryPending(false);
       listener.subscription.unsubscribe();
     };
-  }, [applyOfflineCache, refreshProfile, refreshOrSignOut]);
+  }, [applyOfflineCache, checkProfile, resetSession]);
 
   useEffect(() => {
     if (!connectivityTransitionReady.current) {
@@ -220,17 +254,11 @@ export function useAuth(): AuthState {
       return;
     }
     if (online) {
-      void refreshOrSignOut();
+      void checkProfile();
       return;
     }
-    const restored = applyOfflineCache();
-    if (!restored) {
-      clearOfflineAuthCache();
-      setProfile(null);
-      setMode("signed_out");
-      setOfflineUntil(null);
-    }
-  }, [applyOfflineCache, online, refreshOrSignOut]);
+    if (!waitingForAuth.current && !applyOfflineCache()) resetSession();
+  }, [applyOfflineCache, checkProfile, online, resetSession]);
 
   const login = useCallback(async (rawPhone: string, password: string, country: PhoneCountry = "TH") => {
     try {
@@ -259,9 +287,7 @@ export function useAuth(): AuthState {
 
       if (!response.ok) {
         if (data.errorCode === "OTP_REQUIRED") {
-          clearOfflineAuthCache();
-          setProfile(null);
-          setMode("signed_out");
+          resetSession();
           setOtpRequired(true);
           return { success: false };
         }
@@ -281,9 +307,10 @@ export function useAuth(): AuthState {
 
       cacheProfile(data.profile);
       setOtpRequired(false);
-      setProfile(data.profile);
+      waitingForAuth.current = false;
+      setAuthRecoveryPending(false);
+      setCurrentProfile(data.profile);
       setMode("online");
-      setOfflineUntil(null);
       return { success: true };
     } catch (error) {
       return {
@@ -291,26 +318,22 @@ export function useAuth(): AuthState {
         error: error instanceof Error ? error.message : "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้"
       };
     }
-  }, []);
+  }, [resetSession, setCurrentProfile]);
 
   const logout = useCallback(async () => {
     const supabase = createSupabaseBrowserClient();
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
 
-    clearOfflineAuthCache();
-    setProfile(null);
-    setMode("signed_out");
-    setOfflineUntil(null);
+    resetSession();
     window.location.href = "/login";
-  }, []);
+  }, [resetSession]);
 
   return {
     profile,
     isLoading,
     isAuthenticated: profile !== null && mode !== "signed_out",
     mode,
-    offlineUntil,
     otpRequired,
     login,
     logout,

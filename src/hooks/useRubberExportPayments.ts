@@ -39,7 +39,9 @@ export function useRubberExportPayments(ownerUserId: string, locationId: string,
       });
       await assertApiResponse(response);
       const data: unknown = await response.json();
-      if (!isRubberExportPaymentResult(data, input.id, input.operation)) throw new Error("ยังยืนยันผลไม่ได้ กรุณาโหลดข้อมูลใหม่ก่อนทำรายการต่อ");
+      if (!isRubberExportPaymentResult(data, input.id, input.operation, input.revision)) {
+        throw new Error("ยังยืนยันผลไม่ได้ กรุณาโหลดข้อมูลใหม่ก่อนทำรายการต่อ");
+      }
       return data;
     },
     onSuccess: () => {

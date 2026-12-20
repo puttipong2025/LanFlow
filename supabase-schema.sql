@@ -278,9 +278,9 @@ begin
   base:=case when is_bill then (to_jsonb(new)->>'net_total')::numeric else (to_jsonb(new)->>'cost')::numeric end;
   identity:=new.client_temp_id;
   if payload->>'clientTempId' is not distinct from identity and payload->>'operation'<>'delete' and payload ? 'currencyPayment' then
-    p:=private.validate_currency_payment(payload->'currencyPayment',base,new.location_id,
+    p:=private.validate_purchase_currency_payment(payload->'currencyPayment',base,new.location_id,
       case when is_bill then 'expense' else to_jsonb(new)->>'type' end,
-      is_bill or coalesce(to_jsonb(new)->>'bill_option','')='บิลขาย',old_p);
+      is_bill or coalesce(to_jsonb(new)->>'bill_option','')='บิลขาย',old_p,is_bill);
     new.currency_payment:=p;
   elsif tg_op='UPDATE' and old_p is not null and base is distinct from old_base and new.record_status='active' then
     raise exception 'ยอดบิลเปลี่ยน ต้องตรวจและยืนยันยอดบาท–กีบใหม่';
@@ -15156,7 +15156,7 @@ begin
   select currency_payment into prior from public.income_expense where id=new.source_income_expense_id;
   base:=new.cost; direction:=new.tx_type; is_bill:=payload->>'billOption'='บิลขาย';
  end if;
- perform private.validate_currency_payment(payload->'currencyPayment',base,new.location_id,direction,coalesce(is_bill,false),prior);
+ perform private.validate_purchase_currency_payment(payload->'currencyPayment',base,new.location_id,direction,coalesce(is_bill,false),prior,tg_table_name='rubber_bill_approval_requests');
  return new;
 end $$;
 
@@ -45275,3 +45275,42 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 
 -- Application receive policy on the managed Realtime schema, read from Cloud catalog.
 CREATE POLICY "purchase_queue_receive" ON "realtime"."messages" FOR SELECT TO "authenticated" USING (((extension = 'broadcast'::text) AND private.can_receive_purchase_queue_topic(realtime.topic())));
+
+CREATE OR REPLACE FUNCTION "private"."validate_purchase_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb", "purchase" boolean) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare before_k numeric; actual_k numeric; legacy_k numeric; validated jsonb;
+begin
+ if not coalesce(p ? 'kipRoundingStep',false) then
+  if old_payment->'kipRoundingStep'='5000'::jsonb and p->>'mode'<>'baht' then
+   raise exception 'ต้องคงกติกาปัดยอดกีบของรายการ';
+  end if;
+  return private.validate_currency_payment(p,base,loc,tx_type,is_bill,old_payment);
+ end if;
+ if not purchase or not is_bill or tx_type<>'expense' or p->>'kind' is distinct from 'bill'
+  or p->'kipRoundingStep' is distinct from '5000'::jsonb or coalesce(p->>'mode','') not in ('kip','mixed') then
+  raise exception 'กติกาปัดยอดกีบใช้ได้เฉพาะบิลรับซื้อ';
+ end if;
+ before_k:=(base-(p->>'baht')::numeric)*(p->>'rate')::numeric;
+ actual_k:=round(before_k/5000)*5000;
+ if actual_k is null or actual_k<=0 then raise exception 'ยอดกีบหลังปัดต้องมากกว่า 0'; end if;
+ if actual_k>999999999999 or (p->>'kip')::numeric is distinct from actual_k
+  or p->>'kipBeforeRounding' is null or p->>'roundingDifference' is null
+  or abs((p->>'kipBeforeRounding')::numeric-before_k)>0.0002
+  or abs((p->>'roundingDifference')::numeric-(actual_k-before_k))>0.0002 then
+  raise exception 'ยอดรับ–จ่ายหรือส่วนต่างไม่ตรงกับการคำนวณ';
+ end if;
+ -- Reuse the established amount, branch-rate and immutable-rate validation.
+ legacy_k:=round(before_k/500)*500;
+ validated:=private.validate_currency_payment((p-'kipRoundingStep')||jsonb_build_object(
+  'kip',legacy_k,'kipBeforeRounding',before_k,'roundingDifference',legacy_k-before_k),base,loc,tx_type,is_bill,old_payment);
+ return validated||jsonb_build_object('kipRoundingStep',5000,'kip',actual_k,
+  'kipBeforeRounding',before_k,'roundingDifference',actual_k-before_k);
+end $$;
+
+ALTER FUNCTION "private"."validate_purchase_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb", "purchase" boolean) OWNER TO "postgres";
+
+REVOKE ALL ON FUNCTION "private"."validate_purchase_currency_payment"("jsonb", numeric, "uuid", "text", boolean, "jsonb", boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION "private"."validate_purchase_currency_payment"("jsonb", numeric, "uuid", "text", boolean, "jsonb", boolean) FROM "anon";
+REVOKE ALL ON FUNCTION "private"."validate_purchase_currency_payment"("jsonb", numeric, "uuid", "text", boolean, "jsonb", boolean) FROM "authenticated";

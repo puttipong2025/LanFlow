@@ -7,7 +7,7 @@ export type PaymentAllocationInput = {
   expectedSourceAmount: number;
 };
 
-type PaymentAllocation = {
+export type PaymentAllocation = {
   contractVersion: 1;
   channel: PaymentChannel;
   expenseLocationId: string | null;

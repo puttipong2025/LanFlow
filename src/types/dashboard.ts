@@ -170,7 +170,7 @@ export type DashboardStockThreshold = {
 
 export type DashboardAlertThresholds = {
   locationId: string;
-  purchaseAverageMin: number;
+  purchaseAverageMin: number | null;
   netCashMin: number;
   stockItems: DashboardStockThreshold[];
   updatedAt: string | null;

@@ -17,14 +17,16 @@ const PENDING_SYNC_RETRY_INTERVAL_MS = 30_000;
 export function useLanFlowOfflineSyncCoordinator({
   ownerUserId,
   locationId,
+  authPaused = false,
 }: {
   ownerUserId: string;
   locationId: string;
+  authPaused?: boolean;
 }) {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!ownerUserId || !locationId) return;
+    if (!ownerUserId || !locationId || authPaused) return;
     const stopNotifications = registerRubberBackgroundNotifications(ownerUserId, locationId,
       (message, kind) => kind === "success" ? toast.success(message) : toast.error(message));
     const retryTimers: ReturnType<typeof setTimeout>[] = [];
@@ -144,6 +146,6 @@ export function useLanFlowOfflineSyncCoordinator({
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handleResume);
       window.removeEventListener("lanflow:cash-count-unlocked", handleCashCountUnlocked);
     };
-  }, [locationId, ownerUserId, queryClient]);
+  }, [authPaused, locationId, ownerUserId, queryClient]);
   return useBusinessCacheStatus(ownerUserId, locationId);
 }

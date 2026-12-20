@@ -137,13 +137,8 @@ export async function POST(request: Request) {
       if (blockedResponse) return blockedResponse;
       return cashCountDatabaseErrorResponse(error);
     }
-    const sessionId = body.sessionId;
     try {
       after(() => cleanupUnusedCashCountEvidence(result.auth.sub).catch(() => undefined));
-      after(async () => {
-        const { drainRubberQueueAfterCashSession } = await import("@/lib/server/rubber-queue-immediate");
-        await drainRubberQueueAfterCashSession(result.supabase, sessionId);
-      });
     } catch { /* The count is committed; optional background work cannot undo it. */ }
     return NextResponse.json(data, { status: 201, headers: { "Cache-Control": "private, no-store, max-age=0" } });
   } catch {

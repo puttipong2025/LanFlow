@@ -399,17 +399,18 @@ for (const status of [401, 408, 425, 429, 500, 503]) {
 }
 
 for (const online of [true, false]) {
-  test(`normal feed keeps authoritative values instead of a failed local update (${online ? "online" : "offline"})`, async () => {
+  test(`normal feed keeps authoritative values and checks the page format (${online ? "online" : "offline"})`, async () => {
     let snapshotReads = 0;
     const event = command();
     event.status = "failed";
     event.payload.customerName = "unconfirmed local change";
     const server = { ...rubberBillFromSyncEvent(event, "owner")!, customerName: "authoritative", syncStatus: "synced", serverBillNo: "B1" };
-    let queryFn: (context: { pageParam: null; signal: AbortSignal }) => Promise<{ bills: { customerName: string }[] }> = async () => ({ bills: [] });
+    let payload: unknown = { rows: [server], nextCursor: null, hasMore: false };
+    let queryFn: (context: { pageParam: string | null; signal: AbortSignal }) => Promise<{ bills: { customerName: string }[] }> = async () => ({ bills: [] });
     const hooks = loadSourceModule<typeof import("../src/hooks/useRubberBillList")>("src/hooks/useRubberBillList.ts", purchaseContextDependencies({
       "@tanstack/react-query": { useQuery: () => ({}), useInfiniteQuery: (options: { queryFn: typeof queryFn }) => { queryFn = options.queryFn; return {}; } },
       "@/components/rubber-bills/bill-display": { buildRubberBillReceiptModel: () => ({}) },
-      "@/lib/auth-fetch": { authFetch: async () => Response.json({ rows: [server] }), assertApiResponse: async () => {} },
+      "@/lib/auth-fetch": { authFetch: async () => payload instanceof Response ? payload : Response.json(payload), assertApiResponse: async () => {} },
       "@/lib/idb-queue": { getPendingEvents: async () => [event], getRubberBillReceiptSnapshots: async () => { snapshotReads++; return [{ bill: server }]; }, putRubberBillReceiptSnapshots: async () => {}, pruneRubberBillReceiptSnapshots: async () => {} },
       "@/lib/rubber-bills/map-feed-row": { mapRubberBillFeedRow: (row: unknown) => row },
       "@/lib/supabase/client": {},
@@ -418,6 +419,20 @@ for (const online of [true, false]) {
     const result = await queryFn({ pageParam: null, signal: new AbortController().signal });
     expect(result.bills.map((bill) => bill.customerName)).toEqual(["authoritative"]);
     expect(snapshotReads).toBe(online ? 0 : 1);
+    if (online) {
+      const signal = new AbortController().signal;
+      payload = { rows: [], nextCursor: null, hasMore: false };
+      expect(await queryFn({ pageParam: null, signal })).toMatchObject({ bills: [], nextCursor: null });
+      payload = { rows: [server], nextCursor: "next-page", hasMore: true };
+      expect(await queryFn({ pageParam: null, signal })).toMatchObject({ nextCursor: "next-page" });
+      for (const invalid of [new Response("invalid JSON"), {}, { rows: [null], hasMore: false, nextCursor: null },
+        { rows: [], hasMore: true, nextCursor: null },
+        { rows: [server], hasMore: true, nextCursor: "repeated" },
+        { rows: [server], hasMore: false, nextCursor: "repeated" }]) {
+        payload = invalid;
+        await expect(Promise.resolve(queryFn({ pageParam: "repeated", signal }))).rejects.toThrow("รูปแบบหน้าข้อมูลไม่ถูกต้อง");
+      }
+    }
   });
 }
 

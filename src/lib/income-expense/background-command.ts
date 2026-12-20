@@ -1,7 +1,6 @@
 import type { SyncEvent } from "@/lib/idb-queue";
 import { isIncomeExpenseSyncResult } from "@/lib/income-expense/contracts";
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+import { isUuid } from "@/lib/validation/primitives";
 
 /** Legacy work and sale submissions retain their original sender. */
 export function isIncomeExpenseBackgroundCommand(event: SyncEvent): boolean {
@@ -11,9 +10,9 @@ export function isIncomeExpenseBackgroundCommand(event: SyncEvent): boolean {
     && !!payload
     && payload.contractVersion === 2
     && payload.background === true
-    && typeof payload.commandId === "string" && UUID.test(payload.commandId)
+    && isUuid(payload.commandId)
     && payload.actorUserId === event.ownerUserId
-    && typeof payload.expectedServerId === "string" && UUID.test(payload.expectedServerId)
+    && isUuid(payload.expectedServerId)
     && payload.expectedServerId === event.serverId
     && payload.locationId === event.locationId
     && payload.clientTempId === event.id
@@ -40,6 +39,7 @@ export function confirmedIncomeExpenseBackgroundOutcome(
   const outcome = receipt.outcome;
   if (outcome === "synced" || outcome === "pending_approval") {
     if (!isIncomeExpenseSyncResult(receipt, event.payload)) return null;
+    if (receipt.status === "synced" && receipt.id !== event.serverId) return null;
     // Approved replay retains its original pending-approval status in the saved receipt.
     if (receipt.status !== "pending_approval" && !(outcome === "synced" && receipt.status === "synced")) return null;
   }

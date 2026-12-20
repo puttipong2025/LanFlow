@@ -3,6 +3,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/purchase-kip-rounding.spec.ts',
     '**/lao-receipt-scrutiny.spec.ts',
     '**/lao-receipt.spec.ts',
     '**/weighing-queue.spec.ts',
@@ -112,6 +113,8 @@ export default defineConfig({
     '**/operator-money-history-route.spec.ts',
     '**/history-retention-route-failures.spec.ts',
     '**/dashboard-freshness.spec.ts',
+    '**/dashboard-route-scrutiny.spec.ts',
+    '**/dashboard-refresh-boundaries.spec.ts',
     '**/dashboard-branch-summaries-route.spec.ts',
     '**/action-column-contract.spec.ts',
     '**/admin-content-accessibility.spec.ts',

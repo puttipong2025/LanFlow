@@ -83,6 +83,7 @@ test.describe("Rubber Bill cursor feed @rubber-bill-feed", () => {
         idempotency_key: `${marker}:${index}`, sync_status: "synced", record_status: "active",
         location_id: locationId, bill_no: `${marker}-${index}`, bill_date: createdAt.slice(0, 10),
         customer_name: marker, bill_type: "weighing", weight: 100,
+        product_type: "rubber",
         rubber_value: 1_000, average_price: 10, net_total: 1_000,
         client_recorded_at: createdAt, client_created_at: createdAt, server_received_at: createdAt,
         created_at: createdAt, created_by_user_id: me.profile.id,
@@ -155,6 +156,7 @@ test.describe("Rubber Bill cursor feed @rubber-bill-feed", () => {
 
     try {
       expect((await admin.from("rubber_bills").insert({
+        product_type: "rubber",
         id: billId,
         client_temp_id: billId,
         local_bill_no: marker,
@@ -182,6 +184,7 @@ test.describe("Rubber Bill cursor feed @rubber-bill-feed", () => {
         created_by_phone: me.profile.phone,
       })).error).toBeNull();
       expect((await admin.from("rubber_bill_approval_requests").insert({
+        product_type: "rubber",
         id: requestId,
         operation: "update",
         request_status: "pending",
@@ -260,6 +263,7 @@ test.describe("Rubber Bill cursor feed @rubber-bill-feed", () => {
       return {
         id,
         operation: "create",
+        product_type: "rubber",
         request_status: "pending",
         location_id: locationId,
         client_temp_id: `${marker}-${index}`,

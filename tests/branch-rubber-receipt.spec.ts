@@ -78,9 +78,13 @@ test("cassava branch receipt next-page cursor preserves its product", async () =
   const rows = Array.from({ length: 50 }, (_, index) => branchReceiptRow(
     `6b000000-0000-4000-8000-${(100 - index).toString(16).padStart(12, "0")}`, "2026-10-08T00:00:00Z"));
   const last = rows.at(-1)!;
+  let call = 0;
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/branch-receipts/route")>(
     "src/app/api/lanflow/rubber-bills/branch-receipts/route.ts", branchReceiptRouteDependencies(async () => ({
-      data: { rows, hasMore: true, nextSameLocation: true, nextVerifiedAt: last.verified_at, nextId: last.source_rubber_export_id }, error: null,
+      data: ++call === 1
+        ? { rows, hasMore: true, nextSameLocation: true, nextVerifiedAt: last.verified_at, nextId: last.source_rubber_export_id }
+        : { rows: [], hasMore: false, nextSameLocation: null, nextVerifiedAt: null, nextId: null },
+      error: null,
     })));
   const request = (cursor = "") => new NextRequest(`http://local/branch-receipts?destinationLocationId=${caseVariantLocationId}&cursor=${cursor}`,
     { headers: { "X-Lanflow-Product": "cassava" } });
@@ -89,6 +93,85 @@ test("cassava branch receipt next-page cursor preserves its product", async () =
   const body = await response.json();
   expect(JSON.parse(Buffer.from(body.nextCursor, "base64url").toString("utf8"))).toMatchObject({ productType: "cassava" });
   expect((await route.GET(request(body.nextCursor))).status).toBe(200);
+});
+
+test("branch receipt pages must advance beyond the cursor at microsecond precision", async () => {
+  const id = "6b000000-0000-4000-8000-000000000050";
+  const sameTime = "2026-10-08T00:00:00.000002Z";
+  for (const [rowTime, rowId, rowSameLocation, cursorSameLocation, expectedStatus] of [
+    [sameTime, id, true, true, 500],
+    ["2026-10-08T00:00:00.000003Z", id, true, true, 500],
+    [sameTime, "6b000000-0000-4000-8000-000000000051", true, true, 500],
+    [sameTime, "6b000000-0000-4000-8000-000000000049", true, true, 200],
+    ["2026-10-08T00:00:00.000001Z", id, true, true, 200],
+    ["2026-10-09T00:00:00Z", id, false, true, 200],
+    ["2026-10-07T00:00:00Z", id, true, false, 500],
+  ] as const) {
+    const cursor = Buffer.from(JSON.stringify({ version: 1, ownerUserId: "user-1",
+      destinationLocationId: caseVariantLocationId, search: "", sameLocation: cursorSameLocation,
+      verifiedAt: sameTime, id })).toString("base64url");
+    const row = { ...branchReceiptRow(rowId, rowTime), is_same_location: rowSameLocation,
+      source_location_id: rowSameLocation ? caseVariantLocationId : caseVariantExportId };
+    const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/branch-receipts/route")>(
+      "src/app/api/lanflow/rubber-bills/branch-receipts/route.ts", branchReceiptRouteDependencies(async () => ({
+        data: { rows: [row], hasMore: false, nextSameLocation: null, nextVerifiedAt: null, nextId: null }, error: null,
+      })),
+    );
+    const response = await route.GET(new NextRequest(`http://local/?destinationLocationId=${caseVariantLocationId}&cursor=${cursor}`));
+    expect(response.status, JSON.stringify({ rowTime, rowId, rowSameLocation, cursorSameLocation })).toBe(expectedStatus);
+  }
+});
+
+test("branch receipt search rejects text PostgreSQL cannot store before RPC", async () => {
+  let calls = 0;
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/branch-receipts/route")>(
+    "src/app/api/lanflow/rubber-bills/branch-receipts/route.ts", branchReceiptRouteDependencies(async () => {
+      calls++;
+      return { data: { rows: [], hasMore: false, nextSameLocation: null, nextVerifiedAt: null, nextId: null }, error: null };
+    }),
+  );
+  for (const search of ["REX\u0000", "\u0000ใบรับ"]) {
+    const response = await route.GET(new NextRequest(`http://local/?${new URLSearchParams({ destinationLocationId: caseVariantLocationId, search })}`));
+    expect(response.status).toBe(400);
+  }
+  expect(calls).toBe(0);
+});
+
+test("a cancelled branch receipt read cannot overwrite the latest read error", async () => {
+  let load!: () => Promise<void>;
+  const messages: string[] = [];
+  const pending: Array<{ reject: (error: Error) => void; signal: AbortSignal }> = [];
+  const module = loadSourceModule<typeof import("../src/components/rubber-bills/BranchRubberReceiptModal")>(
+    "src/components/rubber-bills/BranchRubberReceiptModal.tsx", {
+      react: {
+        useState: (value: unknown) => [value, (next: unknown) => { if (typeof next === "string") messages.push(next); }],
+        useRef: (current: unknown) => ({ current }),
+        useCallback: (callback: typeof load) => { load = callback; return callback; },
+        useEffect: () => {},
+      },
+      "@/components/shared/ModalShell": { ModalShell: () => null },
+      "@/components/shared/NumberField": { NumberField: () => null },
+      "@/lib/purchase-product-context": {
+        usePurchaseCopy: () => (text: string) => text,
+        usePurchaseFetch: () => (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+          pending.push({ reject, signal: init.signal! });
+        }),
+      },
+    },
+  );
+  module.BranchRubberReceiptModal({
+    destinationLocationId: caseVariantLocationId, destinationLocationName: "Branch", onClose: () => {}, onReceived: () => {},
+  });
+  const obsolete = load();
+  const current = load();
+  expect(pending[0].signal.aborted).toBe(true);
+  expect(pending[1].signal.aborted).toBe(false);
+  pending[1].reject(new Error("Latest read failed"));
+  await current;
+  expect(messages).toEqual(["Latest read failed"]);
+  pending[0].reject(new TypeError("Obsolete connection failed"));
+  await obsolete;
+  expect(messages).toEqual(["Latest read failed"]);
 });
 
 for (const method of ["GET", "POST"] as const) test(`branch receipt ${method} contains a rejected RPC in private retryable JSON`, async () => {

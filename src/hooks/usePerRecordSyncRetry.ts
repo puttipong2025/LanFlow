@@ -49,6 +49,9 @@ export function usePerRecordSyncRetry(locationId: string, ownerUserId: string) {
           candidate.status === "failed" || candidate.status === "conflict"
         ));
       if (!event) throw new Error("ไม่พบรายการที่ซิงก์ไม่สำเร็จ");
+      if (entity === "rubber_bills" && event.failureCode === "PURCHASE_PAYMENT_REJECTED") {
+        throw new Error("กรุณาแก้ไขบิลและยืนยันวิธีจ่ายใหม่ก่อนซิงก์");
+      }
       if (entity === "income_expense" && event.payload.billNumbering && !isIncomeExpenseBackgroundCommand(event)) {
         if (!await reconcileSyncEventsIfCurrent([event], { ...event, status: "pending", errorMessage: undefined })) throw new Error("คิวเปลี่ยนแล้ว กรุณาลองใหม่");
         await syncPendingIncomeExpense(queryClient, submissionOwnerUserId, submissionLocationId);

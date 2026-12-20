@@ -164,11 +164,52 @@ test("background route rejects wrong actor and unbound acknowledgements; context
   expect((await route.POST(request(payload))).status).toBe(200);
   data = { ...receipt(event), commandId: "other" };
   expect((await route.POST(request(payload))).status).toBe(503);
+  data = { ...receipt(event), id: "73000000-0000-4000-8000-000000000099" };
+  expect((await route.POST(request(payload))).status).toBe(503);
   data = { status: "ok", serverId, locationId: event.locationId, clientTempId: event.id,
     revisionNo: 1, recordStatus: "active", billOption: "ค่าใช้จ่าย", approvalPending: false };
   const context = await route.GET(new Request(`http://localhost/api/lanflow/income-expense/background?serverId=${serverId}&locationId=${event.locationId}`));
   expect(context.status).toBe(200);
   expect(context.headers.get("Cache-Control")).toContain("no-store");
+});
+
+test("background sync retries the same command when active cash counting ends", async () => {
+  setup();
+  const event = command("73000000-0000-4000-8000-000000000001");
+  Object.assign(event.payload, {
+    idempotencyKey: "update:" + event.id + ":1", recordStatus: "active",
+    txDate: "2026-10-28", type: "expense", title: "Test", cost: 100,
+    clientRecordedAt: "2026-10-28T01:00:00.000Z", clientCreatedAt: "2026-10-28T01:00:00.000Z",
+  });
+  await queue.enqueueSyncEvent(event);
+  let counting = true;
+  const posts: unknown[] = [];
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/income-expense/background/route")>(
+    "src/app/api/lanflow/income-expense/background/route.ts", {
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase: {
+        rpc: async (_name: string, { payload }: { payload: unknown }) => {
+          posts.push(payload);
+          return { error: null, data: counting
+            ? { status: "failed", errorMessage: "CASH_COUNT_ACTIVE: สาขากำลังนับเงิน" }
+            : receipt(event) };
+        },
+      } }) },
+    },
+  );
+  let now = Date.now();
+  const module = worker((url, init) => route.POST(new Request(new URL(url, "http://local"), init)), undefined, {
+    Date: class extends Date { static now() { return now; } },
+  });
+  await module.runIncomeExpenseBackground(client, owner);
+  const [pending] = await storage.incomeExpenseOwnerWork(owner);
+  expect(pending.status).toBe("pending");
+  expect(pending.payload).toEqual(event.payload);
+  expect(posts).toEqual([event.payload]);
+  counting = false;
+  now += 15_000;
+  await module.runIncomeExpenseBackground(client, owner);
+  expect(posts).toEqual([event.payload, event.payload]);
+  expect(await storage.incomeExpenseOwnerWork(owner)).toEqual([]);
 });
 
 test("aborting cleanup rolls back both queue removal and deferred notice", async () => {

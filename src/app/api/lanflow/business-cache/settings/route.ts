@@ -25,12 +25,15 @@ export async function PUT(request: Request) {
     if (!body || !isCacheInterval(body.intervalMinutes) || !isNonNegativePostgresInteger(body.expectedRevision) || body.expectedRevision < 1) {
       return reply({ error: "กรุณากำหนดจำนวนเต็ม 10–120 นาที หรือปิดรอบตรวจ" }, 400);
     }
+    const expectedRevision = body.expectedRevision;
     const { data, error } = await auth.supabase.rpc("save_business_cache_settings", {
-      p_interval_minutes: body.intervalMinutes, p_expected_revision: body.expectedRevision,
+      p_interval_minutes: body.intervalMinutes, p_expected_revision: expectedRevision,
     });
     if (error?.code === "40001") return reply({ error: "มีผู้แก้ไขค่ากลางแล้ว กรุณาปิดและเปิดหน้าตั้งค่าใหม่" }, 409);
     if (error?.code === "42501") return reply({ error: "เฉพาะ superadmin เท่านั้นที่ตั้งรอบตรวจได้" }, 403);
-    if (error || !isBusinessCacheSettings(data) || data.intervalMinutes !== body.intervalMinutes) {
+    // SQL leaves the revision in place for a no-op and increments it once for a change.
+    if (error || !isBusinessCacheSettings(data) || data.intervalMinutes !== body.intervalMinutes
+      || (data.revision !== expectedRevision && data.revision !== expectedRevision + 1)) {
       return reply({ error: "บันทึกรอบตรวจแคชไม่สำเร็จ กรุณาเปิดตรวจค่าล่าสุดอีกครั้ง" }, 503);
     }
     return reply(data);

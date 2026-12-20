@@ -40,6 +40,40 @@ const post = (value: unknown) => new Request("https://example.test/api/lanflow/r
   method: "POST", body: JSON.stringify(value), headers: { "Content-Type": "application/json" },
 });
 
+for (const [label, file] of [
+  ["central queue", "src/app/api/lanflow/rubber-bills/queue/route.ts"],
+  ["direct sync", "src/app/api/lanflow/rubber-bills/route.ts"],
+] as const) {
+  test(`${label} stops an invalid marked kip payment before issuing an RPC`, async () => {
+    const api = route(accepted, null, true, async () => false, accepted, file);
+    const payment = { kind: "bill", mode: "kip", rate: 700, rateRevision: 1, baht: 0,
+      kip: 3500000, kipBeforeRounding: 3499300, roundingDifference: 700, kipRoundingStep: 5000 };
+    for (const patch of [
+      { kip: 3499500, roundingDifference: 200 },
+      { kip: 3495000, roundingDifference: -4300 },
+      { kipBeforeRounding: 3499200, roundingDifference: 800 },
+      { rateRevision: undefined },
+    ]) {
+      const response = await api.POST(post({ ...payload, netTotal: 4999, currencyPayment: { ...payment, ...patch } }));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ status: "failed", errorCode: "PURCHASE_PAYMENT_REJECTED",
+        commandId, clientTempId: "local", operation: "create" });
+    }
+    expect(api.calls()).toBe(0);
+  });
+}
+
+test("the queue admits both current and legacy kip payments with their original amounts", async () => {
+  for (const [kip, step] of [[3500000, 5000], [3499500, undefined]] as const) {
+    const api = route(accepted);
+    const currencyPayment = { kind: "bill", mode: "kip", rate: 700, rateRevision: 1, baht: 0,
+      kip, kipBeforeRounding: 3499300, roundingDifference: kip - 3499300,
+      ...(step === undefined ? {} : { kipRoundingStep: step }) };
+    expect((await api.POST(post({ ...payload, netTotal: 4999, currencyPayment }))).status).toBe(202);
+    expect(api.args).toEqual([{ payload: expect.objectContaining({ currencyPayment }) }]);
+  }
+});
+
 for (const [reason, status] of [["FSC_SETTINGS_CHANGED", 409], ["FSC_SNAPSHOT_IMMUTABLE", 409], ["FSC_PRICE_INVALID", 400], ["FSC_DOCUMENTS_INVALID", 400], ["FSC_FORBIDDEN", 403]] as const) {
   test(`FSC admission rejection ${reason} identifies a permanent business failure`, async () => {
     const response = await route(null, { code: "P0001", message: reason }).POST(post(payload));

@@ -15,6 +15,17 @@ test("formats and parses WEX wall-clock times in Asia/Bangkok", () => {
   expect(bangkokDateTimeInputToIso("2026-02-30T10:04")).toBeNull();
 });
 
+test("retains original WEX precision only while its input remains unchanged", () => {
+  const original = "2026-09-05T03:04:05.123456Z";
+  expect(bangkokDateTimeInputToIso("2026-09-05T10:04", original)).toBe(original);
+  expect(bangkokDateTimeInputToIso("2026-09-05T10:05", original))
+    .toBe("2026-09-05T03:05:00.000Z");
+  expect(bangkokDateTimeInputToIso("2026-09-05T10:04:10", original))
+    .toBe("2026-09-05T03:04:10.000Z");
+  expect(bangkokDateTimeInputToIso("", original)).toBeNull();
+  expect(bangkokDateTimeInputToIso("2026-02-30T10:04", original)).toBeNull();
+});
+
 test("defaults a new truck inbound time to two hours before modal open", () => {
   expect(initialWexTruckInboundAt(new Date("2026-09-05T07:37:42.000Z")))
     .toBe("2026-09-05T12:37");

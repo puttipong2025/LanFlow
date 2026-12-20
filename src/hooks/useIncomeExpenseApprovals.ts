@@ -397,7 +397,7 @@ export function useIncomeExpenseApprovals(options: {
     if (!response.ok) {
       throw new Error(data.errorMessage || data.error || "ตรวจสอบคำขออนุมัติไม่สำเร็จ");
     }
-    if (!isApprovalRequestResult(data) || data.status === "failed") {
+    if (!isApprovalRequestResult(data) || (data.status !== "pending" && data.status !== "no_approval")) {
       throw new Error("ยังยืนยันผลคำขออนุมัติไม่ได้ กรุณาโหลดรายการล่าสุดก่อนบันทึกอีกครั้ง");
     }
 

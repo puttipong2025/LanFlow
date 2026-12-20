@@ -1,4 +1,4 @@
-import { requestPurchaseProduct } from "@/lib/purchase-product";
+import { isPurchasePayloadProduct, requestPurchaseProduct, type PurchaseProduct } from "@/lib/purchase-product";
 import { NextRequest, NextResponse } from "next/server";
 import { isoTimestampMicros, isPostgresText } from "@/lib/validation/primitives";
 import { isPendingRubberApprovalIdentity } from "@/lib/rubber-bills/approval";
@@ -151,12 +151,14 @@ function hasExpectedDocumentStatus(value: Record<string, unknown>, documentStatu
 function isFeedRow(
   value: unknown,
   expectedLocationId: string,
+  product: PurchaseProduct,
   mode: string,
   documentStatus: string,
 ) {
   if (!isJsonObject(value)
       || !isUuid(value.id)
       || value.location_id !== expectedLocationId
+      || !isPurchasePayloadProduct(value.product_type, product)
       || value.record_status !== "active"
       || !isIsoTimestamp(value.operational_sort_at)
       || RETIRED_APPROVAL_FIELDS.some((field) => (
@@ -222,6 +224,7 @@ function hasExpectedFeedOrder(rows: Array<Record<string, unknown>>, mode: string
 function isFeedPayload(
   value: unknown,
   expectedLocationId: string,
+  product: PurchaseProduct,
   mode: string,
   documentStatus: string,
   cursor: Cursor | null,
@@ -230,7 +233,7 @@ function isFeedPayload(
   if (!isJsonObject(value)
       || !Array.isArray(value.rows)
       || value.rows.length > pageSize
-      || !value.rows.every((row) => isFeedRow(row, expectedLocationId, mode, documentStatus))
+      || !value.rows.every((row) => isFeedRow(row, expectedLocationId, product, mode, documentStatus))
       || !hasExpectedFeedOrder(value.rows, mode, cursor)
       || typeof value.hasMore !== "boolean") {
     return false;
@@ -348,7 +351,7 @@ async function getFeed(request: NextRequest) {
     return NextResponse.json({ error: "โหลดรายการบิลยางไม่สำเร็จ" }, { status: 500 });
   }
 
-  if (!isFeedPayload(data, locationId, mode, documentStatus, cursor, limit)) {
+  if (!isFeedPayload(data, locationId, productType, mode, documentStatus, cursor, limit)) {
     return NextResponse.json(
       { error: "ระบบไม่ตอบกลับรายการบิลยางตามรูปแบบที่กำหนด" },
       { status: 500 },

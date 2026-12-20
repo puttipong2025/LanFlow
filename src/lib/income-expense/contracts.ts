@@ -376,9 +376,11 @@ export function isApprovalRequestResult(value: unknown) {
   if (value.status === "pending") {
     return isUuid(value.requestId)
       && (value.requestStatus === undefined || value.requestStatus === "pending")
-      && isApprovalReasons(value.matchedReasons);
+      // The database can acknowledge an existing pending request without repeating its reasons.
+      && (isApprovalReasons(value.matchedReasons)
+        || (value.requestStatus === "pending" && value.matchedReasons === undefined));
   }
-  return value.status === "failed" && isNonBlankString(value.errorMessage);
+  return (value.status === "failed" || value.status === "conflict") && isNonBlankString(value.errorMessage);
 }
 
 export function isValidApprovalComment(value: unknown) {
@@ -390,14 +392,12 @@ export function isValidApprovalComment(value: unknown) {
   );
 }
 
-export function isApprovalDecisionResult(value: unknown, requestId: string) {
+export function isApprovalDecisionResult(value: unknown, requestId: string, decision: "approved" | "rejected") {
   if (!isJsonObject(value) || value.requestId !== requestId) return false;
-  if (value.status === "approved") return isUuid(value.incomeExpenseId);
-  if (value.status === "rejected") return true;
   if (value.status === "conflict" || value.status === "failed") {
     return isNonBlankString(value.errorMessage);
   }
-  return false;
+  return value.status === decision && (decision === "rejected" || isUuid(value.incomeExpenseId));
 }
 
 function numeric(value: unknown) {

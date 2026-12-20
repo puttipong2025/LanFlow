@@ -4,9 +4,9 @@ import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { isIncomeExpenseSubmission, publicIncomeExpenseErrorMessage } from "@/lib/income-expense/contracts";
 import { confirmedIncomeExpenseBackgroundOutcome, isIncomeExpenseBackgroundCommand } from "@/lib/income-expense/background-command";
 import type { SyncEvent } from "@/lib/idb-queue";
-import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
+import { cashCountSyncLockResponse } from "@/lib/server/cash-count-lock-response";
+import { isUuid } from "@/lib/validation/primitives";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const headers = { "Cache-Control": "private, no-store" };
 const unavailable = () => NextResponse.json({ errorMessage: "ยังยืนยันผลรับจ่ายไม่ได้" }, { status: 503, headers });
 
@@ -17,7 +17,7 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams;
     const serverId = (params.get("serverId") ?? "").toLowerCase();
     const locationId = (params.get("locationId") ?? "").toLowerCase();
-    if (!UUID.test(serverId) || !UUID.test(locationId)) return NextResponse.json({}, { status: 400, headers });
+    if (!isUuid(serverId) || !isUuid(locationId)) return NextResponse.json({}, { status: 400, headers });
     const { data, error } = await auth.supabase.rpc("income_expense_background_context", { p_server_id: serverId, p_location_id: locationId });
     if (error) return unavailable();
     if (data?.status === "forbidden") return NextResponse.json({}, { status: 403, headers });
@@ -47,11 +47,12 @@ export async function POST(request: Request) {
       locationId: payload.locationId, operation: payload.operation, serverId: payload.expectedServerId, payload } as SyncEvent;
     if (!isIncomeExpenseBackgroundCommand(event)) return NextResponse.json({}, { status: 400, headers });
     const { data, error } = await auth.supabase.rpc("sync_income_expense_background", { payload });
-    const locked = cashCountLockResponse(error?.message ?? data?.errorMessage);
+    const isFailure = data?.status === "failed" || data?.status === "conflict";
+    const locked = cashCountSyncLockResponse(error?.message ?? (isFailure ? data.errorMessage : null));
     if (locked) return locked;
     if (error) return unavailable();
     if (confirmedIncomeExpenseBackgroundOutcome(event, data)) return NextResponse.json(data, { headers });
-    if (data?.status === "failed" || data?.status === "conflict") return NextResponse.json({
+    if (isFailure) return NextResponse.json({
       errorMessage: publicIncomeExpenseErrorMessage(data.errorMessage, "บันทึกรายการไม่สำเร็จ"),
     }, { status: 400, headers });
     return unavailable();

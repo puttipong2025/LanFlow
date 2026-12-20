@@ -2,6 +2,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import type { AcidStockBalance, AcidStockMovement } from "@/types";
 import { STOCK_ENTRY_APPROVAL_REQUESTS_KEY } from "@/hooks/useStockEntryApprovals";
 import { ApiResponseError, authFetch } from "@/lib/auth-fetch";
+import { parseSyncedStockResult } from "@/lib/stock-command-result";
+import { isJsonObject } from "@/lib/validation/primitives";
 
 const QUERY_KEY = "stock";
 const PAGE_SIZE = 50;
@@ -27,11 +29,16 @@ async function postStock(payload: Record<string, unknown>) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const data = await response.json().catch(() => ({}));
+  const data: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiResponseError(response.status, data.errorMessage || data.error || "บันทึกสต็อกไม่สำเร็จ");
+    const message = isJsonObject(data)
+      ? [data.errorMessage, data.error].find((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : undefined;
+    throw new ApiResponseError(response.status, message ?? "บันทึกสต็อกไม่สำเร็จ");
   }
-  return data;
+  const confirmed = parseSyncedStockResult(data, payload);
+  if (!confirmed) throw new ApiResponseError(503, "ยังยืนยันผลการบันทึกสต็อกไม่ได้ กรุณาลองส่งคำสั่งเดิมอีกครั้ง");
+  return confirmed;
 }
 
 function makeRequestKey(prefix: string) {

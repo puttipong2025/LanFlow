@@ -1,70 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSystemManager } from "@/lib/server/auth";
-import { isJsonObject } from "@/lib/server/management-route-error";
-
-type StockProductDecisionRpcResponse = {
-  status?: string;
-  errorMessage?: string;
-};
+import { isJsonObject, isUuid } from "@/lib/validation/primitives";
+import { stockApprovalFailure, stockApprovalResultResponse } from "@/lib/server/stock-approval-response";
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  { params }: { params: Promise<{ id: string }> },
 ) {
-  const adminCheck = await requireSystemManager(request);
-  if (!adminCheck.ok) return adminCheck.response;
-
-  const { id } = await params;
-  let body: unknown;
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ status: "failed", errorMessage: "Invalid request body" }, { status: 400 });
-  }
-  if (!isJsonObject(body)) {
-    return NextResponse.json({ status: "failed", errorMessage: "Invalid request body" }, { status: 400 });
-  }
-  const decision = body.decision;
-
-  try {
-    if (!id) {
-      return NextResponse.json({ status: "failed", errorMessage: "Missing request ID" }, { status: 400 });
+    const authCheck = await requireSystemManager(request);
+    if (!authCheck.ok) return authCheck.response;
+    const { id } = await params;
+    if (!isUuid(id)) {
+      return NextResponse.json({ status: "failed", errorMessage: "รหัสคำขอไม่ถูกต้อง" }, { status: 400 });
     }
-
+    const body: unknown = await request.json().catch(() => null);
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ status: "failed", errorMessage: "Invalid request body" }, { status: 400 });
+    }
+    const decision = body.decision;
     if (decision !== "approved" && decision !== "rejected") {
       return NextResponse.json({ status: "failed", errorMessage: "Invalid decision" }, { status: 400 });
     }
-
-    const { data, error } = await adminCheck.supabase.rpc(
-      "decide_stock_product_approval_request",
-      {
-        p_request_id: id,
-        p_decision: decision,
-        p_comment: typeof body.comment === "string" ? body.comment : null,
-      }
-    );
-
-    if (error) {
-      console.error("RPC decide_stock_product_approval_request error:", error);
-      return NextResponse.json({ status: "failed", errorMessage: error.message }, { status: 500 });
-    }
-
-    const result = (data || {}) as StockProductDecisionRpcResponse;
-    if (result.status === "approved" || result.status === "rejected") {
-      return NextResponse.json(result, { status: 200 });
-    }
-
-    if (result.status === "failed") {
-      return NextResponse.json(result, { status: 400 });
-    }
-
-    return NextResponse.json(
-      { status: "failed", errorMessage: `Unexpected RPC status: ${String(result.status)}` },
-      { status: 500 }
-    );
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Unknown error";
-    console.error("Decide stock product approval request API error:", message);
-    return NextResponse.json({ status: "failed", errorMessage: message }, { status: 500 });
+    const requestId = id.toLowerCase();
+    const { data, error } = await authCheck.supabase.rpc("decide_stock_product_approval_request", {
+      p_request_id: requestId,
+      p_decision: decision,
+      p_comment: typeof body.comment === "string" ? body.comment : null,
+    });
+    return error ? stockApprovalFailure(error) : stockApprovalResultResponse(data, decision, requestId);
+  } catch (error) {
+    return stockApprovalFailure(error);
   }
 }
