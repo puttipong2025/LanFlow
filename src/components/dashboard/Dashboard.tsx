@@ -43,7 +43,7 @@ function formatOccurredAt(value: string) {
 }
 
 function formatCashAmount(value: number, currency: "บาท" | "กีบ") {
-  return `(${currency}) ${value.toLocaleString("th-TH", { maximumFractionDigits: 0 })}`;
+  return `${currency === "บาท" ? "฿" : "₭"} ${value.toLocaleString("th-TH", { maximumFractionDigits: 0 })}`;
 }
 
 function pricePerKg(value: number | null) {
