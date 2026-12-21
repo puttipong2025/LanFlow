@@ -516,10 +516,19 @@ export function Dashboard({
           >
             {formatCashAmount(summary.netCashFlow, "บาท")}
           </p>
-          {(selectedLocation.kipSettings?.visible || summary.netCashFlowKip) ? <p className={cn("mt-2 text-pretty text-2xl font-bold tabular-nums", (summary.netCashFlowKip ?? 0) < 0 ? "text-danger" : "text-leaf")}>{formatCashAmount(summary.netCashFlowKip ?? 0, "กีบ")}</p> : null}
           <p className="mt-1 text-pretty text-sm text-ink/60">
             วันนี้ · รับ {formatCashAmount(summary.cashToday.income, "บาท")} · จ่ายจริง {formatCashAmount(summary.cashToday.expense, "บาท")} · สุทธิ {formatCashAmount(summary.cashToday.net, "บาท")}
           </p>
+          {(selectedLocation.kipSettings?.visible || summary.netCashFlowKip) ? (
+            <>
+              <p className={cn("mt-4 text-pretty text-3xl font-bold tabular-nums", (summary.netCashFlowKip ?? 0) < 0 ? "text-danger" : "text-leaf")}>
+                {formatCashAmount(summary.netCashFlowKip ?? 0, "กีบ")}
+              </p>
+              <p className="mt-1 text-pretty text-sm text-ink/60">
+                วันนี้ · รับ {formatCashAmount(summary.cashTodayKip?.income ?? 0, "กีบ")} · จ่ายจริง {formatCashAmount(summary.cashTodayKip?.expense ?? 0, "กีบ")} · สุทธิ {formatCashAmount(summary.cashTodayKip?.net ?? 0, "กีบ")}
+              </p>
+            </>
+          ) : null}
         </section>
 
         {showRubber && <ProductOverviewCard key={`${selectedLocation.id}:rubber:${showsPurchaseProduct(selectedLocation, "rubber")}`} title="ภาพรวมบิลยาง" hidden={!showsPurchaseProduct(selectedLocation, "rubber")} className="xl:col-span-2">
