@@ -22,6 +22,7 @@ import { cn } from "@/lib/cn";
 import { dashboardStatusLabel } from "@/lib/dashboard-freshness";
 import { HistoryPagination } from "./HistoryPagination";
 import { CassavaDashboardSummary } from "./CassavaDashboardSummary";
+import { ProductOverviewCard } from "./ProductOverviewCard";
 import { canInspectPurchaseProduct, showsPurchaseProduct } from "@/lib/lanflow/purchase-ui";
 import { ApprovalOperationBadge } from "@/components/income-expense/ApprovalOperationBadge";
 
@@ -99,8 +100,7 @@ function TrendMetricCard({
 function PurchaseTrends({ data, label, hidden }: {
   data: DashboardSummary["cassava"]; label: string; hidden: boolean;
 }) {
-  return <section className="mt-3 min-w-0" aria-label={`แนวโน้ม${label}`}>
-    <h3 className="text-balance font-bold">{label} {hidden && <span className="text-xs font-normal text-ink/55">ซ่อนในสาขา</span>}</h3>
+  return <ProductOverviewCard title={`แนวโน้ม${label}`} hidden={hidden} variant="plain">
     {!data ? <p role="status" className="mt-2 text-pretty text-sm text-ink/60">รอผลคำนวณล่าสุด</p>
       : <div className="mt-2 grid items-start gap-3 sm:grid-cols-3">
         <TrendMetricCard label={`ยอดซื้อ${label}เฉลี่ย 7 วัน`} value={formatCurrency(data.purchase7Days.dailyAverage)}
@@ -112,7 +112,7 @@ function PurchaseTrends({ data, label, hidden }: {
           detail={data.waterLoss7Days.percent == null ? "ไม่มีรายการส่งออก" : `${formatNumber(Math.abs(data.waterLoss7Days.percent))}% · ${data.waterLoss7Days.exportCount} เที่ยว`}
           formula="Σ (น้ำหนักต้นทาง − น้ำหนักจริง) 7 วัน" />
       </div>}
-  </section>;
+  </ProductOverviewCard>;
 }
 
 function rowKind(row: DashboardMoneyHistoryRow) {
@@ -522,10 +522,9 @@ export function Dashboard({
           </p>
         </section>
 
-        {showRubber && <section className="rounded-xl border border-mint/80 bg-white p-5 shadow-panel xl:col-span-2">
+        {showRubber && <ProductOverviewCard key={`${selectedLocation.id}:rubber:${showsPurchaseProduct(selectedLocation, "rubber")}`} title="ภาพรวมบิลยาง" hidden={!showsPurchaseProduct(selectedLocation, "rubber")} className="xl:col-span-2">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h2 className="text-balance text-lg font-bold text-ink">ภาพรวมบิลยาง {!showsPurchaseProduct(selectedLocation, "rubber") && <span className="text-xs font-normal">ซ่อนในสาขา</span>}</h2>
               <p className="mt-1 text-pretty text-sm text-ink/55">
                 ยอดสะสมรวมยางรับเข้าและไม่รวมรายการที่ส่งออกแล้ว · วันนี้นับเฉพาะบิลซื้อจากลูกค้า
               </p>
@@ -602,11 +601,11 @@ export function Dashboard({
               </p>
             </div>
           </div>
-        </section>}
+        </ProductOverviewCard>}
       </div>
 
-      {showCassava && <CassavaDashboardSummary data={summary.cassava} hidden={!showsPurchaseProduct(selectedLocation, "cassava")} />}
-      {showDriedCassava && <CassavaDashboardSummary product="dried_cassava" data={summary.dried_cassava} hidden={!showsPurchaseProduct(selectedLocation, "dried_cassava")} />}
+      {showCassava && <CassavaDashboardSummary key={`${selectedLocation.id}:cassava:${showsPurchaseProduct(selectedLocation, "cassava")}`} data={summary.cassava} hidden={!showsPurchaseProduct(selectedLocation, "cassava")} />}
+      {showDriedCassava && <CassavaDashboardSummary key={`${selectedLocation.id}:dried_cassava:${showsPurchaseProduct(selectedLocation, "dried_cassava")}`} product="dried_cassava" data={summary.dried_cassava} hidden={!showsPurchaseProduct(selectedLocation, "dried_cassava")} />}
       <section aria-labelledby="dashboard-trends-heading">
         <div>
           <h2
@@ -620,9 +619,9 @@ export function Dashboard({
           </p>
         </div>
 
-        {showRubber && <PurchaseTrends data={summary} label="ยาง" hidden={!showsPurchaseProduct(selectedLocation, "rubber")} />}
-        {showCassava && <PurchaseTrends data={summary.cassava} label="หัวมัน" hidden={!showsPurchaseProduct(selectedLocation, "cassava")} />}
-        {showDriedCassava && <PurchaseTrends data={summary.dried_cassava} label="มันแห้ง" hidden={!showsPurchaseProduct(selectedLocation, "dried_cassava")} />}
+        {showRubber && <PurchaseTrends key={`${selectedLocation.id}:rubber:${showsPurchaseProduct(selectedLocation, "rubber")}`} data={summary} label="ยาง" hidden={!showsPurchaseProduct(selectedLocation, "rubber")} />}
+        {showCassava && <PurchaseTrends key={`${selectedLocation.id}:cassava:${showsPurchaseProduct(selectedLocation, "cassava")}`} data={summary.cassava} label="หัวมัน" hidden={!showsPurchaseProduct(selectedLocation, "cassava")} />}
+        {showDriedCassava && <PurchaseTrends key={`${selectedLocation.id}:dried_cassava:${showsPurchaseProduct(selectedLocation, "dried_cassava")}`} data={summary.dried_cassava} label="มันแห้ง" hidden={!showsPurchaseProduct(selectedLocation, "dried_cassava")} />}
         <div className="mt-3 grid items-stretch gap-3 sm:grid-cols-2">
           <TrendMetricCard
             label="ภาระดำเนินงานต่อยอดซื้อสะสม"
