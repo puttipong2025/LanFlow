@@ -160,7 +160,10 @@ Deno.serve(async (request) => {
   }
 
   const requestedVersion = queued?.requestedVersion;
-  if (!version(requestedVersion)) {
+  if (!version(requestedVersion) || queued.sourceVersion !== requestedVersion
+    || (queued.status !== "queued" && queued.status !== "running")
+    || !Number.isSafeInteger(queued.snapshotVersion) || queued.snapshotVersion < 0
+    || queued.snapshotVersion >= requestedVersion) {
     return jsonResponse({ error: "refresh_unavailable" }, 503);
   }
 

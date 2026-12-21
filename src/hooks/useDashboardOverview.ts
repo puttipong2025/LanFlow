@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { assertApiResponse, authFetch } from "@/lib/auth-fetch";
+import { ApiResponseError, assertApiResponse, authFetch } from "@/lib/auth-fetch";
 import { dashboardPollInterval } from "@/lib/dashboard-freshness";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
 import type {
@@ -11,8 +11,17 @@ import type {
   DashboardSnapshot,
 } from "@/types/dashboard";
 
-export const DASHBOARD_SNAPSHOT_QUERY_KEY = "dashboardSnapshot";
-export const DASHBOARD_MONEY_HISTORY_QUERY_KEY = "dashboardMoneyHistory";
+function accessDenied(error: unknown) {
+  return error instanceof ApiResponseError && (error.status === 401 || error.status === 403);
+}
+
+function canRetryDashboardRead(error: unknown) {
+  return !accessDenied(error) && !(error instanceof ApiResponseError && error.status === 400);
+}
+
+function retryDashboardRead(failures: number, error: Error) {
+  return failures < 1 && canRetryDashboardRead(error);
+}
 
 export function useDashboardBranchSummaries(
   ownerUserId: string,
@@ -22,17 +31,21 @@ export function useDashboardBranchSummaries(
   return useQuery({
     queryKey: [...moneyFlowQueryKeys.dashboardBranchSummaries(), ownerUserId],
     enabled: Boolean(ownerUserId) && online && options.autoFetch !== false,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ client, queryKey, signal }) => {
       const response = await authFetch(
         "/api/lanflow/dashboard/branch-summaries",
         { cache: "no-store", signal },
       );
+      // A later outage must not bring back balances from before access was revoked.
+      if (!signal.aborted && (response.status === 401 || response.status === 403)) {
+        client.setQueryData<DashboardBranchSummary[]>(queryKey, []);
+      }
       await assertApiResponse(response);
       return response.json() as Promise<DashboardBranchSummary[]>;
     },
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnReconnect: "always",
-    retry: 1,
+    retry: retryDashboardRead,
   });
 }
 
@@ -42,7 +55,7 @@ export function useDashboardSnapshot(
   requestedVersion: number | null = null,
 ) {
   return useQuery({
-    queryKey: [DASHBOARD_SNAPSHOT_QUERY_KEY, locationId],
+    queryKey: moneyFlowQueryKeys.dashboardSnapshot(locationId),
     enabled: Boolean(locationId) && online,
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ locationId });
@@ -53,8 +66,13 @@ export function useDashboardSnapshot(
       await assertApiResponse(response);
       return response.json() as Promise<DashboardSnapshot>;
     },
-    refetchInterval: (query) => dashboardPollInterval(query.state.data, requestedVersion),
-    retry: 1,
+    refetchInterval: ({ state }) => {
+      if (!canRetryDashboardRead(state.error)) return false;
+      if (state.error && !state.data) return 30_000;
+      const interval = dashboardPollInterval(state.data, requestedVersion);
+      return state.error && interval !== false ? Math.max(5_000, interval) : interval;
+    },
+    retry: retryDashboardRead,
   });
 }
 
@@ -67,8 +85,7 @@ export function useDashboardMoneyHistory(
 ) {
   return useQuery({
     queryKey: [
-      DASHBOARD_MONEY_HISTORY_QUERY_KEY,
-      locationId,
+      ...moneyFlowQueryKeys.dashboardMoneyHistory(locationId),
       eventDate,
       action,
       page,
@@ -92,6 +109,6 @@ export function useDashboardMoneyHistory(
       previousQuery?.queryKey[3] === action
         ? previousData
         : undefined,
-    retry: 1,
+    retry: retryDashboardRead,
   });
 }

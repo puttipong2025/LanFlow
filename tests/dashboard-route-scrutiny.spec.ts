@@ -11,6 +11,8 @@ const snapshot = { status: "dirty", sourceVersion: 1, snapshotVersion: 0,
   summary: null, calculatedAt: null, manualRequestedAt: null, lastError: null };
 const thresholds = { locationId: id, purchaseAverageMin: null, netCashMin: 30000,
   stockItems: [], updatedAt: null, updatedByName: null };
+const locations = [{ id, name: "A" }, { id: other, name: "B" }];
+const completeSaveReceipt = { settings, thresholds, locations, snapshot };
 const input = { locationId: id, intervalMinutes: 10, purchaseAverageMin: null,
   netCashMin: 30000, stockItems: [] };
 
@@ -20,23 +22,23 @@ function fixture(options: { throws?: boolean; authThrows?: boolean; denied?: boo
     calls.push({ name, args });
     if (options.throws) throw new Error("private transport diagnostic");
     if (options.error) return { data: null, error: options.error };
-    const data = name === "save_dashboard_manager_config" && Object.hasOwn(options, "saveData") ? options.saveData
+    const data = name === "save_dashboard_manager_config_with_snapshot" && Object.hasOwn(options, "saveData") ? options.saveData
       : Object.hasOwn(options, "data") ? options.data
       : name === "get_dashboard_refresh_settings" ? settings
         : name === "save_dashboard_refresh_interval" ? { ...settings, intervalMinutes: args?.p_interval_minutes }
         : name === "get_dashboard_alert_thresholds" ? { ...thresholds, locationId: args?.p_location_id }
-          : name === "save_dashboard_manager_config" ? { settings, thresholds } : snapshot;
+          : name === "save_dashboard_manager_config_with_snapshot" ? completeSaveReceipt : snapshot;
     return { data, error: null };
   };
   const query = { select() { return query; }, eq() { return query; },
-    order: async () => ({ data: [{ id, name: "A" }, { id: other, name: "B" }], error: null }) };
+    order: async () => ({ data: locations, error: null }) };
   const auth = async () => {
     if (options.authThrows) throw new Error("private auth diagnostic");
     if (options.denied) return { ok: false, response: Response.json({ error: "denied" }, { status: 403 }) };
     return { ok: true, auth: { locationIds: [id] }, supabase: {
       rpc, from: () => query, functions: { invoke: async () => {
         if (options.throws) throw new Error("private transport diagnostic");
-        return { data: Object.hasOwn(options, "data") ? options.data : { ...snapshot, requestedVersion: 1 }, error: options.error ?? null };
+        return { data: Object.hasOwn(options, "data") ? options.data : { ...snapshot, status: "queued", requestedVersion: 1 }, error: options.error ?? null };
       } },
     } };
   };
@@ -69,7 +71,7 @@ test("control: nullable thresholds are valid reads and refresh accepts a version
 test("saving only an interval preserves a disabled purchase threshold", async () => {
   const f = fixture();
   expect((await f.config.PUT(request("PUT"))).status).toBe(200);
-  expect(f.calls.find(c => c.name === "save_dashboard_manager_config")?.args?.p_purchase_average_min).toBeNull();
+  expect(f.calls.find(c => c.name === "save_dashboard_manager_config_with_snapshot")?.args?.p_purchase_average_min).toBeNull();
 });
 
 test("a save reads the body branch even without a query or with another query branch", async () => {
@@ -141,6 +143,21 @@ test("snapshot controls preserve initial loading and complete successful calcula
   }
 });
 
+test("snapshot validates paired kip totals and ready versions while accepting legacy data", async () => {
+  const summary = dashboardSummaryFixture(123);
+  const ready = { ...snapshot, status: "ready", snapshotVersion: 1, calculatedAt: settings.updatedAt, summary };
+  const cashTodayKip = { income: 0, expense: 500, net: -500 };
+  const current = { ...summary, netCashFlowKip: -500, cashTodayKip };
+  for (const data of [ready, { ...ready, summary: current }, { ...ready, status: "dirty", sourceVersion: 2 }]) {
+    expect((await fixture({ data }).snapshots.GET(request())).status).toBe(200);
+  }
+  for (const patch of [{ sourceVersion: 2 }, { calculatedAt: null }, { isOverdue: true },
+    { summary: { ...summary, cashTodayKip } }, { summary: { ...summary, netCashFlowKip: 0 } },
+    { summary: { ...current, netCashFlowKip: "500" } }, { summary: { ...current, cashTodayKip: { net: 0 } } }]) {
+    expect.soft((await fixture({ data: { ...ready, ...patch } }).snapshots.GET(request())).status, JSON.stringify(patch)).toBe(503);
+  }
+});
+
 test("incomplete snapshots fail closed rather than stop client polling with success", async () => {
   for (const data of [null, {}, [], { ...snapshot, status: ["dirty"] },
     { ...snapshot, sourceVersion: "1" }, { ...snapshot, snapshotVersion: 2 },
@@ -184,8 +201,60 @@ test("a missing save receipt cannot be hidden by a later successful read", async
   for (const saveData of [null, {}, { settings, thresholds: null }]) {
     const f = fixture({ saveData });
     expect((await f.config.PUT(request("PUT"))).status).toBe(503);
-    expect(f.calls.map(c => c.name)).toEqual(["save_dashboard_manager_config"]);
+    expect(f.calls.map(c => c.name)).toEqual(["save_dashboard_manager_config_with_snapshot"]);
   }
+});
+
+test("config returns the committed interval and thresholds even if a second manager has since edited them", async () => {
+  const saved = { ...completeSaveReceipt, settings: { ...settings, intervalMinutes: 20 }, thresholds: { ...thresholds, netCashMin: 12000 } };
+  const f = fixture({ saveData: saved });
+  const response = await f.config.PUT(request("PUT", { ...input, intervalMinutes: 20, netCashMin: 12000 }));
+  expect(response.status).toBe(200);
+  expect.soft(await response.json()).toMatchObject({ ...saved.settings, thresholds: saved.thresholds, snapshot });
+  expect(f.calls.map(c => c.name)).toEqual(["save_dashboard_manager_config_with_snapshot"]);
+});
+
+test("config acknowledges a complete committed receipt without a second read", async () => {
+  const committed = { settings, thresholds, snapshot, locations: [{ id, name: "A" }] };
+  const f = fixture({ saveData: committed, data: null });
+  const response = await f.config.PUT(request("PUT"));
+  expect.soft(response.status).toBe(200);
+  expect.soft(await response.json()).toEqual({ ...settings, thresholds, snapshot, locations: committed.locations });
+  expect(f.calls.map(c => c.name)).toHaveLength(1);
+});
+
+test("a valid-looking receipt for other values cannot acknowledge an interval or threshold save", async () => {
+  const changed = { ...settings, intervalMinutes: 30 };
+  expect.soft((await fixture({ data: changed }).interval.PUT(request("PUT"))).status).toBe(503);
+  for (const saveData of [
+    { ...completeSaveReceipt, settings: changed },
+    { ...completeSaveReceipt, thresholds: { ...thresholds, netCashMin: 40000 } },
+    { ...completeSaveReceipt, thresholds: { ...thresholds, purchaseAverageMin: 0 } },
+  ]) {
+    const f = fixture({ saveData });
+    expect.soft((await f.config.PUT(request("PUT"))).status).toBe(503);
+  }
+  const productId = "717a0000-0000-4000-8000-000000000001";
+  const item = { productId, name: "A", unit: "kg", minimumBalance: null };
+  const body = { ...input, stockItems: [{ productId: productId.toUpperCase(), minimumBalance: null }] };
+  for (const [stockItems, status] of [[[item], 200], [[], 503], [[{ ...item, minimumBalance: 0 }], 503]] as const) {
+    const f = fixture({ saveData: { ...completeSaveReceipt, thresholds: { ...thresholds, stockItems } } });
+    expect.soft((await f.config.PUT(request("PUT", body))).status).toBe(status);
+  }
+});
+
+test("config distinguishes changed access and inactive records from a database outage", async () => {
+  for (const [message, status] of [
+    ["ไม่มีสิทธิ์จัดการ Dashboard", 403], ["ไม่พบสาขาที่เปิดใช้งาน", 400], ["private diagnostic", 503],
+  ] as const) {
+    const f = fixture({ error: { code: "P0001", message } });
+    const response = await f.config.GET(request());
+    expect.soft(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.text()).not.toContain("private");
+  }
+  const f = fixture({ error: { code: "P0001", message: "ไม่พบสินค้าที่เปิดใช้งาน" } });
+  expect((await f.config.PUT(request("PUT", { ...input, stockItems: [{ productId: other, minimumBalance: 10 }] }))).status).toBe(400);
 });
 
 function findElement(node: ReactNode, type: string, label?: string): ReactElement<{
@@ -295,6 +364,27 @@ test("the interval control never submits branch thresholds loaded before another
     { name: "save_dashboard_refresh_interval", args: { p_interval_minutes: 20 } },
   ]);
   expect(findElement(render(), "input")?.props.value).toBe(20);
+});
+
+test("an interval save finishing after manager access was lost cannot replace newly loaded settings", async () => {
+  let finish!: (response: Response) => void;
+  let savedMinutes = 10;
+  const options = { configure: true, fetch: async (_path: string, init?: { method?: string }) =>
+    init?.method === "PUT" ? new Promise<Response>(resolve => { finish = resolve; }) : Response.json({ intervalMinutes: savedMinutes }) };
+  const h = dashboardHarness(options);
+  const displayed = () => findElement(h.render(), "input")?.props.value;
+  await expect.poll(displayed).toBe(10);
+  findElement(h.render(), "input")!.props.onChange({ target: { value: "20" } });
+  const saving = findElement(h.render(), "button", "บันทึกรอบ")!.props.onClick();
+  options.configure = false;
+  h.render();
+  savedMinutes = 30;
+  options.configure = true;
+  await expect.poll(displayed).toBe(30);
+  finish(Response.json({ intervalMinutes: 20 }));
+  await saving;
+  expect.soft(displayed()).toBe(30);
+  expect(h.toasts).toEqual([]);
 });
 
 for (const oldStatus of [202, 503]) test(`a late refresh response (${oldStatus}) cannot change the next branch's refresh`, async () => {

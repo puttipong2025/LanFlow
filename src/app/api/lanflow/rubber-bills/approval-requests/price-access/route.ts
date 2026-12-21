@@ -16,7 +16,7 @@ export async function GET(request: NextRequest) {
     const auth = await requireRubberApprover(request);
     if (!auth.ok) return managementAuthFailure(auth.response);
     const ids = request.nextUrl.searchParams.get("ids")?.split(",") ?? [];
-    if (!ids.length || ids.length > 100 || !ids.every(isUuid) || new Set(ids).size !== ids.length)
+    if (!ids.length || ids.length > 100 || !ids.every(isUuid))
       return NextResponse.json({ errorMessage: "รหัสคำขอไม่ถูกต้อง" }, { status: 400, headers });
     const canonical = ids.map(id => id.toLowerCase());
     if (new Set(canonical).size !== ids.length) return NextResponse.json({ errorMessage: "รหัสคำขอซ้ำ" }, { status: 400, headers });

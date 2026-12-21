@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
 import { DEFAULT_FSC_NOTICE } from "../src/lib/rubber-bills/fsc-purchase";
 import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 
 const owner = "ae000000-0000-4000-8000-000000000001";
 const branch = "ae000000-0000-4000-8000-000000000002";
@@ -22,7 +23,7 @@ function route(data: unknown, error: unknown = null, authOk = true,
     "@/lib/server/rubber-queue-immediate": { processRubberQueueImmediately: immediate,
       drainRubberQueueAfterUnlock: async (location: string) => { drained.push(location); } },
     "@/lib/server/auth": { requireAuth: async () => authOk ? { ok: true, auth: { sub: owner },
-      supabase: { rpc: async (name: string, params: unknown) => { names.push(name); args.push(params); calls++; return { data: calls === 1 ? data : typeof refreshed === 'function' ? await refreshed() : refreshed, error }; } } } : { ok: false, response: Response.json({}, { status: 401 }) } },
+      supabase: { rpc: async (name: string, params: unknown) => { names.push(name); args.push(params); calls++; return { data: calls === 1 ? data : typeof refreshed === 'function' ? await refreshed() : refreshed, error, status: error ? 400 : 200 }; } } } : { ok: false, response: Response.json({}, { status: 401 }) } },
   });
   return { ...handlers, calls: () => calls, names, args, tasks, drained };
 }
@@ -173,10 +174,104 @@ test("queue pages and admission acknowledgements bind their product", async () =
   }
 });
 
+for (const queueAction of ["approve", "cancel"]) test(`permission rejection checks earlier admission before ending ${queueAction}`, async () => {
+  const manager = { ...payload, operation: "update", queueAction, targetRequestId: owner, clientTempId: `request:${owner}` };
+  const receipt = { ...accepted, action: queueAction, clientTempId: manager.clientTempId };
+  for (const message of ["PURCHASE_CORRECTION_FORBIDDEN", "FORBIDDEN", "FORBIDDEN: สิทธิ์สาขาเปลี่ยนแล้ว"]) {
+    for (const previous of [null, receipt, { ...receipt, actorUserId: branch }, "unavailable"]) {
+      const api = loadSourceModule<Routes>("src/app/api/lanflow/rubber-bills/queue/route.ts", {
+        "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase: {
+          rpc: async (name: string) => name === "submit_rubber_queue"
+            ? { error: { code: "P0001", message }, status: 400 }
+            : previous === "unavailable" ? { error: { message: "timeout" } } : { data: previous, error: null, status: 200 },
+        } }) },
+        "@/lib/server/rubber-queue-immediate": {},
+      });
+      const response = await api.POST(post(manager));
+      if (previous === null) {
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ commandId, queueAction, clientTempId: manager.clientTempId,
+          targetRequestId: owner, errorCode: "APPROVAL_FORBIDDEN" });
+      } else if (previous === receipt) {
+        expect(response.status).toBe(202);
+        expect(await response.json()).toEqual(receipt);
+      } else expect(response.status).toBe(503);
+    }
+  }
+});
+
+test("permission rejection requires a conclusive receipt lookup before releasing local work", async () => {
+  const manager = { ...payload, operation: "update", queueAction: "approve", targetRequestId: owner, clientTempId: `request:${owner}` };
+  for (const status of [200, 404, 204, "empty", "blank"]) {
+    const { createSupabaseServerTransport } = loadSourceModule<typeof import("../src/lib/supabase/server-fetch")>(
+      "src/lib/supabase/server-fetch.ts", {}, {
+        fetch: async (url: string) => {
+          if (String(url).endsWith("/submit_rubber_queue")) return Response.json({ code: "P0001", message: "FORBIDDEN" }, { status: 400 });
+          if (status === "empty" || status === "blank") return new Response(status === "empty" ? null : "");
+          return status === 200 ? Response.json(null) : new Response(null, { status: Number(status) });
+        },
+      });
+    const supabase = createClient("http://127.0.0.1:54321", "test-key", {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: createSupabaseServerTransport().fetch },
+    });
+    const api = loadSourceModule<Routes>("src/app/api/lanflow/rubber-bills/queue/route.ts", {
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase }) },
+      "@/lib/server/rubber-queue-immediate": {},
+    });
+    const response = await api.POST(post(manager));
+    expect(response.status).toBe(status === 200 ? 403 : 503);
+    const lookup = await api.GET(new Request(`http://local/?locationId=${branch}&commandId=${commandId}`));
+    expect(lookup.status).toBe(status === 200 ? 404 : 503);
+  }
+});
+
+for (const message of ["REQUEST_CHANGED", "APPROVAL_PRICE_LIMIT_EXCEEDED: price changed"]) {
+  test(`only a database rejection can close an approval on ${message}`, async () => {
+    const manager = { ...payload, operation: "update", queueAction: "approve", targetRequestId: owner, clientTempId: `request:${owner}` };
+    for (const kind of ["database", "text", "gateway", "unknown"]) {
+      const supabase = createClient("http://127.0.0.1:54321", "test-key", {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { fetch: async () => kind === "database" ? Response.json({ code: "P0001", message }, { status: 400 })
+          : kind === "text" ? new Response(message)
+          : kind === "gateway" ? Response.json({ code: "P0001", message }, { status: 502 })
+          : Response.json({ message }, { status: 400 }) },
+      });
+      const api = loadSourceModule<Routes>("src/app/api/lanflow/rubber-bills/queue/route.ts", {
+        "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase }) },
+        "@/lib/server/rubber-queue-immediate": {},
+      });
+      const response = await api.POST(post(manager));
+      if (kind === "database") expect(response.status).toBe(message === "REQUEST_CHANGED" ? 409 : 403);
+      else {
+        expect(response.status).toBe(503);
+        expect(await response.json()).not.toHaveProperty("commandId");
+      }
+    }
+  });
+}
+
+test("bearer-authenticated receipt lookups distinguish valid JSON from missing bytes", async () => {
+  let empty = false;
+  const { createSupabaseRequestClient } = loadSourceModule<typeof import("../src/lib/supabase/server")>(
+    "src/lib/supabase/server.ts", {
+      "@/lib/supabase/config": { getSupabaseUrl: () => "http://127.0.0.1:54321", getSupabasePublishableKey: () => "test-key" },
+    }, { fetch: async () => empty ? new Response("") : Response.json(accepted) });
+  const request = new Request(`http://local/?locationId=${branch}&commandId=${commandId}`, { headers: { Authorization: "Bearer test-token" } });
+  const supabase = await createSupabaseRequestClient(request);
+  const api = loadSourceModule<Routes>("src/app/api/lanflow/rubber-bills/queue/route.ts", {
+    "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase }) },
+    "@/lib/server/rubber-queue-immediate": {},
+  });
+  expect(await (await api.GET(request)).json()).toEqual(accepted);
+  empty = true;
+  expect((await api.GET(request)).status).toBe(503);
+});
+
 test("a changed manager request returns an identity-bound admission rejection", async () => {
   const manager = { ...payload, operation: "update", queueAction: "approve",
     targetRequestId: owner, clientTempId: `request:${owner}` };
-  const response = await route(null, { message: "REQUEST_CHANGED" }).POST(post(manager));
+  const response = await route(null, { code: "P0001", message: "REQUEST_CHANGED" }).POST(post(manager));
   expect(response.status).toBe(409);
   expect(await response.json()).toMatchObject({
     errorCode: "REQUEST_CHANGED", commandId, clientTempId: manager.clientTempId,

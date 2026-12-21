@@ -61,7 +61,7 @@ export async function createSupabaseRequestClient(request?: Request) {
   if (bearerToken === null) throw new Error("Invalid authorization header");
   if (bearerToken !== undefined) {
     return createClient(getSupabaseUrl(), getSupabasePublishableKey(), {
-      global: { headers: { Authorization: `Bearer ${bearerToken}`, ...productHeaders } },
+      global: { fetch: createSupabaseServerTransport().fetch, headers: { Authorization: `Bearer ${bearerToken}`, ...productHeaders } },
       auth: {
         autoRefreshToken: false,
         detectSessionInUrl: false,

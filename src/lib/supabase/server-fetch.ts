@@ -25,14 +25,6 @@ async function refresh(url: string, options: RequestInit) {
   return response;
 }
 
-function isRefreshRequest(input: RequestInfo | URL, init?: RequestInit) {
-  const method = init?.method ?? (typeof input !== "string" && "method" in input ? input.method : "GET");
-  if (method.toUpperCase() !== "POST") return false;
-  const url = new URL(typeof input === "string" ? input : "url" in input ? input.url : input.href);
-  return url.pathname.endsWith("/auth/v1/token")
-    && url.searchParams.get("grant_type") === "refresh_token";
-}
-
 async function refreshSession(request: Request, canShare: boolean): Promise<Response> {
   const body = await request.text();
   // Vercel Edge can run fetch in a different realm from the incoming Request.
@@ -71,7 +63,21 @@ export function createSupabaseServerTransport() {
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       // Constructing from a Request transfers its body. Inspect metadata first
       // so ordinary requests reach fetch with their original body untouched.
-      if (!isRefreshRequest(input, init)) return fetch(input, init);
+      const method = init?.method ?? (typeof input !== "string" && "method" in input ? input.method : "GET");
+      if (method.toUpperCase() !== "POST") return fetch(input, init);
+      const url = new URL(typeof input === "string" ? input : "url" in input ? input.url : input.href);
+      const receipt = url.pathname.endsWith("/rest/v1/rpc/get_rubber_queue");
+      if (receipt || url.pathname.endsWith("/rest/v1/rpc/delete_rubber_bill_approval_request")) {
+        const response = await fetch(input, init);
+        // The SDK rewrites an empty 404 as 204, the success response for a void delete.
+        if (response.status === 404) throw new Error("Approval RPC unavailable");
+        // The SDK maps both an empty 200 and JSON null to data:null. Only JSON null proves absence.
+        if (receipt && response.status === 200 && !(await response.clone().text())) throw new Error("Empty queue receipt response");
+        return response;
+      }
+      if (!url.pathname.endsWith("/auth/v1/token") || url.searchParams.get("grant_type") !== "refresh_token") {
+        return fetch(input, init);
+      }
       const request = new Request(input, init);
       const response = await refreshSession(request, !init?.signal && !(input instanceof Request));
       refreshConflict = await isRefreshConflict(response);

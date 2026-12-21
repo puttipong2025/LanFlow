@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { formatNumber } from "@/lib/format";
 import { isJsonObject } from "@/lib/validation/primitives";
+import { approvalReadSignal } from "@/lib/rubber-bills/approval";
 
 type Review = {
   before: { netTotal: number; netWeight: number };
@@ -34,20 +35,24 @@ function isReview(value: unknown): value is Review {
 export function PurchaseCorrectionReview({ requestId, onReady }: { requestId: string; onReady?: (ready: boolean) => void }) {
   const review = useQuery({
     queryKey: ["purchaseCorrectionReview", requestId],
-    queryFn: async (): Promise<Review | null> => {
-      const { data, error } = await createSupabaseBrowserClient().rpc("get_purchase_correction_review", { p_request_id: requestId });
+    refetchOnMount: "always",
+    gcTime: 0,
+    queryFn: async ({ signal }): Promise<Review | null> => {
+      const { data, error } = await createSupabaseBrowserClient().rpc("get_purchase_correction_review", { p_request_id: requestId })
+        .abortSignal(approvalReadSignal(signal));
       if (error) throw new Error(error.message);
       if (data === null) return null;
       if (!isReview(data)) throw new Error("รูปแบบผลกระทบต่อเอกสารไม่ถูกต้อง");
       return data;
     },
   });
+  const ready = review.isSuccess && !review.isFetching && review.data?.cancellationReview?.blockReason === null;
   useEffect(() => {
-    onReady?.(!!review.data?.cancellationReview && !review.isError && !review.isPending);
+    onReady?.(ready);
     return () => onReady?.(false);
-  }, [onReady, review.data, review.isError, review.isPending]);
-  if (review.isPending) return <p role="status" className="text-pretty text-sm text-ink/60">กำลังอ่านผลกระทบต่อเอกสาร</p>;
-  if (review.isError) return <p role="alert" className="text-pretty text-sm text-danger">โหลดผลกระทบไม่สำเร็จ <button type="button" onClick={() => void review.refetch()} className="focus-ring rounded border px-2 py-1">ลองใหม่</button></p>;
+  }, [onReady, ready]);
+  if (review.isPending || review.isFetching) return <p role="status" className="text-pretty text-sm text-ink/60">กำลังอ่านผลกระทบต่อเอกสาร</p>;
+  if (review.isError || (onReady && !review.data?.cancellationReview)) return <p role="alert" className="text-pretty text-sm text-danger">โหลดผลกระทบไม่สำเร็จ <button type="button" onClick={() => void review.refetch()} className="focus-ring rounded border px-2 py-1">ลองใหม่</button></p>;
   if (!review.data) return null;
   const { before, after, reportNumber, inTransfer, exports } = review.data;
   return <div className="space-y-2 rounded-md border border-black/15 p-3 text-sm">

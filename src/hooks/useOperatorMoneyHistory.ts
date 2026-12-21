@@ -10,7 +10,6 @@ export type OperatorHistoryFilters = {
   route: string;
   date: string;
   action: string;
-  cursor: string;
   page?: number;
 };
 

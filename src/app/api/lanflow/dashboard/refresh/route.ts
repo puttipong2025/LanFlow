@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
-import { isJsonObject, isUuid, sameUuid } from "@/lib/validation/primitives";
+import { isJsonObject, isSafePositiveInteger, isUuid, sameUuid } from "@/lib/validation/primitives";
 import { DASHBOARD_HEADERS, dashboardUnavailable } from "@/lib/server/dashboard-response";
 
 import {
@@ -68,8 +68,10 @@ async function requestRefresh(request: NextRequest) {
     }
     return dashboardUnavailable("เริ่มคำนวณ Dashboard ไม่สำเร็จ");
   }
-  if (!isJsonObject(data) || typeof data.requestedVersion !== "number"
-    || !Number.isSafeInteger(data.requestedVersion) || data.requestedVersion < 1) {
+  if (!isJsonObject(data) || !isSafePositiveInteger(data.requestedVersion)
+    || data.sourceVersion !== data.requestedVersion || (data.status !== "queued" && data.status !== "running")
+    || typeof data.snapshotVersion !== "number" || !Number.isSafeInteger(data.snapshotVersion)
+    || data.snapshotVersion < 0 || data.snapshotVersion >= data.requestedVersion) {
     return dashboardUnavailable("ระบบไม่ได้ยืนยันรุ่นข้อมูลที่ต้องคำนวณ");
   }
 

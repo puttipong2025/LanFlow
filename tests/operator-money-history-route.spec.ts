@@ -9,26 +9,29 @@ const payload = {
   actors: [], locations: [], routes: [], rows: [],
   counts: { all: 0, create: 0, update: 0, delete: 0 },
   selectedDate: "2026-10-18", availableFrom: "2026-10-05", availableTo: "2026-10-19",
-  retentionDays: 15, latestAt: null, nextCursor: { at, id },
+  retentionDays: 15, latestAt: null, nextCursor: null,
 };
 
-function harness(options: { denied?: boolean; error?: { code: string }; throws?: boolean; data?: unknown } = {}) {
+function harness(options: { denied?: boolean; authThrows?: boolean; error?: { code: string }; throws?: boolean; data?: unknown } = {}) {
   const calls: unknown[] = [];
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/dashboard/operator-history/route")>(
     "src/app/api/lanflow/dashboard/operator-history/route.ts", {
-      "@/lib/server/auth": { requireRoleOrSystemManager: async () => options.denied
-        ? { ok: false, response: new Response(null, { status: 403 }) }
-        : { ok: true, supabase: { rpc: async (name: string, args: unknown) => {
+      "@/lib/server/auth": { requireRoleOrSystemManager: async () => {
+        if (options.authThrows) throw new Error("private auth failure");
+        if (options.denied) return { ok: false, response: new Response(null, { status: 403 }) };
+        return { ok: true, supabase: { rpc: async (name: string, args: unknown) => {
           calls.push({ name, args });
           if (options.throws) throw new Error("private failure");
           return { data: Object.hasOwn(options, "data") ? options.data : payload, error: options.error || null };
-        } } } },
+        } } };
+      } },
     });
   return { calls, get: (query = "") => route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard/operator-history?${query}`)) };
 }
 
 test("operator route forwards filters, preserves cursor precision and remains private", async () => {
-  const { get, calls } = harness();
+  const { get, calls } = harness({ data: { ...payload, rows: [validRow("rubber-bills")],
+    counts: { all: 1, create: 1, update: 0, delete: 0 }, latestAt: at, nextCursor: { at, id } } });
   const cursor = Buffer.from(`${at}|${id}`).toString("base64");
   const response = await get(new URLSearchParams({ actor, date: "2026-10-18", route: "rubber-bills", action: "create", cursor }).toString());
   expect(response.status).toBe(200);
@@ -68,6 +71,19 @@ test("operator route keeps authorization failures out of RPC", async () => {
   expect(calls).toHaveLength(0);
 });
 
+test("operator history handles auth outages and invalid base64 before RPC", async () => {
+  const offline = harness({ authThrows: true });
+  const response = await offline.get();
+  expect(response.status).toBe(503);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.text()).not.toContain("private");
+  expect(offline.calls).toHaveLength(0);
+  const active = harness();
+  const cursor = Buffer.from(`${at}|${id}`).toString("base64");
+  expect((await active.get(new URLSearchParams({ cursor: cursor + "!" }).toString())).status).toBe(400);
+  expect(active.calls).toHaveLength(0);
+});
+
 for (const [code, status] of [["42501", 403], ["22023", 400], ["22P02", 400], ["XX000", 500]] as const) {
   test(`operator route maps database ${code} to ${status}`, async () => {
     const response = await harness({ error: { code } }).get();
@@ -90,14 +106,14 @@ test("operator route returns bounded errors for thrown or malformed responses", 
 
 test("operator query isolates account and all filters without reusing stale placeholders", async () => {
   const hook = loadSourceModule<{
-    useOperatorMoneyHistory: (scope: string, online: boolean, filters: Record<string, string>) => {
+    useOperatorMoneyHistory: (scope: string, online: boolean, filters: import("../src/hooks/useOperatorMoneyHistory").OperatorHistoryFilters) => {
       queryKey: unknown[]; enabled: boolean; gcTime: number; placeholderData?: unknown;
     };
   }>("src/hooks/useOperatorMoneyHistory.ts", {
     "@tanstack/react-query": { useQuery: (options: unknown) => options },
     "@/lib/auth-fetch": {},
   });
-  const filters = { actor, locationId: id, route: "rubber-bills", date: "2026-10-18", action: "update", cursor: "next" };
+  const filters = { actor, locationId: id, route: "rubber-bills", date: "2026-10-18", action: "update", page: 2 };
   const first = hook.useOperatorMoneyHistory("account-A:scope-A", true, filters);
   const second = hook.useOperatorMoneyHistory("account-B:scope-B", true, filters);
   expect(first.queryKey).toEqual(["creatorMoneyHistory", "account-A:scope-A", filters]);
@@ -114,15 +130,44 @@ test("operator route rejects PostgreSQL-invalid year zero without querying DB", 
 });
 
 test("operator response rejects array-shaped action and direction instead of coercing them", async () => {
-  const row = {
-    id, locationId: id, locationName: "Fixture", route: "income-expense",
+  const row = validRow();
+  const valid = { ...payload, rows: [row], counts: { all: 1, create: 1, update: 0, delete: 0 }, latestAt: at };
+  // Control: a canonical row is accepted. Only the enum value shape changes below.
+  expect((await harness({ data: valid }).get("actor=" + actor)).status).toBe(200);
+  for (const patch of [{ action: ["create"] }, { direction: ["income"] }]) {
+    const response = await harness({ data: { ...valid, rows: [{ ...row, ...patch }] } }).get("actor=" + actor);
+    expect(response.status, JSON.stringify(patch)).toBe(500);
+  }
+});
+
+function validRow(route = "income-expense") {
+  return {
+    id, locationId: id, locationName: "Fixture",
     sourceType: "income_expense", kind: "income", number: "FIX", title: "Fixture",
     actorName: "Fixture", amount: 10, occurredAt: at, action: "create", direction: "income",
+    route,
   };
-  // Control: a canonical row is accepted. Only the enum value shape changes below.
-  expect((await harness({ data: { ...payload, rows: [row] } }).get()).status).toBe(200);
-  for (const patch of [{ action: ["create"] }, { direction: ["income"] }]) {
-    const response = await harness({ data: { ...payload, rows: [{ ...row, ...patch }] } }).get();
-    expect(response.status, JSON.stringify(patch)).toBe(500);
+}
+
+test("operator history rejects responses that disagree with the requested filters or numbered page", async () => {
+  const valid = { ...payload, rows: [validRow()], counts: { all: 1, create: 1, update: 0, delete: 0 }, latestAt: at };
+  const h = harness({ data: valid });
+  const base = new URLSearchParams({ actor, locationId: id, route: "income-expense", action: "create", date: "2026-10-18", page: "1" });
+  expect((await h.get(base.toString())).status).toBe(200);
+  const mismatches: Array<Record<string, string>> = [
+    { locationId: actor }, { route: "rubber-bills" }, { action: "delete" }, { date: "2026-10-19" }, { page: "2" },
+  ];
+  for (const patch of mismatches) {
+    const params = new URLSearchParams({ ...Object.fromEntries(base), ...patch });
+    expect.soft((await h.get(params.toString())).status, JSON.stringify(patch)).toBe(500);
+  }
+  expect((await harness({ data: { ...valid, rows: [], nextCursor: null } }).get("actor=" + actor + "&page=2")).status).toBe(200);
+  for (const patch of [
+    { counts: payload.counts },
+    { rows: [validRow(), validRow()], counts: { all: 2, create: 2, update: 0, delete: 0 } },
+    { latestAt: "2026-10-19T00:00:00+07:00" },
+    { nextCursor: { at, id: actor } },
+  ]) {
+    expect.soft((await harness({ data: { ...valid, ...patch } }).get("actor=" + actor)).status, JSON.stringify(patch)).toBe(500);
   }
 });

@@ -2,14 +2,15 @@
 import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 import { useQuery } from "@tanstack/react-query";
 import { assertApiResponse } from "@/lib/auth-fetch";
+import { approvalReadSignal } from "@/lib/rubber-bills/approval";
 import { isRubberApprovalPriceAccess } from "@/lib/rubber-bills/approval-price-access";
-export function useRubberApprovalPriceAccess(ownerId: string, requestIds: string[], online: boolean, needed: boolean) {
+export function useRubberApprovalPriceAccess(ownerId: string, requestIds: string[], online: boolean) {
   const product = usePurchaseProduct();
   const authFetch = usePurchaseFetch();
-  const ids = [...new Set(requestIds)].sort();
-  return useQuery({ queryKey: ["rubberApprovalPrices", ownerId, ids, ...(product === "rubber" ? [] : [product])], enabled: online && needed && ids.length > 0,
+  const ids = requestIds.map(id => id.toLowerCase());
+  return useQuery({ queryKey: ["rubberApprovalPrices", ownerId, ids, ...(product === "rubber" ? [] : [product])], enabled: online && ids.length > 0,
     queryFn: async ({ signal }) => {
-      const response = await authFetch(`/api/lanflow/rubber-bills/approval-requests/price-access?ids=${ids.join(",")}`, { cache: "no-store", signal });
+      const response = await authFetch(`/api/lanflow/rubber-bills/approval-requests/price-access?ids=${ids.join(",")}`, { cache: "no-store", signal: approvalReadSignal(signal) });
       await assertApiResponse(response);
       const data: unknown = await response.json();
       if (!isRubberApprovalPriceAccess(data, ids)) throw new Error("ข้อมูลเพดานอนุมัติไม่ถูกต้อง");

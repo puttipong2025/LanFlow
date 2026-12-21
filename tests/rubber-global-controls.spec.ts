@@ -72,8 +72,49 @@ test("approver contract validates counts, sorting, identities and finite prices"
   expect(isRubberApprovalPriceAccess([{ requestId: id, maxPrice: 33, priceCap: 33, allowed: true }], [])).toBe(false);
 });
 test("approver route preserves a bounded typed response and does not use money-history RPC", async () => {
-  const f = harness(historyFile, history);
+  const emptyPage = { ...history, people: [] };
+  const f = harness(historyFile, emptyPage);
   const response = await f.route.GET(new NextRequest("http://local/?page=2&search=Current"));
-  expect(response.status).toBe(200); expect(await response.json()).toEqual(history);
+  expect(response.status).toBe(200); expect(await response.json()).toEqual(emptyPage);
   expect(f.calls).toEqual([{ name: "get_rubber_approver_history", args: { p_page: 2, p_actor: null, p_location_id: null, p_date: null, p_action: "all", p_search: "Current" } }]);
+});
+
+test("approver search passes literal all and encoded names through the hook and route", async () => {
+  const f = harness(historyFile, { ...history, people: [], totalPeople: 0, totals: { all: 0, create: 0, update: 0, delete: 0 } });
+  const hook = loadSourceModule<{
+    useRubberApproverHistory: (owner: string, online: boolean, filters: Record<string, unknown>) => {
+      queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
+    };
+  }>("src/hooks/useRubberApproverHistory.ts", {
+    "@tanstack/react-query": { useQuery: (options: unknown) => options },
+    "@/lib/auth-fetch": {
+      authFetch: (path: string) => f.route.GET(new NextRequest("http://local" + path)),
+      assertApiResponse: (response: Response) => expect(response.status).toBe(200),
+    },
+  });
+  for (const search of ["", "ALL", "สมชาย + A&B", "all"]) {
+    const query = hook.useRubberApproverHistory("manager", true, { search, action: "all", actor: "", date: "", locationId: "", page: 1 });
+    await query.queryFn({ signal: new AbortController().signal });
+    expect(f.calls.at(-1)?.args).toMatchObject({ p_action: "all", p_search: search });
+  }
+});
+
+test("approver history must match the selected view, page, branch, operation and Bangkok date", async () => {
+  const locationId = "7e000000-0000-4000-8000-000000000002";
+  const row = { id, operation: "create", locationId, locationName: "A", actorName: "Old", billNo: "B",
+    approvedAt: "2026-11-30T17:00:00Z" };
+  const detail = { ...history, actor: person, people: [], totalRows: 1, locations: [{ id: locationId, name: "A" }], rows: [row] };
+  const query = `actor=${id.toUpperCase()}&action=create&locationId=${locationId}&date=2026-12-01`;
+  const read = async (params: string, body: unknown) =>
+    (await harness(historyFile, body).route.GET(new NextRequest("http://local/?" + params))).status;
+  expect(await read(query, detail)).toBe(200);
+  expect(await read("actor=" + id, { ...history, people: [], actor: null })).toBe(200);
+  expect.soft(await read("", detail)).toBe(500);
+  expect.soft(await read("page=2", history)).toBe(500);
+  expect.soft(await read(query, history)).toBe(500);
+  for (const patch of [{ locationId: id }, { operation: ["create"] }, { operation: "update" }, { approvedAt: "2026-11-30T16:59:59Z" }]) {
+    expect.soft(await read(query, { ...detail, rows: [{ ...row, ...patch }] }), JSON.stringify(patch)).toBe(500);
+  }
+  expect.soft(await read("actor=" + id, { ...detail, totalRows: 2, rows: [row, row] })).toBe(500);
+  expect.soft(await read(query, { ...detail, locations: [...detail.locations, ...detail.locations] })).toBe(500);
 });

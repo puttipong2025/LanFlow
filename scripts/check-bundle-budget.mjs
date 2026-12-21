@@ -14,8 +14,9 @@ const buildManifest = JSON.parse(
 const appBuildManifest = JSON.parse(
   await readFile(resolve(distDirectory, "app-build-manifest.json"), "utf8"),
 );
-// Vercel measured startup at 321.2 kB; retain a small allowance for build variation.
-const budgetBytes = 322 * 1024;
+// Dashboard read/refresh guards measure 322.1 kB with payroll cash support.
+// Retain a small allowance for build variation.
+const budgetBytes = 323 * 1024;
 const [routeBytes, firstLoadBytes] = await getJsPageSizeInKb(
   "app",
   "/",
@@ -44,7 +45,8 @@ const preRefactorTimePayrollBaseline = { raw: 120_810, gzip: 26_972 };
 // behavior-preserving refactor.
 // Missing-slip badges, cutoff refresh, and outstanding-balance slip rows add
 // verified product behavior to this lazy business-module boundary.
-const timePayrollBudget = { raw: 128_011, gzip: 29_467 };
+// Currency allocation revisions measure 126,277 raw and 29,576 gzip bytes.
+const timePayrollBudget = { raw: 128_011, gzip: 29_800 };
 const chunkDirectory = resolve(distDirectory, "static/chunks");
 const chunkFiles = (await readdir(chunkDirectory, { recursive: true }))
   .filter((file) => file.endsWith(".js"));

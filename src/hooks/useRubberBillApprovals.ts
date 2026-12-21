@@ -61,7 +61,7 @@ export function useRubberBillApprovals({
     });
   }, [settingsQuery.data, product]);
 
-  function invalidateApprovalQueue(scope: { ownerUserId: string; locationId: string }) {
+  function refreshApprovalQueue(scope: { ownerUserId: string; locationId: string }) {
     const feed = moneyFlowQueryKeys.rubberBillOperationalFeedRoot();
     return Promise.all([
       queryClient.invalidateQueries({ queryKey: [...feed, "approvalQueue", scope.ownerUserId, scope.locationId] }),
@@ -105,26 +105,28 @@ export function useRubberBillApprovals({
     },
   });
 
-  const approveMutation = useMutation({
-    networkMode: "always",
-    mutationFn: (variables: { id: string; locationId: string; ownerUserId: string }) =>
-      acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "approve", product),
-    onSuccess: (_data, variables) => {
-      void runRubberCentralQueue(queryClient, variables.ownerUserId);
-      void invalidateApprovalQueue(variables);
+  type ApprovalCommand = { id: string; locationId: string; ownerUserId: string };
+  const commandOptions = {
+    networkMode: "always" as const,
+    onSuccess: (_data: unknown, variables: ApprovalCommand) => {
+      void runRubberCentralQueue(queryClient, variables.ownerUserId)
+        .catch(error => console.warn("Unable to start approval queue sync", error));
     },
-    onError: (_error, variables) => invalidateApprovalQueue(variables),
+    // Refresh in the background so a slow read cannot delay the local command result.
+    onSettled: (_data: unknown, _error: unknown, variables: ApprovalCommand) => {
+      void refreshApprovalQueue(variables).catch(error => console.warn("Unable to refresh approval queries", error));
+    },
+  };
+  const approveMutation = useMutation({
+    ...commandOptions,
+    mutationFn: (variables: ApprovalCommand) =>
+      acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "approve", product),
   });
 
   const deleteMutation = useMutation({
-    networkMode: "always",
-    mutationFn: (variables: { id: string; locationId: string; ownerUserId: string }) =>
+    ...commandOptions,
+    mutationFn: (variables: ApprovalCommand) =>
       acceptRubberManagerCommand(variables.ownerUserId, variables.locationId, variables.id, "cancel", product),
-    onSuccess: (_data, variables) => {
-      void runRubberCentralQueue(queryClient, variables.ownerUserId);
-      void invalidateApprovalQueue(variables);
-    },
-    onError: (_error, variables) => invalidateApprovalQueue(variables),
   });
 
   return {

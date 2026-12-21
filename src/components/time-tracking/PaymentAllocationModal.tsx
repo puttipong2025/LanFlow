@@ -3,12 +3,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useAuthContext } from "@/components/AuthProvider";
+import { CountryFlag } from "@/components/currency/CountryFlag";
+import { billPayment, type CurrencyMode, type CurrencyPayment } from "@/lib/currency/payment";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { useDashboardBranchSummaries } from "@/hooks/useDashboardOverview";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
 import { cn } from "@/lib/cn";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
+import { TIME_TRACKING_OFFLINE_MESSAGE } from "./policy";
 import {
   derivePaymentAmounts,
   deriveRecommendedPaymentAmounts,
@@ -37,6 +40,7 @@ export type PaymentAllocationModalProps = {
   onSubmit: (payment: PaymentAllocationInput, comment: string) => Promise<boolean>;
   mode?: "change" | "approve" | "create";
   returnFocusElement?: HTMLElement | null;
+  expectedPaymentRevision?: number;
 };
 
 export function PaymentAllocationModal({
@@ -48,14 +52,20 @@ export function PaymentAllocationModal({
   onSubmit,
   mode = "change",
   returnFocusElement,
+  expectedPaymentRevision,
 }: PaymentAllocationModalProps) {
   const fieldId = useId();
   const submitting = useRef(false);
-  const transferEdited = useRef(false);
+  const preserveTransferAmount = useRef(false);
   const { profile } = useAuthContext();
   const online = useOnlineStatus();
   const ownerUserId = profile?.id ?? "";
   const [channel, setChannel] = useState<PaymentChannel | null>(null);
+  const requestId = useRef<string | null>(null);
+  const [cashOnly, setCashOnly] = useState(false);
+  const [cashMode, setCashMode] = useState<CurrencyMode | null>(null);
+  const [reviewedRate, setReviewedRate] = useState<string | null>(null);
+  const [cashBaht, setCashBaht] = useState("");
   const [locationId, setLocationId] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
   const [transferEnabled, setTransferEnabled] = useState(false);
@@ -104,6 +114,21 @@ export function PaymentAllocationModal({
   const amounts = !invalidTransfer && parsedTransfer !== null
     ? derivePaymentAmounts(paymentAmount, parsedTransfer)
     : null;
+  const selectedLocation = locations.find((location) => location.id === locationId);
+  const invalidLocation = channel === "branch_and_transfer" && !selectedLocation;
+  const settings = selectedLocation?.kipSettings;
+  const rateKey = settings?.visible && settings.rate ? `${locationId}:${settings.rate}:${settings.revision}` : null;
+  let cashPayment: CurrencyPayment | undefined;
+  let cashError: string | null = null;
+  if (cashOnly && cashMode && cashMode !== "baht") {
+    try {
+      if (!settings?.visible || !settings.rate) throw new Error("สาขานี้ยังไม่พร้อมจ่ายกีบ กรุณาเลือกจ่ายบาท");
+      cashPayment = { ...billPayment(cashMode, paymentAmount, cashMode === "mixed" && cashBaht === "" ? NaN : Number(cashBaht), settings.rate, 5000), rateRevision: settings.revision };
+    } catch (reason) { cashError = reason instanceof Error ? reason.message : "กรุณาตรวจยอดเงิน"; }
+  }
+  const mustReviewRate = cashOnly && cashMode !== null && cashMode !== "baht"
+    && rateKey !== null && rateKey !== reviewedRate;
+  const invalidCash = cashOnly && (!cashMode || Boolean(cashError) || mustReviewRate);
   const title = mode === "change" ? "เปลี่ยนวิธีจ่าย" : "เลือกวิธีจ่าย";
   const submitLabel = mode === "change" ? "บันทึก" : mode === "approve" ? "อนุมัติ" : "สร้างและอนุมัติ";
 
@@ -114,7 +139,7 @@ export function PaymentAllocationModal({
   }, [online, ownerUserId, refetchBranchSummaries]);
 
   useEffect(() => {
-    if (!transferEnabled || channel !== "branch_and_transfer" || !locationId || transferEdited.current) return;
+    if (!transferEnabled || channel !== "branch_and_transfer" || !locationId || preserveTransferAmount.current) return;
     if (transferAmount === recommendedTransfer) return;
     setTransferAmount(recommendedTransfer);
   }, [channel, locationId, recommendedTransfer, transferAmount, transferEnabled]);
@@ -125,40 +150,40 @@ export function PaymentAllocationModal({
       paymentAmount,
       summary?.summary?.netCashFlow,
     ).transferAmount);
-    transferEdited.current = false;
+    preserveTransferAmount.current = false;
     setTransferAmount(nextTransfer);
   }
 
   function selectChannel(nextChannel: PaymentChannel) {
     setChannel(nextChannel);
     setTransferEnabled(false);
+    setTransferAmount("");
+    preserveTransferAmount.current = false;
     setError(null);
-    if (nextChannel === "outside_system") {
-      setLocationId("");
-      setTransferAmount("");
-      transferEdited.current = false;
-      return;
-    }
-    const nextLocationId = resolveDefaultPaymentLocationId(
+    setLocationId(nextChannel === "outside_system" ? "" : resolveDefaultPaymentLocationId(
       locations.map((location) => location.id),
       primaryLocationId,
-    );
-    setLocationId(nextLocationId);
-    applyTransferRecommendation(nextLocationId);
+    ));
   }
 
   async function submit() {
-    if (!channel || submitting.current) return;
-    if (channel === "branch_and_transfer" && (!locationId || invalidTransfer)) {
-      setError(!locationId ? "กรุณาเลือกสาขาที่จ่ายส่วนต่าง" : "ยอดโอนต้องอยู่ระหว่าง 0 ถึงยอดรายการ และมีทศนิยมไม่เกิน 2 ตำแหน่ง");
+    if (!online || !channel || submitting.current || invalidCash) return;
+    if (invalidLocation || invalidTransfer) {
+      setError(invalidLocation ? "กรุณาเลือกสาขาที่จ่ายส่วนต่าง" : "ยอดโอนต้องอยู่ระหว่าง 0 ถึงยอดรายการ และมีทศนิยมไม่เกิน 2 ตำแหน่ง");
       return;
     }
+    // A retry must send the same amount even if branch totals refresh.
+    if (transferEnabled) preserveTransferAmount.current = true;
     submitting.current = true;
     setSaving(true);
     setError(null);
     try {
+      const commandId = mode === "approve" ? undefined : (requestId.current ??= crypto.randomUUID());
       const success = await onSubmit({
         channel,
+        ...(cashPayment ? { currencyPayment: cashPayment } : {}),
+        ...(commandId ? { requestId: commandId } : {}),
+        expectedPaymentRevision,
         expenseLocationId: channel === "branch_and_transfer" ? locationId : null,
         transferAmount: channel === "branch_and_transfer" ? (transferEnabled ? transferAmount || "0" : "0") : null,
         expectedSourceAmount: paymentAmount,
@@ -184,20 +209,21 @@ export function PaymentAllocationModal({
           <legend className="text-sm font-semibold text-ink">วิธีจ่าย</legend>
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             {([
-              ["branch_and_transfer", "โอนเงิน + สาขาจ่าย", "กำหนดยอดโอน แล้วให้สาขาจ่ายส่วนต่าง"],
+              ["branch_and_transfer", "โอนเงิน (฿) หรือจ่ายสด (฿)", "กำหนดยอดโอน แล้วให้สาขาจ่ายส่วนต่าง"],
+              ["cash", "จ่ายสด กีบ (₭) หรือบาท (฿)", "จ่ายสดบาท กีบ หรือผสม"],
               ["outside_system", "จ่ายนอกระบบ", "ไม่สร้างรายการโอนและไม่ลงรับ-จ่าย"],
             ] as const).map(([value, label, description]) => (
-              <label key={value} className={`cursor-pointer rounded-lg border p-3 transition-colors focus-within:ring-2 focus-within:ring-river/30 ${channel === value ? "border-river bg-river/10" : "border-black/15 bg-white hover:border-river/40"}`}>
+              <label key={value} className={`cursor-pointer rounded-lg border p-3 transition-colors focus-within:ring-2 focus-within:ring-river/30 ${(value === "cash" ? cashOnly : channel === value && !cashOnly) ? "border-river bg-river/10" : "border-black/15 bg-white hover:border-river/40"}`}>
                 <input
                   type="radio"
                   name={`${fieldId}-channel`}
                   value={value}
-                  checked={channel === value}
-                  onChange={() => selectChannel(value)}
+                  checked={value === "cash" ? cashOnly : channel === value && !cashOnly}
+                  onChange={() => { selectChannel(value === "cash" ? "branch_and_transfer" : value); setCashOnly(value === "cash"); setCashMode(null); setCashBaht(""); }}
                   disabled={saving}
                   className="sr-only"
                 />
-                <span className="block text-sm font-bold text-ink">{label}</span>
+                <span className="block text-sm font-bold text-ink">{value === "cash" && <span aria-hidden="true" className="mr-2 inline-flex gap-1"><CountryFlag country="la" /><CountryFlag country="th" /></span>}{label}</span>
                 <span className="mt-1 block text-pretty text-xs text-ink/65">{description}</span>
               </label>
             ))}
@@ -210,10 +236,11 @@ export function PaymentAllocationModal({
               <label className="block text-sm font-semibold text-ink" htmlFor={`${fieldId}-location`}>สาขาที่จ่ายส่วนต่าง</label>
               <select
                 id={`${fieldId}-location`}
-                value={locationId}
+                value={selectedLocation?.id ?? ""}
                 onChange={(event) => {
                   const nextLocationId = event.target.value;
                   setLocationId(nextLocationId);
+                  setCashMode(null); setCashBaht("");
                   if (transferEnabled && nextLocationId !== locationId) applyTransferRecommendation(nextLocationId);
                   setError(null);
                 }}
@@ -226,8 +253,9 @@ export function PaymentAllocationModal({
                   <option key={location.id} value={location.id}>{location.name}{location.id === primaryLocationId ? " (สาขาหลัก)" : ""}</option>
                 ))}
               </select>
+              {invalidLocation && locationId && <p role="status" className="mt-2 text-sm text-clay">สาขาที่เลือกไม่พร้อมใช้งานแล้ว กรุณาเลือกสาขาใหม่</p>}
             </div>
-            {locationId && (
+            {!cashOnly && locationId && (
               <div
                 aria-live="polite"
                 className={cn(
@@ -250,10 +278,10 @@ export function PaymentAllocationModal({
                 </p>
               </div>
             )}
-            {!transferEnabled && (
+            {!cashOnly && !transferEnabled && (
               <button
                 type="button"
-                disabled={saving || !locationId}
+                disabled={saving || invalidLocation}
                 onClick={() => {
                   applyTransferRecommendation(locationId);
                   setTransferEnabled(true);
@@ -264,7 +292,7 @@ export function PaymentAllocationModal({
                 สร้างรายการโอน
               </button>
             )}
-            {transferEnabled && <div>
+            {!cashOnly && transferEnabled && <div>
               <label className="block text-sm font-semibold text-ink" htmlFor={`${fieldId}-transfer`}>ยอดโอนเงิน</label>
               <input
                 id={`${fieldId}-transfer`}
@@ -277,18 +305,18 @@ export function PaymentAllocationModal({
                 value={transferAmount}
                 onFocus={() => {
                   if (parseCanonicalPaymentAmount(transferAmount) === 0) {
-                    transferEdited.current = true;
+                    preserveTransferAmount.current = true;
                     setTransferAmount("");
                   }
                 }}
                 onBlur={() => {
                   if (transferAmount.trim() === "") {
-                    transferEdited.current = true;
+                    preserveTransferAmount.current = true;
                     setTransferAmount("0");
                   }
                 }}
                 onChange={(event) => {
-                  transferEdited.current = true;
+                  preserveTransferAmount.current = true;
                   setTransferAmount(event.target.value);
                   setError(null);
                 }}
@@ -300,7 +328,7 @@ export function PaymentAllocationModal({
                 ค่าแนะนำจากรับ–จ่ายสุทธิ แก้ไขได้ไม่เกิน {formatPayrollCurrency(paymentAmount)}
               </p>
             </div>}
-            {amounts && (
+            {!cashOnly && amounts && (
               <dl className="grid grid-cols-2 gap-2 rounded-md bg-white p-3 text-sm">
                 <div><dt className="text-ink/60">ยอดโอน</dt><dd className="mt-1 tabular-nums font-bold text-river">{formatPayrollCurrency(amounts.transferAmount)}</dd></div>
                 <div><dt className="text-ink/60">สาขาจ่ายส่วนต่าง</dt><dd className="mt-1 tabular-nums font-bold text-clay">{formatPayrollCurrency(amounts.branchPaidAmount)}</dd></div>
@@ -309,12 +337,48 @@ export function PaymentAllocationModal({
           </div>
         )}
 
+        {cashOnly && selectedLocation && <section className="mt-4 space-y-3" aria-label="จ่ายสด">
+          <div className="flex flex-wrap gap-2">
+            {(["baht", "mixed", "kip"] as const).map((value) => <button key={value} type="button" aria-pressed={cashMode === value}
+              disabled={saving || (value !== "baht" && (!settings?.visible || !settings.rate))}
+              onClick={() => {
+                if (cashMode === value) return;
+                setCashBaht("");
+                setCashMode(value);
+                setReviewedRate(rateKey);
+                setError(null);
+              }}
+              className={cn("focus-ring min-h-11 rounded-md border px-4 py-2 text-sm font-semibold disabled:opacity-50", cashMode === value ? "border-river bg-river/10" : "border-black/15")}>
+              {value === "baht" ? "จ่ายบาท" : value === "mixed" ? "จ่ายผสม" : "จ่ายกีบ"}
+            </button>)}
+          </div>
+          {(!settings?.visible || !settings.rate) && <p className="text-sm text-ink/65">สาขานี้ยังไม่พร้อมจ่ายกีบ สามารถจ่ายบาทได้</p>}
+          {cashMode === "mixed" && <label className="block text-sm font-semibold">ยอดจ่ายบาท<input type="number" inputMode="decimal" min="0" max={paymentAmount} step="0.01" value={cashBaht} disabled={saving}
+            onChange={(event) => setCashBaht(event.target.value)} className="focus-ring mt-2 w-full rounded-md border px-3 py-2" /></label>}
+          {cashMode && cashMode !== "baht" && <p className="text-sm">อัตรา 1 บาท = {settings?.rate.toLocaleString("th-TH")} กีบ</p>}
+          {cashMode === "baht" && <p className="font-bold">จ่ายจริง {formatPayrollCurrency(paymentAmount)}</p>}
+          {cashPayment && <div aria-live="polite" className="rounded-md bg-mint/30 p-3">
+            <p className="font-bold">จ่ายจริง {formatPayrollCurrency(cashPayment.baht)} และ {cashPayment.kip.toLocaleString("th-TH")} กีบ</p>
+            <details className="mt-2 text-sm"><summary>รายละเอียดการแปลงและปัดเศษ</summary><p>ก่อนปัด {cashPayment.kipBeforeRounding.toLocaleString("th-TH")} กีบ · ส่วนต่าง {cashPayment.roundingDifference.toLocaleString("th-TH")} กีบ</p></details>
+          </div>}
+          {mustReviewRate && <div className="space-y-2 rounded-md border border-amber/40 p-3">
+            <p role="status" className="text-sm font-semibold text-ink">อัตรากีบของสาขาเปลี่ยนแล้ว กรุณาตรวจยอดจ่ายใหม่</p>
+            <button type="button" disabled={saving || !online || !cashPayment}
+              className="focus-ring min-h-11 rounded-md border border-amber/40 px-4 text-sm font-semibold disabled:opacity-50"
+              onClick={() => { setReviewedRate(rateKey); setError(null); }}>
+              ใช้ยอดตามอัตราใหม่
+            </button>
+          </div>}
+          {cashError && <p role="alert" className="text-sm text-danger">{cashError}</p>}
+        </section>}
+
         <label className="mt-4 block text-sm font-semibold text-ink" htmlFor={`${fieldId}-comment`}>หมายเหตุ (ถ้ามี)</label>
         <textarea id={`${fieldId}-comment`} rows={3} value={comment} onChange={(event) => setComment(event.target.value)} disabled={saving} className="focus-ring mt-2 w-full rounded-md border border-black/15 px-3 py-2" />
         {error && <p role="alert" className="mt-3 text-pretty text-sm font-semibold text-danger">{error}</p>}
+        {!online && <p role="status" className="mt-3 text-sm font-semibold text-clay">{TIME_TRACKING_OFFLINE_MESSAGE}</p>}
         <div className="mt-6 flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={saving} className="focus-ring rounded-md bg-actionSecondary px-4 py-2 text-sm font-bold text-white hover:bg-actionSecondary/90">ยกเลิก</button>
-          <button type="submit" disabled={saving || !channel || (channel === "branch_and_transfer" && (!locationId || invalidTransfer))} className={cn("focus-ring rounded-md px-4 py-2 text-sm font-bold text-white disabled:opacity-50", "bg-commit hover:bg-commit/90")}>
+          <button type="submit" disabled={!online || saving || invalidCash || !channel || invalidLocation || invalidTransfer} className={cn("focus-ring rounded-md px-4 py-2 text-sm font-bold text-white disabled:opacity-50", "bg-commit hover:bg-commit/90")}>
             {saving ? "กำลังบันทึก..." : submitLabel}
           </button>
         </div>

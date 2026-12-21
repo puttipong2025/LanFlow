@@ -3,34 +3,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { hasSystemManagerAccess, requireAuth } from "@/lib/server/auth";
 import {
   DASHBOARD_HEADERS as NO_STORE_HEADERS,
+  dashboardAccessDenied,
+  dashboardForbidden,
   dashboardUnavailable,
+  decodeDashboardCursor,
   validDashboardMoneyHistory,
 } from "@/lib/server/dashboard-response";
 import { isIsoTimestamp, isUuid, sameUuid } from "@/lib/validation/primitives";
-import type {
-  DashboardMoneyHistory,
-  DashboardMoneyHistoryAction,
-} from "@/types/dashboard";
+import type { DashboardMoneyHistory } from "@/types/dashboard";
 
 export const dynamic = "force-dynamic";
-
-function decodeCursor(cursor: string | null) {
-  if (!cursor) return { at: null, id: null };
-  try {
-    const decoded = Buffer.from(cursor, "base64").toString("utf8");
-    const separator = decoded.indexOf("|");
-    const at = decoded.slice(0, separator);
-    const id = decoded.slice(separator + 1);
-    if (
-      separator < 1 ||
-      !isUuid(id) ||
-      !isIsoTimestamp(at)
-    ) return null;
-    return { at, id };
-  } catch {
-    return null;
-  }
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -56,25 +38,22 @@ async function readMoneyHistory(request: NextRequest) {
   const locationId = request.nextUrl.searchParams.get("locationId");
   if (!isUuid(locationId) || (!hasSystemManagerAccess(result.auth)
     && !result.auth.locationIds.some(id => sameUuid(id, locationId)))) {
-    return NextResponse.json(
-      { error: "ไม่มีสิทธิ์เข้าถึงสาขา" },
-      { status: 403, headers: NO_STORE_HEADERS },
-    );
+    return dashboardForbidden();
   }
 
-  const cursor = decodeCursor(request.nextUrl.searchParams.get("cursor"));
+  const cursor = decodeDashboardCursor(request.nextUrl.searchParams.get("cursor"), "history");
   if (!cursor) {
-    return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400 });
+    return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400, headers: NO_STORE_HEADERS });
   }
 
   const eventDate = request.nextUrl.searchParams.get("date");
   if (eventDate !== null && !isIsoTimestamp(`${eventDate}T00:00:00Z`)) {
-    return NextResponse.json({ error: "วันที่ไม่ถูกต้อง" }, { status: 400 });
+    return NextResponse.json({ error: "วันที่ไม่ถูกต้อง" }, { status: 400, headers: NO_STORE_HEADERS });
   }
 
   const action = request.nextUrl.searchParams.get("action") ?? "all";
-  if (!["all", "create", "update", "delete"].includes(action)) {
-    return NextResponse.json({ error: "action ไม่ถูกต้อง" }, { status: 400 });
+  if (action !== "all" && action !== "create" && action !== "update" && action !== "delete") {
+    return NextResponse.json({ error: "action ไม่ถูกต้อง" }, { status: 400, headers: NO_STORE_HEADERS });
   }
 
   const { data, error } = await result.supabase.rpc(
@@ -83,27 +62,28 @@ async function readMoneyHistory(request: NextRequest) {
       p_location_id: locationId.toLowerCase(),
       ...(page === null ? {} : { p_page: page }),
       p_event_date: eventDate,
-      p_action: action as DashboardMoneyHistoryAction,
+      p_action: action,
       p_cursor_at: cursor.at,
-      p_cursor_id: cursor.id,
+      p_cursor_id: cursor.key,
       p_page_size: 10,
     },
   );
   if (error) {
+    if (dashboardAccessDenied(error)) return dashboardForbidden();
     if (error.message.includes("outside retention window")) {
       return NextResponse.json(
         { error: "วันที่อยู่นอกช่วงเก็บประวัติที่กำหนด" },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     console.error("Dashboard money feed error:", error.message);
     return NextResponse.json(
       { error: "โหลดรายการเงินล่าสุดไม่สำเร็จ" },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 
-  if (!validDashboardMoneyHistory(data)) {
+  if (!validDashboardMoneyHistory(data, eventDate, action, page)) {
     return dashboardUnavailable("ข้อมูลรายการเงินไม่สมบูรณ์ กรุณาลองใหม่");
   }
 

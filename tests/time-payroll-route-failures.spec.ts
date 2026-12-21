@@ -11,13 +11,13 @@ const attendance = {
 };
 const totals = { usedThisMonth: 0, totalDebt: 0 };
 
-function payrollReadFixture(attendanceResponse: unknown, totalsResponse: unknown) {
+function payrollReadFixture(attendanceResponse: unknown, totalsResponse: unknown, sourceFields?: Record<string, unknown>) {
   return { "@/lib/server/auth": { requireAuth: async () => ({
     ok: true, auth: { sub: id }, supabase: {
       from: (table: string) => {
         const source = { id, profile_id: id, type: "WITHDRAWAL", status: "PENDING", cancelled_at: null,
           effective_date: month + "-05", created_at: month + "-05T00:00:00Z", approved_by: null,
-          amount: 5, remaining_amount: 5 };
+          amount: 5, remaining_amount: 5, ...sourceFields };
         const query = { select: () => query, eq: () => query, in: () => query, is: () => query,
           gt: () => query, order: () => query, limit: () => Promise.resolve({ data: [], error: null }),
           range: async () => ({ data: [], error: null }),
@@ -35,9 +35,9 @@ function payrollReadFixture(attendanceResponse: unknown, totalsResponse: unknown
   }) } };
 }
 
-async function withdrawalDocument(attendanceResponse: unknown, totalsResponse: unknown) {
+async function withdrawalDocument(attendanceResponse: unknown, totalsResponse: unknown, sourceFields?: Record<string, unknown>) {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/time-tracking/documents/[sourceType]/[id]/route")>(
-    "src/app/api/lanflow/time-tracking/documents/[sourceType]/[id]/route.ts", payrollReadFixture(attendanceResponse, totalsResponse),
+    "src/app/api/lanflow/time-tracking/documents/[sourceType]/[id]/route.ts", payrollReadFixture(attendanceResponse, totalsResponse, sourceFields),
   );
   return route.GET(new NextRequest("http://localhost/documents/withdrawal/" + id), {
     params: Promise.resolve({ sourceType: "withdrawal", id }),
@@ -51,6 +51,21 @@ test("withdrawal document uses the same decimal gross pay as the database", asyn
     { label: "ค่าแรงสะสม", value: "10.12 บาท" },
     { label: "ค่าแรงคงเหลือหลังเบิก", value: "5.12 บาท" },
   ]));
+});
+
+test("withdrawal document uses the branch ID when a legacy payment has no branch name", async () => {
+  const approved = { status: "APPROVED", approved_at: month + "-05T00:00:00Z", payment_channel: null };
+  for (const [locationId, locationName, paymentLabel] of [
+    [id, "", "จ่ายโดยสาขา (ไม่พบชื่อสาขาผู้จ่าย)"],
+    [id, "สาขาทดสอบ", "จ่ายโดยสาขา สาขาทดสอบ"],
+    [null, null, "จ่ายนอกระบบ"],
+  ] as const) {
+    const response = await withdrawalDocument(attendance, totals, {
+      ...approved, expense_location_id: locationId, expense_location_name: locationName,
+    });
+    expect(response.status).toBe(200);
+    expect.soft((await response.json()).paymentLabel).toBe(paymentLabel);
+  }
 });
 
 test("payroll read routes reject missing or mis-scoped calculations and preserve valid zero values", async () => {
@@ -434,4 +449,31 @@ for (const endpoint of ["user", "admin"] as const) for (const [message, status] 
   expect(body.error).not.toContain("private database");
   if (status === 401) expect(body.error).toContain("เข้าสู่ระบบ");
   if (status === 403) expect(body.error).toContain("สิทธิ์");
+});
+
+
+test("manager payment routes acknowledge exact cash with PostgreSQL decimal metadata", async () => {
+  const { billPayment } = await import("../src/lib/currency/payment");
+  const branch = "a7310000-0000-4000-8000-000000000001";
+  const currencyPayment = { ...billPayment("mixed", 10_000, 4_000.01, 650.1234, 5000), rateRevision: 1 };
+  const payment = { channel: "branch_and_transfer", expenseLocationId: branch, transferAmount: 0,
+    expectedSourceAmount: 10_000, currencyPayment };
+  const databaseCash = { ...currencyPayment, kipBeforeRounding: 3900733.898766, roundingDifference: -733.898766 };
+  const allocation = { ...payment, contractVersion: 1, branchPaidAmount: 10_000, currencyPayment: databaseCash };
+
+  for (const [action, payload, base] of [
+    ["ADMIN_REQUEST_WITHDRAWAL", { user_id: id, amount: 10_000, effective_date: "2026-10-02", payment }, { id, status: "approved" }],
+    ["APPROVE_PAYROLL_SLIP", { slip_id: id, status: "APPROVED", payment }, { sourceId: id, sourceType: "payroll_slip", status: "approved" }],
+    ["CREATE_PAYROLL_SLIP", { user_id: id, month, expected_net_pay: 10_000, payment }, { id, profile_id: id, month, net_pay: 10_000, status: "APPROVED" }],
+    ["CHANGE_PAYMENT_ALLOCATION", { source_type: "payroll_slip", source_id: id, payment }, { status: "updated" }],
+  ] as const) {
+    let calls = 0;
+    const post = managerMutation(async () => {
+      calls++;
+      return { data: { ...base, payment: allocation }, error: null };
+    });
+    expect.soft((await post(action, payload)).status, action).toBe(200);
+    expect.soft((await post(action, { ...payload, payment: { ...payment, expenseLocationId: [branch] } })).status, action).toBe(400);
+    expect.soft(calls, action).toBe(1);
+  }
 });

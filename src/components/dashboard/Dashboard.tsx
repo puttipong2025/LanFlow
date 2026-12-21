@@ -12,6 +12,7 @@ import type {
 } from "@/types/dashboard";
 import { formatCurrency, formatNumber } from "@/lib/format";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
+import { useDashboardInterval } from "@/hooks/useDashboardInterval";
 import {
   useDashboardMoneyHistory,
   useDashboardSnapshot,
@@ -35,16 +36,19 @@ const KIND_LABELS: Record<string, string> = {
   rubber_export: "ส่งออกสินค้า",
 };
 
+const occurredAtFormatter = new Intl.DateTimeFormat("th-TH", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: "Asia/Bangkok",
+});
+
 function formatOccurredAt(value: string) {
-  return new Intl.DateTimeFormat("th-TH", {
-    dateStyle: "short",
-    timeStyle: "short",
-    timeZone: "Asia/Bangkok",
-  }).format(new Date(value));
+  return occurredAtFormatter.format(new Date(value));
 }
 
 function formatCashAmount(value: number, currency: "บาท" | "กีบ") {
-  return `${currency === "บาท" ? "฿" : "₭"} ${value.toLocaleString("th-TH", { maximumFractionDigits: 0 })}`;
+  const isBaht = currency === "บาท";
+  return `${isBaht ? "฿" : "₭"} ${value.toLocaleString("th-TH", { maximumFractionDigits: isBaht ? 2 : 0 })}`;
 }
 
 function pricePerKg(value: number | null) {
@@ -128,7 +132,12 @@ const ACTION_FILTERS: Array<{
   { value: "update", label: "แก้ไข" },
   { value: "delete", label: "ลบ" },
 ];
-const INTERVAL_API = "/api/lanflow/dashboard/config/interval";
+
+function initialHistory(locationId: string): {
+  locationId: string; page: number; date: string | null; action: DashboardMoneyHistoryAction;
+} {
+  return { locationId, page: 1, date: null, action: "all" };
+}
 
 export function Dashboard({
   selectedLocation,
@@ -141,14 +150,11 @@ export function Dashboard({
   canConfigureDashboard: boolean;
   canRequestDashboardRefresh: boolean;
 }) {
-  const [historyPage, setHistoryPage] = useState(1);
-  const [historyDate, setHistoryDate] = useState<string | null>(null);
-  const [historyAction, setHistoryAction] =
-    useState<DashboardMoneyHistoryAction>("all");
-  const [intervalMinutes, setIntervalMinutes] = useState<number | null>(null);
-  const [managerBusy, setManagerBusy] = useState<"save" | "refresh" | null>(
-    null,
-  );
+  const [filters, setFilters] = useState(initialHistory(selectedLocation.id));
+  const current = filters.locationId === selectedLocation.id ? filters : initialHistory(selectedLocation.id);
+  const { page: historyPage, date: historyDate, action: historyAction } = current;
+  const [refreshBusy, setRefreshBusy] = useState(false);
+  const interval = useDashboardInterval(online && canConfigureDashboard, refreshBusy);
   const [manualRequest, setManualRequest] = useState<{
     locationId: string;
     requestedVersion: number;
@@ -182,38 +188,12 @@ export function Dashboard({
   }, [selectedLocation.id]);
 
   useEffect(() => {
-    setHistoryPage(1);
-    setHistoryDate(null);
-    setHistoryAction("all");
+    setFilters(previous => previous.locationId === selectedLocation.id ? previous : initialHistory(selectedLocation.id));
     setManualRequest(null);
     setManualLongRunning(false);
     setManualRefreshError(null);
-    setManagerBusy((current) => current === "refresh" ? null : current);
+    setRefreshBusy(false);
   }, [selectedLocation.id]);
-
-  useEffect(() => {
-    if (!online || !canConfigureDashboard) {
-      setIntervalMinutes(null);
-      return;
-    }
-    let active = true;
-    void authFetch(INTERVAL_API, {
-      cache: "no-store",
-    })
-      .then(async (response) => {
-        await assertApiResponse(response);
-        return response.json() as Promise<{ intervalMinutes: number }>;
-      })
-      .then((config) => {
-        if (active) setIntervalMinutes(config.intervalMinutes);
-      })
-      .catch(() => {
-        if (active) setIntervalMinutes(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [canConfigureDashboard, online]);
 
   useEffect(() => {
     if (!manualRequest || manualRequest.locationId !== selectedLocation.id) {
@@ -241,46 +221,22 @@ export function Dashboard({
       setManualRequest(null);
       setManualLongRunning(false);
       setManualRefreshError(null);
-      setManagerBusy((current) => current === "refresh" ? null : current);
+      setRefreshBusy(false);
       return;
     }
     if (snapshot.data.status === "failed" && snapshot.data.sourceVersion >= manualRequest.requestedVersion) {
       toast.error(snapshot.data.lastError || "คำนวณ Dashboard ไม่สำเร็จ");
       setManualRequest(null);
       setManualLongRunning(false);
-      setManagerBusy((current) => current === "refresh" ? null : current);
+      setRefreshBusy(false);
     }
   }, [manualRequest, selectedLocation.id, snapshot.data]);
 
-  async function saveRefreshInterval() {
-    if (intervalMinutes === null || !online || !canConfigureDashboard || managerBusy) return;
-    setManagerBusy("save");
-    try {
-      const response = await authFetch(INTERVAL_API, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ intervalMinutes }),
-      });
-      await assertApiResponse(response);
-      const saved = await response.json() as { intervalMinutes: number };
-      setIntervalMinutes(saved.intervalMinutes);
-      toast.success("บันทึกรอบคำนวณ Dashboard แล้ว");
-    } catch (error) {
-      if (!isNetworkCancellation(error)) {
-        toast.error(
-          error instanceof Error ? error.message : "บันทึกรอบคำนวณไม่สำเร็จ",
-        );
-      }
-    } finally {
-      setManagerBusy(null);
-    }
-  }
-
   async function requestRefresh() {
-    if (!online || !canRequestDashboardRefresh || managerBusy || refreshRequest.current) return;
+    if (!online || !canRequestDashboardRefresh || interval.saving || refreshBusy || refreshRequest.current) return;
     const controller = new AbortController();
     refreshRequest.current = controller;
-    setManagerBusy("refresh");
+    setRefreshBusy(true);
     setManualLongRunning(false);
     setManualRefreshError(null);
     let accepted = false;
@@ -317,7 +273,7 @@ export function Dashboard({
     } finally {
       if (refreshRequest.current === controller) {
         refreshRequest.current = null;
-        if (!accepted) setManagerBusy((current) => current === "refresh" ? null : current);
+        if (!accepted) setRefreshBusy(false);
       }
     }
   }
@@ -327,7 +283,7 @@ export function Dashboard({
       ? "queued"
       : snapshot.data?.status;
   const refreshWorking =
-    managerBusy === "refresh" ||
+    refreshBusy ||
     displayStatus === "queued" ||
     displayStatus === "running";
   const freshnessLabel = displayStatus
@@ -336,7 +292,15 @@ export function Dashboard({
   const dashboardControls =
     (canConfigureDashboard || canRequestDashboardRefresh) && (
     <section className="flex flex-wrap items-end gap-3 rounded-xl border border-mint/80 bg-white p-4 shadow-panel">
-      {canConfigureDashboard && intervalMinutes !== null && (
+      {canConfigureDashboard && interval.failed && (
+        <div role="alert" className="text-sm text-danger">
+          โหลดรอบคำนวณไม่สำเร็จ
+          <button type="button" onClick={interval.retry} className="focus-ring ml-2 min-h-10 font-semibold underline">
+            ลองโหลดรอบคำนวณใหม่
+          </button>
+        </div>
+      )}
+      {canConfigureDashboard && interval.minutes !== null && (
         <>
           <label className="text-sm font-semibold text-ink">
             รอบคำนวณกลางทั้งระบบ (นาที)
@@ -345,32 +309,37 @@ export function Dashboard({
               min={10}
               max={1440}
               step={1}
-              value={intervalMinutes}
-              disabled={managerBusy === "save"}
-              onChange={(event) => setIntervalMinutes(Number(event.target.value))}
+              value={interval.minutes}
+              disabled={interval.saving}
+              aria-invalid={!interval.valid}
+              aria-describedby={interval.valid ? undefined : "dashboard-interval-error"}
+              onChange={(event) => interval.setMinutes(event.target.value === "" ? "" : Number(event.target.value))}
               className="focus-ring mt-1 block h-10 w-40 rounded-md border border-black/15 px-3"
             />
           </label>
           <button
             type="button"
-            onClick={saveRefreshInterval}
-            disabled={managerBusy !== null}
+            onClick={interval.save}
+            disabled={!interval.canSave}
             className="focus-ring flex h-10 items-center gap-2 rounded-lg bg-commit px-3 text-sm font-semibold text-white shadow-sm hover:bg-commit/90 disabled:opacity-50"
           >
-            {managerBusy === "save" ? (
+            {interval.saving ? (
               <LoaderCircle className="animate-spin" size={16} />
             ) : (
               <Save size={16} />
             )}
             บันทึกรอบ
           </button>
+          {!interval.valid && <p id="dashboard-interval-error" className="text-sm text-danger">
+            กรอกจำนวนเต็มตั้งแต่ 10 ถึง 1,440 นาที
+          </p>}
         </>
       )}
       {canRequestDashboardRefresh && (
         <button
           type="button"
           onClick={requestRefresh}
-          disabled={managerBusy !== null || refreshWorking}
+          disabled={interval.saving || refreshWorking}
           aria-describedby="dashboard-refresh-status"
           className="focus-ring flex h-10 items-center gap-2 rounded-lg bg-settings px-3 text-sm font-semibold text-white shadow-sm hover:bg-settings/90 disabled:opacity-50"
         >
@@ -444,15 +413,10 @@ export function Dashboard({
   }
 
   const summary = snapshot.data.summary;
-  const visibleRows = history.isPlaceholderData ? [] : history.data?.rows ?? [];
+  const historyData = history.isError ? undefined : history.data;
+  const visibleRows = historyData?.rows ?? [];
   const branchReceipts = summary?.rubberRemaining?.branchReceipts;
-  const hasCurrentSummary = Boolean(
-    summary?.cashToday
-      && summary.rubberRemaining
-      && branchReceipts
-      && summary.purchaseToday.averagePrice !== undefined,
-  );
-  if (!summary || !hasCurrentSummary || !branchReceipts) {
+  if (!summary?.cashToday || !branchReceipts || summary.purchaseToday?.averagePrice === undefined) {
     return (
       <div className="space-y-5">
         <section className="rounded-xl border border-mint/80 bg-white p-6 text-center shadow-panel">
@@ -481,6 +445,7 @@ export function Dashboard({
       </div>
     );
   }
+  const showKip = Boolean(selectedLocation.kipSettings?.visible || summary.netCashFlowKip);
   const showRubber = canInspectPurchaseProduct(selectedLocation, "rubber", canConfigureDashboard);
   const showDriedCassava = canInspectPurchaseProduct(selectedLocation, "dried_cassava", canConfigureDashboard);
   const showCassava = canInspectPurchaseProduct(selectedLocation, "cassava", canConfigureDashboard);
@@ -519,16 +484,18 @@ export function Dashboard({
           <p className="mt-1 text-pretty text-sm text-ink/60">
             วันนี้ · รับ {formatCashAmount(summary.cashToday.income, "บาท")} · จ่ายจริง {formatCashAmount(summary.cashToday.expense, "บาท")} · สุทธิ {formatCashAmount(summary.cashToday.net, "บาท")}
           </p>
-          {(selectedLocation.kipSettings?.visible || summary.netCashFlowKip) ? (
+          {showKip && (summary.netCashFlowKip == null || !summary.cashTodayKip ? (
+            <p role="status" className="mt-4 text-sm text-ink/60">ยังไม่มีผลคำนวณเงินกีบ</p>
+          ) : (
             <>
-              <p className={cn("mt-4 text-pretty text-3xl font-bold tabular-nums", (summary.netCashFlowKip ?? 0) < 0 ? "text-danger" : "text-leaf")}>
-                {formatCashAmount(summary.netCashFlowKip ?? 0, "กีบ")}
+              <p className={cn("mt-4 text-pretty text-3xl font-bold tabular-nums", summary.netCashFlowKip < 0 ? "text-danger" : "text-leaf")}>
+                {formatCashAmount(summary.netCashFlowKip, "กีบ")}
               </p>
               <p className="mt-1 text-pretty text-sm text-ink/60">
-                วันนี้ · รับ {formatCashAmount(summary.cashTodayKip?.income ?? 0, "กีบ")} · จ่ายจริง {formatCashAmount(summary.cashTodayKip?.expense ?? 0, "กีบ")} · สุทธิ {formatCashAmount(summary.cashTodayKip?.net ?? 0, "กีบ")}
+                วันนี้ · รับ {formatCashAmount(summary.cashTodayKip.income, "กีบ")} · จ่ายจริง {formatCashAmount(summary.cashTodayKip.expense, "กีบ")} · สุทธิ {formatCashAmount(summary.cashTodayKip.net, "กีบ")}
               </p>
             </>
-          ) : null}
+          ))}
         </section>
 
         {showRubber && <ProductOverviewCard key={`${selectedLocation.id}:rubber:${showsPurchaseProduct(selectedLocation, "rubber")}`} title="ภาพรวมบิลยาง" hidden={!showsPurchaseProduct(selectedLocation, "rubber")} className="xl:col-span-2">
@@ -680,20 +647,17 @@ export function Dashboard({
           <div>
             <h2 className="text-lg font-bold text-ink">ประวัติรายการเงินล่าสุด</h2>
             <p className="text-sm text-ink/50">
-              หน้า {historyPage} · 10 เหตุการณ์ต่อหน้า · เก็บย้อนหลัง {history.data?.retentionDays ?? 15} วัน
+              หน้า {historyPage} · 10 เหตุการณ์ต่อหน้า{historyData?.retentionDays && ` · เก็บย้อนหลัง ${historyData.retentionDays} วัน`}
             </p>
           </div>
           <label className="text-sm font-semibold text-ink/70">
             วันที่เกิดเหตุการณ์
             <input
               type="date"
-              value={historyDate ?? history.data?.selectedDate ?? ""}
-              min={history.data?.availableFrom}
-              max={history.data?.availableTo}
-              onChange={(event) => {
-                setHistoryDate(event.target.value || null);
-                setHistoryPage(1);
-              }}
+              value={historyDate ?? historyData?.selectedDate ?? ""}
+              min={historyData?.availableFrom}
+              max={historyData?.availableTo}
+              onChange={(event) => setFilters({ ...current, date: event.target.value || null, page: 1 })}
               className="focus-ring ml-2 h-9 rounded-md border border-black/15 bg-white px-2 text-sm text-ink"
             />
           </label>
@@ -707,10 +671,7 @@ export function Dashboard({
                 key={filter.value}
                 type="button"
                 aria-pressed={active}
-                onClick={() => {
-                  setHistoryAction(filter.value);
-                  setHistoryPage(1);
-                }}
+                onClick={() => setFilters({ ...current, action: filter.value, page: 1 })}
                 className={`focus-ring inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-semibold transition-colors ${
                   active
                     ? "bg-actionSecondary text-white hover:bg-actionSecondary/90"
@@ -723,7 +684,7 @@ export function Dashboard({
                     active ? "bg-white/20 text-white" : "bg-field text-ink/70"
                   }`}
                 >
-                  {history.data?.counts[filter.value] ?? 0}
+                  {historyData?.counts[filter.value] ?? "—"}
                 </span>
               </button>
             );
@@ -735,6 +696,15 @@ export function Dashboard({
           )}
         </div>
 
+        {history.isError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 py-4 text-sm text-danger">
+            โหลดประวัติรายการเงินไม่สำเร็จ
+            <button type="button" disabled={history.isFetching} onClick={() => void history.refetch()}
+              className="focus-ring rounded-lg bg-actionSecondary px-3 py-2 font-semibold text-white">ลองใหม่</button>
+            {historyDate && <button type="button" onClick={() => setFilters(initialHistory(selectedLocation.id))}
+              className="focus-ring rounded-lg px-3 py-2 font-semibold text-ink underline">ล้างตัวกรอง</button>}
+          </div>
+        ) : <>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1040px] border-collapse text-sm">
             <thead>
@@ -784,10 +754,10 @@ export function Dashboard({
           </table>
         </div>
 
-        <HistoryPagination page={historyPage} total={history.data?.counts[historyAction] ?? 0}
-          disabled={!online || history.isFetching || history.isError} onPage={(page) => {
-            setHistoryDate(historyDate ?? history.data?.selectedDate ?? null); setHistoryPage(page);
-          }} />
+        <HistoryPagination page={historyPage} total={historyData?.counts[historyAction] ?? 0}
+          disabled={history.isFetching || !historyData} onPage={(page) =>
+            setFilters({ ...current, date: historyDate ?? historyData?.selectedDate ?? null, page })} />
+        </>}
       </section>
     </div>
   );

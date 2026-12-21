@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { hasSystemManagerAccess, requireAuth } from "@/lib/server/auth";
-import { validDashboardSnapshot, dashboardUnavailable } from "@/lib/server/dashboard-response";
+import {
+  DASHBOARD_HEADERS as NO_STORE_HEADERS, dashboardAccessDenied, dashboardForbidden,
+  validDashboardSnapshot, dashboardUnavailable,
+} from "@/lib/server/dashboard-response";
 import { isUuid, sameUuid } from "@/lib/validation/primitives";
 
 export const dynamic = "force-dynamic";
-
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,16 +28,14 @@ async function readSnapshot(request: NextRequest) {
   const locationId = request.nextUrl.searchParams.get("locationId");
   if (!isUuid(locationId) || (!hasSystemManagerAccess(result.auth)
     && !result.auth.locationIds.some(id => sameUuid(id, locationId)))) {
-    return NextResponse.json(
-      { error: "ไม่มีสิทธิ์เข้าถึงสาขา" },
-      { status: 403, headers: NO_STORE_HEADERS },
-    );
+    return dashboardForbidden();
   }
 
   const { data, error } = await result.supabase.rpc("get_dashboard_snapshot", {
     p_location_id: locationId.toLowerCase(),
   });
   if (error) {
+    if (dashboardAccessDenied(error)) return dashboardForbidden();
     console.error("Dashboard snapshot error:", error.message);
     return NextResponse.json(
       { error: "โหลดผลคำนวณ Dashboard ไม่สำเร็จ" },

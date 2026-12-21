@@ -1,11 +1,11 @@
-export type DashboardStockItem = {
+type DashboardStockItem = {
   productId: string;
   name: string;
   unit: string;
   balance: number;
 };
 
-export type DashboardRubberMetrics = {
+type DashboardRubberMetrics = {
   billCount: number;
   netWeight: number;
   averagePrice: number | null;
@@ -62,7 +62,7 @@ export type DashboardSummary = {
   };
 };
 
-export type DashboardRow = {
+type DashboardRow = {
   id: string;
   kind: string;
   number: string;
@@ -88,11 +88,6 @@ export type DashboardSnapshot = {
 
 export type DashboardRefreshRequest = DashboardSnapshot & {
   requestedVersion: number;
-};
-
-export type DashboardMoneyFeed = {
-  rows: DashboardRow[];
-  nextCursor: string | null;
 };
 
 export type DashboardMoneyHistoryAction = "all" | "create" | "update" | "delete";
@@ -121,9 +116,9 @@ export type DashboardMoneyHistory = {
   nextCursor: string | null;
 };
 
-export type DashboardLegacySummary = Omit<
+type DashboardLegacySummary = Pick<
   DashboardSummary,
-  "purchaseToday" | "rubberRemaining" | "cashToday"
+  "purchase7Days" | "netCashFlow" | "operatingExpenseAccumulated" | "rubberInventoryWeight" | "waterLoss7Days" | "stock"
 > & {
   purchaseToday: Pick<
     DashboardSummary["purchaseToday"],
@@ -131,8 +126,10 @@ export type DashboardLegacySummary = Omit<
   >;
 };
 
-export type DashboardOverview = DashboardMoneyFeed & {
+export type DashboardOverview = {
   summary: DashboardLegacySummary;
+  rows: DashboardRow[];
+  nextCursor: string | null;
 };
 
 export type DashboardBranchCashStatus =
@@ -156,19 +153,19 @@ export type DashboardBranchSummary = {
   } | null;
 };
 
-export type DashboardBranchProductSummary = {
+type DashboardBranchProductSummary = {
   purchaseToday: DashboardSummary["purchaseToday"];
   remainingWeight: number;
 };
 
-export type DashboardStockThreshold = {
+type DashboardStockThreshold = {
   productId: string;
   name: string;
   unit: string;
   minimumBalance: number | null;
 };
 
-export type DashboardAlertThresholds = {
+type DashboardAlertThresholds = {
   locationId: string;
   purchaseAverageMin: number | null;
   netCashMin: number;

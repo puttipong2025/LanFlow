@@ -16,7 +16,7 @@ type Approval = {
   currentLocationId?: string | null; adjustment?: boolean;
 };
 type PaymentChange = {
-  sourceType: "transaction" | "payroll_slip"; sourceId: string; paymentAmount: number; amountLabel: string;
+  sourceType: "transaction" | "payroll_slip"; sourceId: string; expectedPaymentRevision?: number; paymentAmount: number; amountLabel: string;
   primaryLocationId?: string | null; currentLocationId?: string | null;
 };
 type WageChange = { userId: string; employeeName: string; wageText: string; preview: WageRecalculationPreview };
@@ -111,6 +111,7 @@ export function ManagerDialogs({
           onChangePayment={(slip) => setPendingPaymentChange({
             sourceType: 'payroll_slip',
             sourceId: slip.id,
+            expectedPaymentRevision: slip.payment_revision ?? 0,
             paymentAmount: Number(slip.net_pay) || 0,
             amountLabel: 'ยอดสุทธิที่ใช้จ่าย',
             primaryLocationId: payrollUser.primary_location_id,
@@ -157,6 +158,7 @@ export function ManagerDialogs({
         <PaymentAllocationModal
           locations={expenseLocations}
           paymentAmount={pendingPaymentChange.paymentAmount}
+          expectedPaymentRevision={pendingPaymentChange.expectedPaymentRevision ?? 0}
           amountLabel={pendingPaymentChange.amountLabel}
           primaryLocationId={pendingPaymentChange.primaryLocationId}
           onClose={() => setPendingPaymentChange(null)}

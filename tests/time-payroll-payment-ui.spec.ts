@@ -93,13 +93,13 @@ test("approval uses the shared payment dialog and persists the displayed payer o
   const approve = payroll.getByRole("button", { name: "อนุมัติ", exact: true });
   await approve.click();
   const payment = page.getByRole("dialog", { name: "เลือกวิธีจ่าย", exact: true });
-  await expect(payment.getByRole("radio")).toHaveCount(2);
+  await expect(payment.getByRole("radio")).toHaveCount(3);
   await expect(payment.getByRole("radio", { checked: true })).toHaveCount(0);
   await payment.press("Escape");
   await expect(approve).toBeFocused();
   expect(approvalCalls).toBe(0);
   await approve.click();
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
   const netCashFlowCard = payment.getByText("รับ–จ่ายสุทธิของสาขา").locator("..");
@@ -110,13 +110,13 @@ test("approval uses the shared payment dialog and persists the displayed payer o
   await payment.getByText("จ่ายนอกระบบ", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await expect(payment.getByLabel("สาขาที่จ่ายส่วนต่าง")).toHaveCount(0);
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveValue("200");
   await expect(payment.getByLabel("สาขาที่จ่ายส่วนต่าง")).toHaveValue(branch.id);
   const submitPayment = payment.getByRole("button", { name: "อนุมัติ", exact: true });
-  await expect(submitPayment).toHaveClass(/bg-river/);
+  await expect(submitPayment).toHaveClass(/bg-commit/);
   const transferInput = payment.getByLabel("ยอดโอนเงิน");
   await transferInput.fill("0");
   await transferInput.blur();
@@ -191,7 +191,7 @@ test("auto-approved payroll chooses the payer before creation and fits a narrow 
   expect(createCalls).toBe(0);
   await expect(create.getByRole("button", { name: "ยืนยันสร้างสลิป" })).toBeFocused();
   await create.getByRole("button", { name: "ยืนยันสร้างสลิป" }).click();
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
   await expect(payment.getByText(/ข้อมูลอาจไม่สด/)).toBeVisible();
@@ -242,7 +242,7 @@ test("late branch summaries preserve manual input and a branch change starts a n
   const payroll = page.getByRole("dialog", { name: "สลิปเงินเดือนของ พนักงานวิธีจ่าย" });
   await payroll.getByRole("button", { name: "อนุมัติ", exact: true }).click();
   const payment = page.getByRole("dialog", { name: "เลือกวิธีจ่าย", exact: true });
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveValue("500");
@@ -291,7 +291,7 @@ test("a failed first summary request keeps the dialog usable with a full-transfe
   const payroll = page.getByRole("dialog", { name: "สลิปเงินเดือนของ พนักงานวิธีจ่าย" });
   await payroll.getByRole("button", { name: "อนุมัติ", exact: true }).click();
   const payment = page.getByRole("dialog", { name: "เลือกวิธีจ่าย", exact: true });
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
 
@@ -333,7 +333,7 @@ test("a malformed branch-summary timestamp cannot crash the payment dialog", asy
   const payroll = page.getByRole("dialog", { name: "สลิปเงินเดือนของ พนักงานวิธีจ่าย" });
   await payroll.getByRole("button", { name: "อนุมัติ", exact: true }).click();
   const payment = page.getByRole("dialog", { name: "เลือกวิธีจ่าย", exact: true });
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
 
@@ -377,7 +377,7 @@ test("a failed branch snapshot is disclosed while keeping the full-transfer fall
   const payroll = page.getByRole("dialog", { name: "สลิปเงินเดือนของ พนักงานวิธีจ่าย" });
   await payroll.getByRole("button", { name: "อนุมัติ", exact: true }).click();
   const payment = page.getByRole("dialog", { name: "เลือกวิธีจ่าย", exact: true });
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
 
@@ -454,7 +454,7 @@ test("a time-payroll manager without the business app header still receives the 
   const payroll = page.getByRole("dialog", { name: "สลิปเงินเดือนของ พนักงานวิธีจ่าย" });
   await payroll.getByRole("button", { name: "อนุมัติ", exact: true }).click();
   const payment = page.getByRole("dialog", { name: "เลือกวิธีจ่าย", exact: true });
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
 
@@ -467,7 +467,7 @@ test("a time-payroll manager without the business app header still receives the 
   netCashFlow = 100;
   await payroll.getByRole("button", { name: "อนุมัติ", exact: true }).click();
   await expect.poll(() => summaryRequests).toBe(2);
-  await payment.getByText("โอนเงิน + สาขาจ่าย", { exact: true }).click();
+  await payment.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
   await expect(payment.getByLabel("ยอดโอนเงิน")).toHaveCount(0);
   await payment.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
 
@@ -482,4 +482,54 @@ test("a time-payroll manager without the business app header still receives the 
   await expect(netCashFlowCard.getByText("฿100.00", { exact: true })).toBeVisible();
   await expect(payment.getByText(/ข้อมูลอาจไม่สด/)).toBeVisible();
   expect(summaryRequests).toBe(2);
+});
+
+
+test("cash payment uses the real API and database then reverses to outside", async ({ page }) => {
+  test.skip(!process.env.PAYROLL_VERIFY_DATABASE_URL || !process.env.PAYROLL_VERIFY_APP_URL, "Requires dedicated payroll database and API");
+  const { default: postgres } = await import("postgres");
+  const target = new URL(process.env.PAYROLL_VERIFY_DATABASE_URL!);
+  if (target.hostname !== "127.0.0.1" || !target.pathname.startsWith("/lanflow_payroll_currency_")) throw new Error("Dedicated Local database required");
+  const sql = postgres(target.toString());
+  const sourceId = crypto.randomUUID();
+  const testEmployee = { ...employee, id: crypto.randomUUID() };
+  await page.setViewportSize({width:390,height:844});
+  try {
+    await sql`insert into public.profiles(id,phone,name,role,is_active) values(${testEmployee.id},${"08"+Date.now().toString().slice(-8)},${testEmployee.name},'user',true) on conflict(id) do nothing`;
+    await sql`insert into public.user_locations(user_id,location_id,is_primary) values(${testEmployee.id},${branch.id},true) on conflict do nothing`;
+    await sql`insert into private.kip_rate_history(location_id,revision,rate) values(${branch.id},1,650) on conflict do nothing`;
+    await sql`insert into public.payroll_slips(id,profile_id,month,gross_pay,total_deductions,net_pay,total_days,daily_wage,status,created_by)
+      values(${sourceId},${testEmployee.id},'2026-12',10000,0,10000,20,500,'PENDING','00000000-0000-4000-8000-000000000001')`;
+    await mockBranchSummaries(page);
+    await page.route("**/api/lanflow/time-tracking/admin", async route => {
+      if (route.request().method() === "GET") await route.fulfill({json:{permissions:{canManage:true,canDecide:true,canConfigure:true},users:[testEmployee],paymentLocations:[{...branch,kipSettings:{visible:true,rate:650,revision:1}}],pendingSlips:[],pendingTransactions:[],admins:[]}});
+      else await route.continue();
+    });
+    await page.goto("/");
+    await page.getByRole("button",{name:/^เวลาและเงินเดือน/}).click();
+    await page.getByLabel("กรองสาขา").selectOption(branch.id);
+    await page.getByRole("button",{name:/^จัดการสลิปเงินเดือนของ พนักงานวิธีจ่าย/}).click();
+    const payroll=page.getByRole("dialog",{name:"สลิปเงินเดือนของ พนักงานวิธีจ่าย"});
+    await payroll.getByRole("button",{name:"อนุมัติ",exact:true}).first().click();
+    const modal=page.getByRole("dialog",{name:"เลือกวิธีจ่าย",exact:true});
+    await modal.getByText("จ่ายสด กีบ (₭) หรือบาท (฿)",{exact:true}).click();
+    await modal.getByRole("button",{name:"จ่ายผสม",exact:true}).click();
+    await modal.getByLabel("ยอดจ่ายบาท").fill("4000");
+    await page.screenshot({path:"test-results/payroll-currency-mobile.png",fullPage:true});
+    const response=page.waitForResponse(r=>r.url().includes("/time-tracking/admin") && r.request().postDataJSON()?.action==="APPROVE_PAYROLL_SLIP");
+    await modal.getByRole("button",{name:"อนุมัติ",exact:true}).click();
+    expect((await response).status()).toBe(200);
+    await expect(modal).toHaveCount(0);
+    const [saved]=await sql`select currency_payment,payment_revision from public.payroll_slips where id=${sourceId}`;
+    expect(saved.currency_payment).toMatchObject({baht:4000,kip:3900000});
+    expect(saved.payment_revision).toBe(1);
+    await expect(payroll.getByText(/จ่ายสด.*3,900,000 กีบ/)).toBeVisible();
+    await payroll.getByRole("button",{name:"เปลี่ยนวิธีจ่าย",exact:true}).first().click();
+    const change=page.getByRole("dialog",{name:"เปลี่ยนวิธีจ่าย",exact:true});
+    await change.getByText("จ่ายนอกระบบ",{exact:true}).click();
+    await change.getByRole("button",{name:"บันทึก",exact:true}).click();
+    await expect(change).toHaveCount(0);
+    const [reversed]=await sql`select currency_payment,payment_channel from public.payroll_slips where id=${sourceId}`;
+    expect(reversed).toMatchObject({currency_payment:null,payment_channel:"outside_system"});
+  } finally { await sql.end(); }
 });

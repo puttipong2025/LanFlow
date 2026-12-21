@@ -4,12 +4,25 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireSystemManager } from "@/lib/server/auth";
 import { summarizeUpstreamError } from "@/lib/server/auth-access-failure";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
+import { isDashboardInterval } from "@/lib/dashboard-freshness";
 import { isJsonObject, isUuid } from "@/lib/validation/primitives";
-import { DASHBOARD_HEADERS as NO_STORE_HEADERS, dashboardThreshold,
-  dashboardUnavailable, isDashboardInterval, validDashboardConfig, validDashboardSettings,
-  validDashboardThresholds } from "@/lib/server/dashboard-response";
+import { DASHBOARD_HEADERS as NO_STORE_HEADERS, dashboardAccessDenied, dashboardThreshold,
+  dashboardUnavailable, validDashboardConfig } from "@/lib/server/dashboard-response";
 
 const UNAVAILABLE = "ระบบข้อมูล Dashboard ชั่วคราวไม่พร้อมใช้งาน";
+
+function configError(error: { code: string; message: string }) {
+  const messages = ["เกณฑ์สต็อกไม่ถูกต้อง", "เกณฑ์แจ้งเตือนต้องไม่ติดลบ", "ไม่พบสาขาที่เปิดใช้งาน", "ไม่พบสินค้าที่เปิดใช้งาน"];
+  if (dashboardAccessDenied(error)
+    || (error.code === "P0001" && /ไม่มีสิทธิ์|FORBIDDEN/.test(error.message))) {
+    return NextResponse.json({ error: "ไม่มีสิทธิ์ตั้งค่า Dashboard" }, { status: 403, headers: NO_STORE_HEADERS });
+  }
+  if ((error.code === "P0001" && messages.includes(error.message)) || error.code === "22003") {
+    return NextResponse.json({ error: error.code === "22003" ? "เกณฑ์แจ้งเตือนเกินขอบเขตที่รองรับ" : error.message }, { status: 400, headers: NO_STORE_HEADERS });
+  }
+  console.error("Dashboard config unavailable", summarizeUpstreamError(error));
+  return dashboardUnavailable(UNAVAILABLE);
+}
 
 export async function GET(request: NextRequest) {
   try { return await readConfigRequest(request); }
@@ -52,10 +65,7 @@ async function readConfig(supabase: SupabaseClient, locationId: string) {
     thresholdsResult.error ||
     locationsResult.error ||
     snapshotResult.error;
-  if (error) {
-    console.error("Dashboard config unavailable", summarizeUpstreamError(error));
-    return dashboardUnavailable(UNAVAILABLE);
-  }
+  if (error) return configError(error);
 
   if (!isJsonObject(settingsResult.data)) return dashboardUnavailable(UNAVAILABLE);
   const payload = { ...settingsResult.data, thresholds: thresholdsResult.data,
@@ -106,9 +116,7 @@ async function updateConfig(request: NextRequest) {
     !stockItems.every(
       (item) =>
         isJsonObject(item) &&
-        "productId" in item &&
         isUuid(item.productId) &&
-        "minimumBalance" in item &&
         (item.minimumBalance === null ||
           dashboardThreshold(item.minimumBalance)),
     )
@@ -122,7 +130,7 @@ async function updateConfig(request: NextRequest) {
   if (new Set(ids).size !== ids.length) return NextResponse.json({ error: "เกณฑ์สต็อกซ้ำกัน" }, { status: 400, headers: NO_STORE_HEADERS });
 
   const saveResult = await result.supabase.rpc(
-    "save_dashboard_manager_config",
+    "save_dashboard_manager_config_with_snapshot",
     {
       p_location_id: locationId,
       p_interval_minutes: intervalMinutes,
@@ -131,20 +139,16 @@ async function updateConfig(request: NextRequest) {
       p_stock_items: stockItems,
     },
   );
-  if (saveResult.error) {
-    const error = saveResult.error;
-    const messages = ["เกณฑ์สต็อกไม่ถูกต้อง", "เกณฑ์แจ้งเตือนต้องไม่ติดลบ", "ไม่พบสาขาที่เปิดใช้งาน"];
-    if (error.code === "42501" || (error.code === "P0001" && /ไม่มีสิทธิ์|FORBIDDEN/.test(error.message))) {
-      return NextResponse.json({ error: "ไม่มีสิทธิ์ตั้งค่า Dashboard" }, { status: 403, headers: NO_STORE_HEADERS });
-    }
-    if ((error.code === "P0001" && messages.includes(error.message)) || error.code === "22003") {
-      return NextResponse.json({ error: error.code === "22003" ? "เกณฑ์แจ้งเตือนเกินขอบเขตที่รองรับ" : error.message }, { status: 400, headers: NO_STORE_HEADERS });
-    }
-    console.error("Dashboard config save unavailable", summarizeUpstreamError(error));
+  if (saveResult.error) return configError(saveResult.error);
+  if (!isJsonObject(saveResult.data)) return dashboardUnavailable(UNAVAILABLE);
+  const { settings, thresholds, locations, snapshot } = saveResult.data;
+  if (!isJsonObject(settings)) return dashboardUnavailable(UNAVAILABLE);
+  const payload = { ...settings, thresholds, locations, snapshot };
+  if (!validDashboardConfig(payload, locationId) || payload.intervalMinutes !== intervalMinutes
+    || payload.thresholds.netCashMin !== netCashMin || payload.thresholds.purchaseAverageMin !== purchaseAverageMin) {
     return dashboardUnavailable(UNAVAILABLE);
   }
-
-  if (!isJsonObject(saveResult.data) || !validDashboardSettings(saveResult.data.settings)
-    || !validDashboardThresholds(saveResult.data.thresholds, locationId)) return dashboardUnavailable(UNAVAILABLE);
-  return readConfig(result.supabase, locationId);
+  const balances = new Map(payload.thresholds.stockItems.map(item => [item.productId.toLowerCase(), item.minimumBalance]));
+  if (stockItems.some((item, i) => balances.get(ids[i]) !== item.minimumBalance)) return dashboardUnavailable(UNAVAILABLE);
+  return NextResponse.json(payload, { headers: NO_STORE_HEADERS });
 }

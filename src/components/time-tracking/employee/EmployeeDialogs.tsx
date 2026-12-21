@@ -151,6 +151,7 @@ export function EmployeeDialogs({
         <PaymentAllocationModal
           locations={expenseLocations}
           paymentAmount={Number(pendingExpenseLocationTx.amount) || 0}
+          expectedPaymentRevision={pendingExpenseLocationTx.payment_revision ?? 0}
           amountLabel="ยอดเบิกที่ใช้จ่าย"
           primaryLocationId={primaryLocationId}
           onClose={() => setPendingExpenseLocationTx(null)}

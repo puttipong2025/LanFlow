@@ -130,6 +130,25 @@ test("queue outages and malformed receipts never become a denial or start backgr
   }
 });
 
+test("a queue receipt must identify the pending version before starting background work", async () => {
+  for (const patch of [{ requestedVersion: 3 }, { requestedVersion: 1 }, { snapshotVersion: 2 },
+    { status: "ready" }, { sourceVersion: "2" }, { snapshotVersion: -1 }]) {
+    const h = harness({ queue: () => Response.json({ ...queued, ...patch }) });
+    const response = await h.post();
+    expect.soft(response.status, JSON.stringify(patch)).toBe(503);
+    expect.soft(h.background).toHaveLength(0);
+    expect.soft(h.calls).toEqual(["user", "queue_dashboard_refresh"]);
+    await Promise.all(h.background);
+  }
+});
+
+test("Next also rejects an inconsistent receipt from a previously deployed Edge", async () => {
+  const h = harness({ edge: () => Response.json({ ...queued, requestedVersion: 999 }, { status: 202 }) });
+  const response = await h.post();
+  expect(response.status).toBe(503);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+});
+
 test("confirmed session and branch denials keep their status through both endpoints", async () => {
   const expired = harness({ auth: () => Response.json({ message: "private session diagnostic" }, { status: 401 }) });
   const forbidden = harness({ queue: () => Response.json({

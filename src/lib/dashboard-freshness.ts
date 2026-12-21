@@ -1,11 +1,14 @@
 import type { DashboardSnapshot } from "@/types/dashboard";
 
+export function isDashboardInterval(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 10 && value <= 1440;
+}
+
 const STATUS_LABELS = {
   dirty: "ข้อมูลรออัปเดต",
   queued: "อยู่ในคิวคำนวณ",
   running: "กำลังคำนวณ",
   failed: "อัปเดตไม่สำเร็จ",
-  ready: null,
 } as const;
 
 export function dashboardStatusLabel(
@@ -31,7 +34,8 @@ export function dashboardPollInterval(
     return Number.isFinite(nextCheck) ? Math.max(5_000, nextCheck - now) : 30_000;
   }
   if (!data.summary || !data.summary.rubberRemaining?.branchReceipts) return 5_000;
-  if (data.status === "ready") return false;
+  // A ready snapshot can become dirty after a write in another session or at day rollover.
+  if (data.status === "ready") return 60_000;
   const nextCheck = Date.parse(data.nextCheckAt ?? "");
   return Number.isFinite(nextCheck) ? Math.max(5_000, nextCheck - now) : 5_000;
 }

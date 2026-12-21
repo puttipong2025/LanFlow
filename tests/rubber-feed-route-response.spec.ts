@@ -537,6 +537,28 @@ test("rubber bill feed preserves valid pending approval reasons", async () => {
   expect(response.status).toBe(500);
 });
 
+test("pending feed rejects two different bills sharing a request ID even in valid sort order", async () => {
+  const ids = ["7a000000-0000-4000-8000-000000000022", "7a000000-0000-4000-8000-000000000023"];
+  const rows = ids.map(id => ({
+    row_kind: "bill", id, location_id: locationId, work_identity: `bill:${id}`,
+    operational_sort_at: "2026-10-05T00:00:00Z", record_status: "active", items: [],
+    revision_no: 1, approval_pending: true, approval_request_id: id,
+    approval_operation: "update", approval_reasons: ["price"],
+    approval_proposed_summary: { customerName: "ลูกค้า", billDate: "2026-10-05", billType: "บิลเครื่องชั่งเล็ก",
+      netWeight: 100, averagePrice: 42, netRubberValue: 4200, deductionTotal: 0, netTotal: 4200 },
+  }));
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/feed/route")>(
+    "src/app/api/lanflow/rubber-bills/feed/route.ts",
+    feedRouteDependencies({ rows, hasMore: false, nextSortAt: null, nextWorkIdentity: null }),
+  );
+  const read = () => route.GET({ headers: new Headers(), nextUrl: new URL(`http://local/?locationId=${locationId}&mode=pending_approval`) } as never);
+  expect((await read()).status).toBe(200);
+  rows[1].approval_request_id = ids[0];
+  expect((await read()).status).toBe(500);
+  rows[1].approval_request_id = ids[0].toUpperCase();
+  expect((await read()).status).toBe(500);
+});
+
 test("rubber bill feed accepts PostgreSQL-canonical location UUID casing", async () => {
   const requestId = "71000000-0000-4000-8000-000000000022";
   const row = {

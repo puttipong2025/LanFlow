@@ -1,3 +1,4 @@
+import type { CurrencyPayment } from "@/lib/currency/payment";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -23,6 +24,7 @@ async function sourceMetadata(
     expense_location_id: string | null;
     expense_location_name?: string | null;
     payment_channel?: string | null;
+    currency_payment?: CurrencyPayment | null;
     payment_transfer_amount?: number | null;
     amount?: number | null;
     net_pay?: number | null;
@@ -38,15 +40,19 @@ async function sourceMetadata(
   if (approver.error) throw approver.error;
   if (!profile.data) return null;
 
+  const branchName = source.expense_location_name?.trim()
+    || (source.expense_location_id ? "(ไม่พบชื่อสาขาผู้จ่าย)" : null);
+
   return {
     employeeName: profile.data.name as string,
     approverName: approver.data?.name as string | undefined,
     paymentLabel: paymentAllocationSourceLabel({
       channel: source.payment_channel,
+      currencyPayment: source.currency_payment,
       transferAmount: Number(source.payment_transfer_amount || 0),
       sourceAmount: Number(source.amount ?? source.net_pay ?? 0),
       locationName: source.expense_location_name,
-    }) ?? (source.expense_location_name ? `จ่ายโดยสาขา ${source.expense_location_name}` : "จ่ายนอกระบบ"),
+    }) ?? (branchName ? `จ่ายโดยสาขา ${branchName}` : "จ่ายนอกระบบ"),
   };
 }
 
@@ -66,7 +72,7 @@ export async function GET(
     if (sourceType === "payroll") {
       const sourceResponse = await result.supabase
         .from("payroll_slips")
-        .select("id, profile_id, month, gross_pay, total_deductions, net_pay, total_days, daily_wage, slip_data, status, approved_by, admin_comment, created_at, history_creator_name, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, approved_at, cancelled_at")
+        .select("id, profile_id, month, gross_pay, total_deductions, net_pay, total_days, daily_wage, slip_data, status, approved_by, admin_comment, created_at, history_creator_name, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, currency_payment, approved_at, cancelled_at")
         .eq("id", id)
         .maybeSingle();
       if (sourceResponse.error) throw sourceResponse.error;
@@ -96,7 +102,7 @@ export async function GET(
 
     const sourceResponse = await result.supabase
       .from("financial_transactions")
-      .select("id, profile_id, type, amount, status, admin_comment, created_at, history_creator_name, remaining_amount, approved_by, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, approved_at, cancelled_at, effective_date, description")
+      .select("id, profile_id, amount, status, admin_comment, created_at, history_creator_name, remaining_amount, approved_by, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, currency_payment, approved_at, cancelled_at, effective_date, description")
       .eq("id", id)
       .eq("type", "WITHDRAWAL")
       .maybeSingle();

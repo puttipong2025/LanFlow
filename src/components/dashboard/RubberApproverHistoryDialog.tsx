@@ -31,7 +31,7 @@ export default function RubberApproverHistoryDialog({ ownerScope, online, onClos
           <div><p className="text-pretty font-semibold text-leaf">เก็บประวัติย้อนหลัง {data.retentionDays} วัน · {data.availableFrom} – {data.availableTo}</p><p className="mt-1 text-pretty text-xs text-ink/60">ยอดนับเฉพาะการอนุมัติสำเร็จที่ยังอยู่ในช่วงเก็บประวัติ</p></div>
           <button type="button" className="focus-ring min-h-11 px-2 text-sm font-semibold text-leaf underline underline-offset-4" onClick={() => setRetentionOpen(true)}>ดูการเก็บประวัติ →</button>
         </div>}
-        <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); change({ search: search.trim(), actor: "" }); }}>
+        <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); change({ search: search.trim(), actor: "", action: "all" }); }}>
           <label className="grid min-w-0 flex-1 gap-1.5 text-sm font-semibold text-ink/70">ค้นหาผู้อนุมัติ<input aria-label="ค้นหาผู้อนุมัติ" value={search} maxLength={100} onChange={e => setSearch(e.target.value)} placeholder="ชื่อผู้อนุมัติหรือบัญชี" className="focus-ring min-h-11 rounded-lg border border-black/15 px-3" /></label>
           <button type="submit" className={cn(button, "bg-commit text-white")}>ค้นหา</button>
           <label className="grid gap-1.5 text-sm font-semibold text-ink/70">สาขา<select aria-label="สาขาประวัติอนุมัติ" value={filters.locationId} disabled={!data} onChange={e => change({ locationId: e.target.value })} className="focus-ring min-h-11 rounded-lg border border-black/15 bg-white px-3"><option value="">ทุกสาขา</option>{data?.locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
@@ -41,8 +41,9 @@ export default function RubberApproverHistoryDialog({ ownerScope, online, onClos
         </form>
         {query.isFetching && <div role="status" className="space-y-2"><p className="text-pretty text-sm text-ink/60">กำลังโหลดประวัติ...</p><div className="h-12 rounded-lg bg-field" /><div className="h-24 rounded-lg bg-field" /></div>}
         {query.isError && <div role="alert"><p className="text-pretty text-sm text-danger">{query.error.message}</p><button type="button" className={button} onClick={() => void query.refetch()}>ลองใหม่</button></div>}
+        {filters.actor && <button type="button" className="focus-ring min-h-11 text-sm font-semibold text-leaf" onClick={() => change({ actor: "", action: "all" })}>← กลับหน้าสรุปผู้อนุมัติ</button>}
         {data && <>
-          {filters.actor && <div className="space-y-3"><button type="button" className="focus-ring min-h-11 text-sm font-semibold text-leaf" onClick={() => change({ actor: "", action: "all" })}>← กลับหน้าสรุปผู้อนุมัติ</button><h3 className="text-balance font-bold">{data.actor?.name ?? "ไม่พบผู้อนุมัติในขอบเขตที่เลือก"}</h3><p className="text-pretty text-xs text-ink/60">รายการย่อยแสดงชื่อ ณ ตอนอนุมัติ · บัญชี {filters.actor}</p>
+          {filters.actor && <div className="space-y-3"><h3 className="text-balance font-bold">{data.actor?.name ?? "ไม่พบผู้อนุมัติในขอบเขตที่เลือก"}</h3><p className="text-pretty text-xs text-ink/60">รายการย่อยแสดงชื่อ ณ ตอนอนุมัติ · บัญชี {filters.actor}</p>
             <OperatorHistoryFilters label="ประเภทการอนุมัติ" allKey="all" selected={filters.action} onSelect={action => change({ action })} options={Object.entries(labels).map(([key, name]) => ({ key, name, count: data.actor ? key === "all" ? data.actor.total : data.actor[key as "create" | "update" | "delete"] : 0 }))} />
           </div>}
           <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-sm tabular-nums">

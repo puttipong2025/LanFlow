@@ -1,27 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasSystemManagerAccess, requireAuth } from "@/lib/server/auth";
-import { isIsoTimestamp, isUuid, sameUuid } from "@/lib/validation/primitives";
+import { isUuid, sameUuid } from "@/lib/validation/primitives";
+import {
+  DASHBOARD_HEADERS, dashboardAccessDenied, dashboardForbidden,
+  dashboardUnavailable, decodeDashboardCursor, validDashboardOverview,
+} from "@/lib/server/dashboard-response";
 import type { DashboardOverview } from "@/types/dashboard";
 
 export const dynamic = "force-dynamic";
-
-type RawDashboardOverview = Omit<DashboardOverview, "nextCursor"> & {
-  nextCursor: { at: string; key: string } | null;
-};
-
-function decodeCursor(cursor: string | null) {
-  if (!cursor) return { at: null, key: null };
-  try {
-    const decoded = Buffer.from(cursor, "base64").toString("utf8");
-    const separator = decoded.indexOf("|");
-    const at = decoded.slice(0, separator);
-    const key = decoded.slice(separator + 1);
-    if (separator < 1 || !key || !isIsoTimestamp(at)) return null;
-    return { at, key };
-  } catch {
-    return null;
-  }
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -30,7 +16,7 @@ export async function GET(request: NextRequest) {
     console.error("Dashboard overview request failed");
     return NextResponse.json(
       { error: "โหลดข้อมูลภาพรวมไม่สำเร็จ" },
-      { status: 500, headers: { "Cache-Control": "private, no-store, max-age=0" } },
+      { status: 500, headers: DASHBOARD_HEADERS },
     );
   }
 }
@@ -45,12 +31,12 @@ async function readOverview(request: NextRequest) {
     (!hasSystemManagerAccess(result.auth) &&
       !result.auth.locationIds.some(id => sameUuid(id, locationId)))
   ) {
-    return NextResponse.json({ error: "ไม่มีสิทธิ์เข้าถึงสาขา" }, { status: 403 });
+    return dashboardForbidden();
   }
 
-  const cursor = decodeCursor(request.nextUrl.searchParams.get("cursor"));
+  const cursor = decodeDashboardCursor(request.nextUrl.searchParams.get("cursor"), "overview");
   if (!cursor) {
-    return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400 });
+    return NextResponse.json({ error: "cursor ไม่ถูกต้อง" }, { status: 400, headers: DASHBOARD_HEADERS });
   }
 
   const { data, error } = await result.supabase.rpc("get_dashboard_overview", {
@@ -61,23 +47,21 @@ async function readOverview(request: NextRequest) {
   });
 
   if (error) {
+    if (dashboardAccessDenied(error)) return dashboardForbidden();
     console.error("Dashboard overview error:", error.message);
-    return NextResponse.json({ error: "โหลดข้อมูลภาพรวมไม่สำเร็จ" }, { status: 500 });
+    return NextResponse.json({ error: "โหลดข้อมูลภาพรวมไม่สำเร็จ" }, { status: 500, headers: DASHBOARD_HEADERS });
   }
 
-  const payload = data as RawDashboardOverview | null;
-  if (!payload?.summary || !Array.isArray(payload.rows)) {
-    return NextResponse.json({ error: "ข้อมูลภาพรวมไม่สมบูรณ์" }, { status: 500 });
-  }
+  if (!validDashboardOverview(data)) return dashboardUnavailable("ข้อมูลภาพรวมไม่สมบูรณ์");
 
-  const nextCursor = payload.nextCursor
-    ? Buffer.from(`${payload.nextCursor.at}|${payload.nextCursor.key}`, "utf8").toString("base64")
+  const nextCursor = data.nextCursor
+    ? Buffer.from(`${data.nextCursor.at}|${data.nextCursor.key}`, "utf8").toString("base64")
     : null;
 
   return NextResponse.json({
-    ...payload,
+    ...data,
     nextCursor,
   } satisfies DashboardOverview, {
-    headers: { "Cache-Control": "private, no-store, max-age=0" },
+    headers: DASHBOARD_HEADERS,
   });
 }

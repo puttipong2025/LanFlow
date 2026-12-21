@@ -8,7 +8,7 @@ import { mergeRubberBillLocalEvents, rubberBillFromSyncEvent } from "../src/lib/
 import { loadSourceModule } from "./helpers/load-source-module";
 import type { RubberQueueRow } from "../src/lib/rubber-bills/central-queue-contract";
 import { getPendingServerActionBlockReason } from "../src/lib/record-action-locks";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { RubberBill } from "../src/types";
 import { invalidateMoneyFlowLocation } from "../src/lib/money-flow/invalidation";
 import { moneyFlowQueryKeys } from "../src/lib/money-flow/query-keys";
@@ -388,6 +388,51 @@ test("accepted cassava receipt polls retain their product header", async () => {
   expect(await queue.getPendingEvents(event)).toHaveLength(0);
 });
 
+test("a branch refresh cannot hold up the next approval command", async () => {
+  const submitted: string[] = [];
+  const sync = runner(async (_url, init) => {
+    const payload = JSON.parse(String(init?.body));
+    const event = (await sync.rubberOwnerWork(owner)).find(event => event.payload.commandId === payload.commandId)!;
+    submitted.push(event.locationId);
+    const terminal = row(event, true);
+    return Response.json({ ...terminal, action: "approve", result: {
+      status: "approved", commandId: terminal.commandId, requestId: payload.targetRequestId,
+      operation: "update", billId: server, syncResult: terminal.result,
+    } });
+  }, undefined, undefined, invalidateMoneyFlowLocation);
+  const cache = new QueryClient();
+  const key = moneyFlowQueryKeys.rubberBillOperationalFeed(owner, branch, "latest", "any", "");
+  let finish!: () => void;
+  let refreshStarted!: () => void;
+  const slow = new Promise<void>(resolve => { finish = resolve; });
+  const started = new Promise<void>(resolve => { refreshStarted = resolve; });
+  cache.setQueryData(key, { branches: [branch] });
+  const observer = new QueryObserver(cache, { queryKey: key, refetchOnMount: false, queryFn: async () => {
+    refreshStarted();
+    await slow;
+    return { branches: [branch] };
+  } });
+  const unsubscribe = observer.subscribe(() => {});
+  const runs: Promise<void>[] = [];
+  try {
+    await sync.acceptRubberManagerCommand(owner, branch, server, "approve");
+    runs.push(sync.runRubberCentralQueue(cache, owner));
+    await started;
+    expect(await sync.rubberOwnerWork(owner)).toHaveLength(0);
+    await sync.acceptRubberManagerCommand(owner, otherBranch, branch, "approve");
+    runs.push(sync.runRubberCentralQueue(cache, owner));
+    await expect.poll(() => submitted.slice(), { timeout: 1000 }).toEqual([branch, otherBranch]);
+    await Promise.all(runs);
+    expect(await sync.rubberOwnerWork(owner)).toHaveLength(0);
+    expect(observer.getCurrentResult().isFetching).toBe(true);
+  } finally {
+    finish();
+    await Promise.allSettled(runs);
+    unsubscribe();
+    cache.clear();
+  }
+});
+
 test("the opposite product receipt cannot acknowledge a matching command", async () => {
   for (const product of ["rubber", "cassava"] as const) {
     const base = await fixture();
@@ -479,6 +524,22 @@ for (const bound of [true, false]) test(`manager admission rejection removes onl
   expect(await run.rubberOwnerWork(owner)).toHaveLength(bound ? 0 : 1);
 });
 
+for (const action of ["approve", "cancel"] as const) test(`permission rejection releases only matching unaccepted ${action}`, async () => {
+  for (const mode of ["unbound", "accepted", "denied"]) {
+    const target = crypto.randomUUID();
+    const run: ReturnType<typeof runner> = runner(async () => Response.json({
+      errorCode: "APPROVAL_FORBIDDEN", commandId: event.payload.commandId, clientTempId: event.id,
+      queueAction: action, targetRequestId: mode === "unbound" ? otherBranch : target,
+    }, { status: 403 }));
+    await run.acceptRubberManagerCommand(owner, branch, target, action);
+    const [event] = await run.rubberOwnerWork(owner);
+    if (mode === "accepted") await queue.updateSyncEvent({ ...event, centralAccepted: true });
+    await run.runRubberCentralQueue(client, owner);
+    expect(await run.rubberOwnerWork(owner)).toHaveLength(mode === "denied" ? 0 : 1);
+    if (mode !== "denied") await queue.removeSyncEvent(event.queueId!);
+  }
+});
+
 for (const bound of [true, false]) test(`price-limit rejection ends only a bound unaccepted approval command (${bound})`, async () => {
   const run = runner(async (_url, init) => {
     const sent = JSON.parse(String(init?.body));
@@ -490,7 +551,69 @@ for (const bound of [true, false]) test(`price-limit rejection ends only a bound
   expect(await run.rubberOwnerWork(owner)).toHaveLength(bound ? 0 : 1);
 });
 
-for (const errorCode of ["APPROVAL_PRICE_LIMIT_EXCEEDED", "PURCHASE_CORRECTION_WEIGHT"]) test(`terminal ${errorCode} acknowledges the command without removing the pending request cache`, async () => {
+for (const action of ["approve", "cancel"] as const) test(`confirmed ${action} clears the modal even when an older branch read finishes late`, async () => {
+  const sync = runner(async () => {
+    const [event] = await sync.rubberOwnerWork(owner);
+    const terminal = row(event, true);
+    const result = action === "cancel"
+      ? { status: "cancelled", commandId: terminal.commandId, requestId: server }
+      : { status: "approved", commandId: terminal.commandId, requestId: server, operation: "update",
+        billId: otherBranch, syncResult: { ...terminal.result, id: otherBranch } };
+    return Response.json({ ...terminal, action, productType: "cassava", result });
+  }, undefined, undefined, invalidateMoneyFlowLocation);
+  const cache = new QueryClient();
+  const prefix = [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), "approvalQueue", owner, branch];
+  const key = [...prefix, "cassava"];
+  const other = { approvalRequestId: crypto.randomUUID() };
+  const before = [{ approvalRequestId: server }, other];
+  cache.setQueryData(key, before);
+  cache.setQueryData([...prefix, "rubber"], before);
+  let finish!: () => void;
+  const slow = new Promise<void>(resolve => { finish = resolve; });
+  let branchSignal!: AbortSignal;
+  const read = cache.fetchQuery({ queryKey: key, queryFn: async ({ signal }) => {
+    branchSignal = signal;
+    await slow;
+    return before;
+  } });
+  try {
+    await sync.acceptRubberManagerCommand(owner, branch, server, action, "cassava");
+    await sync.runRubberCentralQueue(cache, owner);
+    expect(await sync.rubberOwnerWork(owner)).toHaveLength(0);
+    expect(cache.getQueryState(key)?.isInvalidated).toBe(true);
+    finish();
+    await read;
+    expect(branchSignal.aborted).toBe(true);
+    expect(cache.getQueryData(key)).toEqual([other]);
+    expect(cache.getQueryData([...prefix, "rubber"])).toEqual(before);
+  } finally {
+    finish();
+    cache.clear();
+  }
+});
+
+test("confirmed cancellation removes only the matching cached request", async () => {
+  const sync = runner(async () => {
+    const [event] = await sync.rubberOwnerWork(owner);
+    return Response.json({ ...row(event, true), action: "cancel",
+      result: { status: "cancelled", commandId: event.payload.commandId, requestId: server } });
+  });
+  const cache = new QueryClient();
+  const key = [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), owner, branch, "pending_approval"];
+  const other = { approvalRequestId: crypto.randomUUID() };
+  cache.setQueryData(key, { pages: [{ bills: [{ approvalRequestId: server.toUpperCase() }, other] }] });
+  const modalKey = moneyFlowQueryKeys.rubberApprovalQueue(owner, branch, "rubber");
+  cache.setQueryData(modalKey, [{ approvalRequestId: server }, other]);
+  await expect(cache.fetchQuery({ queryKey: modalKey, retry: false,
+    queryFn: async () => { throw new Error("branch offline"); } })).rejects.toThrow("branch offline");
+  await sync.acceptRubberManagerCommand(owner, branch, server, "cancel");
+  await sync.runRubberCentralQueue(cache, owner);
+  expect(cache.getQueryData(key)).toEqual({ pages: [{ bills: [other] }] });
+  expect(cache.getQueryState(modalKey)?.status).toBe("error");
+  cache.clear();
+});
+
+for (const errorCode of ["APPROVAL_PRICE_LIMIT_EXCEEDED", "PURCHASE_CORRECTION_WEIGHT", "BILL_CHANGED_OR_LOCKED", "REQUEST_CHANGED"]) test(`terminal ${errorCode} acknowledges the command without removing the pending request cache`, async () => {
   const source = await fixture(); await queue.removeSyncEvent(source.queueId!);
   const request = "ad000000-0000-4000-8000-000000000098";
   const commandId = crypto.randomUUID();
@@ -500,12 +623,19 @@ for (const errorCode of ["APPROVAL_PRICE_LIMIT_EXCEEDED", "PURCHASE_CORRECTION_W
   await queue.enqueueSyncEvent(event);
   const receipt = { ...row(event, true), action: "approve", errorCode,
     result: { status: "discarded", commandId, operation: "approve", clientTempId: event.id, errorCode } };
-  let removals = 0;
-  const cacheClient = { invalidateQueries: async () => {}, cancelQueries: async () => { removals++; } } as never;
-  const sync = runner(async () => Response.json(receipt));
+  const cacheClient = new QueryClient();
+  const key = [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), owner, branch, "pending_approval"];
+  const modalKey = moneyFlowQueryKeys.rubberApprovalQueue(owner, branch, "rubber");
+  const cached = { pages: [{ bills: [{ approvalRequestId: request }], nextCursor: null }], pageParams: [null] };
+  cacheClient.setQueryData(key, cached);
+  cacheClient.setQueryData(modalKey, cached.pages[0].bills);
+  const sync = runner(async () => Response.json(receipt), undefined, undefined, invalidateMoneyFlowLocation);
   await sync.runRubberCentralQueue(cacheClient, owner, true);
   expect(await sync.rubberOwnerWork(owner)).toHaveLength(0);
-  expect(removals).toBe(0);
+  expect(cacheClient.getQueryData(key)).toEqual(cached);
+  expect(cacheClient.getQueryData(modalKey)).toEqual(cached.pages[0].bills);
+  expect(cacheClient.getQueryState(key)?.isInvalidated).toBe(true);
+  cacheClient.clear();
 });
 
 for (const nullMetadata of [false, true]) test(`a bound numbering rejection stays visible and does not retry automatically (null=${nullMetadata})`, async () => {
@@ -1115,6 +1245,30 @@ test("origin printing waits for a busy PDF and starts when idle", async () => {
   busy = false;
   await expect.poll(() => calls, { intervals: [60] }).toBe(1);
   stop();
+});
+
+for (const casing of ["identical", "mixed"]) test(`two tabs can enqueue only one manager action for ${casing} UUID casing`, async () => {
+  const first = runner(async () => Response.json({}));
+  const second = runner(async () => Response.json({}));
+  const outcomes = await Promise.allSettled([
+    first.acceptRubberManagerCommand(owner, branch, server, "approve"),
+    second.acceptRubberManagerCommand(owner, branch, casing === "mixed" ? server.toUpperCase() : server, "cancel"),
+  ]);
+  expect(outcomes.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  const events = await first.rubberOwnerWork(owner);
+  expect(events).toHaveLength(1);
+  expect(events[0].id).toBe(`request:${server}`);
+  expect(events[0].payload.targetRequestId).toBe(server);
+});
+
+test("an existing mixed-case manager command still blocks a second action after upgrade", async () => {
+  const sync = runner(async () => Response.json({}));
+  await sync.acceptRubberManagerCommand(owner, branch, server, "cancel");
+  const [event] = await sync.rubberOwnerWork(owner);
+  const id = `request:${server.toUpperCase()}`;
+  await queue.updateSyncEvent({ ...event, id, payload: { ...event.payload, clientTempId: id, targetRequestId: server.toUpperCase() } });
+  await expect(Promise.resolve(sync.acceptRubberManagerCommand(owner, branch, server, "approve"))).rejects.toThrow("รอยืนยัน");
+  expect(await sync.rubberOwnerWork(owner)).toHaveLength(1);
 });
 
 for (const action of ["approve", "cancel"] as const) {

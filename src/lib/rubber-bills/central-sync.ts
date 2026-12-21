@@ -70,16 +70,19 @@ function matchesRubberQueueEvent(row: unknown, event: SyncEvent): row is RubberQ
     && row.action === (event.payload.queueAction ?? event.operation);
 }
 
-export async function acceptRubberManagerCommand(ownerUserId: string, locationId: string, targetRequestId: string, queueAction: "approve" | "cancel", product: PurchaseProduct = "rubber") {
+export async function acceptRubberManagerCommand(ownerUserId: string, locationId: string, requestId: string, queueAction: "approve" | "cancel", product: PurchaseProduct = "rubber") {
   if (!navigator.onLine) throw new Error("ต้องออนไลน์เพื่อตรวจคำขออนุมัติ");
   if (!await canSyncCurrentSession(ownerUserId, locationId, { background: true })) throw new Error("กรุณาตรวจบัญชีและสิทธิ์ก่อนส่งคำสั่ง");
   const commandId = crypto.randomUUID();
+  // IndexedDB compares keys case-sensitively. Both actions must contend for the same key.
+  const targetRequestId = requestId.toLowerCase();
   const id = `request:${targetRequestId}`;
   const payload = { centralQueue: true, background: true, contractVersion: 2, commandId, idempotencyKey: commandId,
     ...(product !== "rubber" ? { productType: product } : {}),
     actorUserId: ownerUserId, locationId, clientTempId: id, queueAction, targetRequestId, operation: "update" };
-  const existing = (await rubberOwnerWork(ownerUserId)).filter(event => event.locationId === locationId && event.id === id);
-  if (existing.length) throw new Error("คำขอนี้มีคำสั่งรอยืนยันอยู่แล้ว");
+  const existing = (await rubberOwnerWork(ownerUserId)).some(event => event.locationId === locationId
+    && (event.id === id || (event.payload.queueAction && sameUuid(event.payload.targetRequestId, targetRequestId))));
+  if (existing) throw new Error("คำขอนี้มีคำสั่งรอยืนยันอยู่แล้ว");
   const queued = await enqueueSyncEvent({ id, entity: "rubber_bills", ownerUserId, locationId,
     operation: "update", payload, status: "pending", timestamp: Date.now() }, []);
   if (queued === null) throw new Error("คิวเปลี่ยนจากอีกหน้าต่าง กรุณาตรวจรายการล่าสุด");
@@ -210,26 +213,29 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
               : isConfirmedRubberSyncResult(row.result, event);
             // The validated terminal row already binds its result to this command.
             const managerRetired = manager && row.result.status === "discarded";
-            if (confirmed || managerRetired) {
-              // Persist admission before acknowledging locally. If that
-              // transaction fails, recovery reads the same server receipt.
-              const accepted: CentralEvent = { ...event, centralAccepted: true, status: "pending",
-                nextAttemptAt: Date.now() + 15_000 };
-              if (!await reconcileSyncEventsIfCurrent([event], accepted)) return;
-              if (!event.centralAccepted) changed.add(event.locationId);
-              event = accepted;
-              resumeWaitingAdmissions();
+            if (!confirmed && !managerRetired) {
+              deferUnconfirmedAdmission();
+              await reconcileSyncEventsIfCurrent([event], { ...event, nextAttemptAt: Date.now() + 15_000 } as CentralEvent);
+              return;
             }
-            if (confirmed && !manager && row.result.status === "pending_approval") await preserveRubberApprovalInCache(queryClient, event, String(row.result.requestId));
-            if ((confirmed || managerRetired) && await acknowledgeRubberCommand(event, row.result)) {
-              resumeWaitingAdmissions();
+            // Persist admission before acknowledging locally. If that
+            // transaction fails, recovery reads the same server receipt.
+            const accepted: CentralEvent = { ...event, centralAccepted: true, status: "pending",
+              nextAttemptAt: Date.now() + 15_000 };
+            if (!await reconcileSyncEventsIfCurrent([event], accepted)) return;
+            if (!event.centralAccepted) changed.add(event.locationId);
+            event = accepted;
+            resumeWaitingAdmissions();
+            if (!manager && row.result.status === "pending_approval") await preserveRubberApprovalInCache(queryClient, event, String(row.result.requestId));
+            if (await acknowledgeRubberCommand(event, row.result)) {
               if (manager) notifyRubberManagerOutcome(event, managerRetired ? rubberQueueMessage(row)
                 : manager === "approve" ? "อนุมัติคำขอแล้ว" : "ลบคำขอแล้ว", !managerRetired);
               const scope = { ownerUserId, locationId: event.locationId };
               try {
-                if (manager && row.result.errorCode !== "APPROVAL_PRICE_LIMIT_EXCEEDED"
-                    && row.result.errorCode !== "PURCHASE_CORRECTION_WEIGHT") {
-                  await removeRubberBillApprovalRequestFromPendingFeedCache(queryClient, scope, event.payload.targetRequestId);
+                // A discarded command may leave the request pending. Let invalidation refresh it.
+                if (manager && confirmed) {
+                  await removeRubberBillApprovalRequestFromPendingFeedCache(queryClient, scope, event.payload.targetRequestId,
+                    readPurchaseProduct(event.payload.productType));
                   if (row.result.status === "approved" && row.result.operation === "delete" && typeof row.result.billId === "string") {
                     await removeRubberBillFromOperationalFeedCacheByBillId(queryClient, scope, row.result.billId);
                   }
@@ -243,9 +249,6 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
                   if (!sameUuid(locationId, event.locationId)) changed.add(locationId.toLowerCase());
                 }
               }
-            } else if (!confirmed && !managerRetired) {
-              deferUnconfirmedAdmission();
-              await reconcileSyncEventsIfCurrent([event], { ...event, nextAttemptAt: Date.now() + 15_000 } as CentralEvent);
             }
             return;
           }
@@ -267,24 +270,24 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
           const matchesRejection = isJsonObject(row)
             && row.commandId === event.payload.commandId && row.clientTempId === event.id;
           const action = event.payload.queueAction;
-          if (matchesRejection && response.status === 403 && !event.centralAccepted && action === "approve"
-              && row.errorCode === "APPROVAL_PRICE_LIMIT_EXCEEDED" && row.queueAction === action
-              && row.targetRequestId === event.payload.targetRequestId) {
-            if (await reconcileSyncEventsIfCurrent([event], undefined, true)) {
-              resumeWaitingAdmissions(); changed.add(event.locationId);
-              notifyRubberManagerOutcome(event, "ราคาเกินเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ", false);
-            }
-            return;
-          }
-          if (matchesRejection && response.status === 409 && !event.centralAccepted
-            && (action === "approve" || action === "cancel") && row.errorCode === "REQUEST_CHANGED"
+          if (matchesRejection && !event.centralAccepted && (action === "approve" || action === "cancel")
             && row.queueAction === action && row.targetRequestId === event.payload.targetRequestId) {
-            if (await reconcileSyncEventsIfCurrent([event], undefined, true)) {
-              resumeWaitingAdmissions();
-              changed.add(event.locationId);
-              notifyRubberManagerOutcome(event, "คำขอเปลี่ยนแล้ว กรุณาตรวจรายการล่าสุด", false);
+            let message;
+            if (response.status === 409 && row.errorCode === "REQUEST_CHANGED") {
+              message = "คำขอเปลี่ยนแล้ว กรุณาตรวจรายการล่าสุด";
+            } else if (response.status === 403 && row.errorCode === "APPROVAL_FORBIDDEN") {
+              message = "ไม่มีสิทธิ์จัดการคำขอนี้ กรุณาตรวจรายการล่าสุด";
+            } else if (response.status === 403 && action === "approve" && row.errorCode === "APPROVAL_PRICE_LIMIT_EXCEEDED") {
+              message = "ราคาเกินเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ";
             }
-            return;
+            if (message) {
+              if (await reconcileSyncEventsIfCurrent([event], undefined, true)) {
+                resumeWaitingAdmissions();
+                changed.add(event.locationId);
+                notifyRubberManagerOutcome(event, message, false);
+              }
+              return;
+            }
           }
           if (matchesRejection && [400, 409].includes(response.status) && event.payload.billNumbering !== undefined
             && row.errorCode === "NUMBERING_REJECTED" && row.operation === event.operation) {
@@ -343,11 +346,16 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
     }
     await Promise.all(running.values());
     if (failure) throw failure;
+    const refreshes: Promise<unknown>[] = [];
     for (const locationId of localStatusChanges) {
-      if (!changed.has(locationId)) await queryClient.invalidateQueries({ queryKey: ["rubberBillLocalState", ownerUserId, locationId] });
+      if (!changed.has(locationId)) {
+        refreshes.push(queryClient.invalidateQueries({ queryKey: ["rubberBillLocalState", ownerUserId, locationId] }));
+      }
     }
     for (const locationId of changed) {
-      await queryClient.invalidateQueries({ queryKey: ["rubberCentralQueue", ownerUserId, locationId] });
-      await invalidateMoneyFlowLocation(queryClient, { ownerUserId, locationId });
+      refreshes.push(queryClient.invalidateQueries({ queryKey: ["rubberCentralQueue", ownerUserId, locationId] }));
+      refreshes.push(invalidateMoneyFlowLocation(queryClient, { ownerUserId, locationId }));
     }
+    // Refetches can outlast the next command. Release the queue after reconciliation.
+    void Promise.all(refreshes).catch(error => console.warn("Unable to refresh Rubber queue queries", error));
 }

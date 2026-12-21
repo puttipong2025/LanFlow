@@ -75,7 +75,7 @@ export function mapRubberBillFeedRow(row: any): RubberBill {
     approvalApprovedByName: row.approved_by_name ?? null,
     approvalRevisionNo: row.approval_revision_no == null ? null : Number(row.approval_revision_no),
     approvalPending: row.approval_pending === true,
-    approvalRequestId: row.approval_request_id ?? undefined,
+    approvalRequestId: typeof row.approval_request_id === "string" ? row.approval_request_id.toLowerCase() : undefined,
     approvalOperation: row.approval_operation ?? undefined,
     approvalReasons: row.approval_reasons ?? undefined,
     approvalRequestedByName: row.approval_requested_by_name ?? undefined,

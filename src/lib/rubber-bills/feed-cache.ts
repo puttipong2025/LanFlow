@@ -1,6 +1,7 @@
 import { type InfiniteData, type QueryClient } from "@tanstack/react-query";
 
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
+import type { PurchaseProduct } from "@/lib/purchase-product";
 import {
   getPendingEvents,
   removeSyncEvent,
@@ -10,6 +11,7 @@ import type { RubberBill } from "@/types";
 import type { SyncEvent } from "@/lib/idb-queue";
 import { mergeRubberBillLocalEvents } from "./local-feed";
 import { isSameSyncCommand } from "@/lib/sync-event-comparison";
+import { sameUuid } from "@/lib/validation/primitives";
 
 export async function publishRubberBillLocalQueue(
   queryClient: QueryClient,
@@ -112,17 +114,21 @@ export function removeRubberBillFromOperationalFeedCacheByBillId(
   );
 }
 
-export function removeRubberBillApprovalRequestFromPendingFeedCache(
+export async function removeRubberBillApprovalRequestFromPendingFeedCache(
   queryClient: QueryClient,
   scope: { ownerUserId: string; locationId: string },
   requestId: string,
+  product: PurchaseProduct = "rubber",
 ) {
-  return removeMatchingRubberBillFromOperationalFeedCache(
-    queryClient,
-    scope,
-    (bill) => bill.approvalRequestId === requestId,
-    ["pending_approval"],
-  );
+  const matches = (bill: RubberBill) => bill.approvalRequestId === requestId || sameUuid(bill.approvalRequestId, requestId);
+  // The modal stores a flat branch list separately from the paginated bill feed.
+  const queryKey = moneyFlowQueryKeys.rubberApprovalQueue(scope.ownerUserId, scope.locationId, product);
+  await queryClient.cancelQueries({ queryKey, exact: true });
+  // setQueryData marks a failed branch successful and would expose its stale rows.
+  if (queryClient.getQueryState(queryKey)?.status === "success") {
+    queryClient.setQueryData<RubberBill[]>(queryKey, bills => bills?.filter(bill => !matches(bill)));
+  }
+  await removeMatchingRubberBillFromOperationalFeedCache(queryClient, scope, matches, ["pending_approval"]);
 }
 
 export async function removeConfirmedRubberBillLocally(

@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { requireAuth } from "@/lib/server/auth";
-import { isIsoTimestamp, isJsonObject, isUuid } from "@/lib/server/management-route-error";
+import { DASHBOARD_HEADERS, dashboardAccessDenied, dashboardForbidden } from "@/lib/server/dashboard-response";
+import { isIsoTimestamp, isJsonObject, isUuid } from "@/lib/validation/primitives";
 import type { DashboardBranchSummary } from "@/types/dashboard";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 const SNAPSHOT_STATUSES = new Set(["dirty", "queued", "running", "ready", "failed"]);
 const CASH_STATUSES = new Set(["low", "normal", "unconfigured", "no_data"]);
 
@@ -76,13 +76,16 @@ function isBranchSummaryResponse(value: unknown): value is DashboardBranchSummar
 export async function GET(request: NextRequest) {
   const failure = () => NextResponse.json(
     { error: "โหลดสรุปภาพรวมสาขาไม่สำเร็จ" },
-    { status: 500, headers: NO_STORE_HEADERS },
+    { status: 500, headers: DASHBOARD_HEADERS },
   );
   try {
     const result = await requireAuth(request);
     if (!result.ok) return result.response;
     const { data, error } = await result.supabase.rpc("get_dashboard_branch_summaries");
     if (error) {
+      if (dashboardAccessDenied(error) || (error.code === "P0001" && error.message === "Access denied")) {
+        return dashboardForbidden();
+      }
       console.error("Dashboard branch summaries error:", error.message);
       return failure();
     }
@@ -90,7 +93,7 @@ export async function GET(request: NextRequest) {
       console.error("Dashboard branch summaries contract mismatch");
       return failure();
     }
-    return NextResponse.json(data, { headers: NO_STORE_HEADERS });
+    return NextResponse.json(data, { headers: DASHBOARD_HEADERS });
   } catch {
     console.error("Dashboard branch summaries request failed");
     return failure();

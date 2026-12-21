@@ -1,3 +1,6 @@
+import { billPayment, isCurrencyPayment, type CurrencyPayment } from "@/lib/currency/payment";
+import { isNonNegativePostgresInteger, isUuid } from "@/lib/validation/primitives";
+
 export type PaymentChannel = "branch_and_transfer" | "outside_system";
 
 export type PaymentAllocationInput = {
@@ -5,6 +8,9 @@ export type PaymentAllocationInput = {
   expenseLocationId: string | null;
   transferAmount: string | number | null;
   expectedSourceAmount: number;
+  currencyPayment?: CurrencyPayment;
+  expectedPaymentRevision?: number;
+  requestId?: string;
 };
 
 export type PaymentAllocation = {
@@ -13,10 +19,11 @@ export type PaymentAllocation = {
   expenseLocationId: string | null;
   transferAmount: number;
   expectedSourceAmount: number;
+  currencyPayment?: CurrencyPayment;
   branchPaidAmount: number;
 };
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const KIP_PAYMENT_METADATA_TOLERANCE = 0.0002;
 const MONEY_PATTERN = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
 
 function roundMoney(value: number) {
@@ -48,7 +55,7 @@ export function resolveDefaultPaymentLocationId(
 }
 
 export function parseCanonicalPaymentAmount(value: PaymentAllocationInput["transferAmount"]) {
-  const raw = typeof value === "number" ? String(value) : value?.trim() ?? "";
+  const raw = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
   return MONEY_PATTERN.test(raw) ? Number(raw) : null;
 }
 
@@ -62,13 +69,17 @@ export function parsePaymentAllocationInput(
   input: PaymentAllocationInput,
   sourceAmount: number,
 ): PaymentAllocation {
+  if (input.requestId !== undefined && !isUuid(input.requestId)) throw new Error("PAYMENT_INVALID_PAYLOAD");
+  if (input.expectedPaymentRevision !== undefined && !isNonNegativePostgresInteger(input.expectedPaymentRevision)) {
+    throw new Error("PAYMENT_INVALID_PAYLOAD");
+  }
   if (!Number.isFinite(sourceAmount) || sourceAmount < 0) throw new Error("PAYMENT_INVALID_SOURCE_AMOUNT");
   if (!Number.isFinite(input.expectedSourceAmount) || input.expectedSourceAmount !== sourceAmount) {
     throw new Error("PAYMENT_AMOUNT_CHANGED");
   }
 
   if (input.channel === "outside_system") {
-    if (input.expenseLocationId !== null || input.transferAmount !== null) {
+    if (input.expenseLocationId !== null || input.transferAmount !== null || input.currencyPayment != null) {
       throw new Error("PAYMENT_INVALID_OUTSIDE_SYSTEM");
     }
     return {
@@ -81,13 +92,25 @@ export function parsePaymentAllocationInput(
     };
   }
 
-  if (input.channel !== "branch_and_transfer" || !input.expenseLocationId
-    || !UUID_PATTERN.test(input.expenseLocationId)) {
+  if (input.channel !== "branch_and_transfer" || !isUuid(input.expenseLocationId)) {
     throw new Error("PAYMENT_BRANCH_REQUIRED");
   }
   const transferAmount = parseTransferAmount(input.transferAmount);
   if (transferAmount < 0 || transferAmount > sourceAmount) throw new Error("PAYMENT_INVALID_SPLIT");
   const amounts = derivePaymentAmounts(sourceAmount, transferAmount);
+  const cash = input.currencyPayment;
+  if (cash != null) {
+    if (transferAmount !== 0 || !isCurrencyPayment(cash) || cash.kind !== "bill"
+      || cash.mode === "baht" || cash.kipRoundingStep !== 5000 || !Number.isInteger(cash.rateRevision)) {
+      throw new Error("PAYMENT_INVALID_CURRENCY");
+    }
+    const calculated = billPayment(cash.mode, sourceAmount, cash.baht, cash.rate, 5000);
+    for (const key of ["baht", "kip", "kipBeforeRounding", "roundingDifference"] as const) {
+      if (Math.abs(cash[key] - calculated[key]) > (key === "baht" || key === "kip" ? 0 : KIP_PAYMENT_METADATA_TOLERANCE)) {
+        throw new Error("PAYMENT_INVALID_CURRENCY");
+      }
+    }
+  }
   return {
     contractVersion: 1,
     channel: input.channel,
@@ -95,5 +118,6 @@ export function parsePaymentAllocationInput(
     transferAmount: amounts.transferAmount,
     expectedSourceAmount: sourceAmount,
     branchPaidAmount: amounts.branchPaidAmount,
+    ...(cash ? { currencyPayment: cash } : {}),
   };
 }

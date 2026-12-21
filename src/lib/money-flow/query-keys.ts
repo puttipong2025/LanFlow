@@ -4,6 +4,8 @@ export const moneyFlowQueryKeys = {
   moneyTransferSourcesRoot: () => ["moneyTransferSources"] as const,
   branchMoneyTransferReceiptsRoot: () => ["branchMoneyTransferReceipts"] as const,
   rubberBillOperationalFeedRoot: () => ["rubberBillOperationalFeed"] as const,
+  rubberApprovalQueue: (ownerUserId: string, locationId: string, product: "rubber" | "cassava" | "dried_cassava") =>
+    ["rubberBillOperationalFeed", "approvalQueue", ownerUserId, locationId, product] as const,
   rubberBillWorkCountsRoot: () => ["rubberBillWorkCounts"] as const,
   stockRoot: () => ["stock"] as const,
   actionableBadges: () => ["actionableBadges"] as const,

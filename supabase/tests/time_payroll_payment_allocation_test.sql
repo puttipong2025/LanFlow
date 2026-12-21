@@ -48,15 +48,19 @@ select extensions.ok(
 );
 select extensions.ok(
   position(
-    'private.lock_report_locations' in
+    'private.apply_time_payroll_payment_before_currency' in
     pg_get_functiondef('private.apply_time_payroll_payment(text,uuid,jsonb,boolean,text)'::regprocedure)
   ) > 0
   and position(
     'private.lock_report_locations' in
-    pg_get_functiondef('private.apply_time_payroll_payment(text,uuid,jsonb,boolean,text)'::regprocedure)
+    pg_get_functiondef('private.apply_time_payroll_payment_before_currency(text,uuid,jsonb,boolean,text)'::regprocedure)
+  ) > 0
+  and position(
+    'private.lock_report_locations' in
+    pg_get_functiondef('private.apply_time_payroll_payment_before_currency(text,uuid,jsonb,boolean,text)'::regprocedure)
   ) < position(
     'if p_require_unlocked then' in
-    pg_get_functiondef('private.apply_time_payroll_payment(text,uuid,jsonb,boolean,text)'::regprocedure)
+    pg_get_functiondef('private.apply_time_payroll_payment_before_currency(text,uuid,jsonb,boolean,text)'::regprocedure)
   ),
   'payment allocation changes share the report branch serialization lock'
 );

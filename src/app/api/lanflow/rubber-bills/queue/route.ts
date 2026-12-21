@@ -52,13 +52,13 @@ export async function GET(request: Request) {
         || !isPurchasePayloadProduct(data.payload.productType, product)) return failure();
       return NextResponse.json(data, { headers });
     }
-    const { data, error } = commandId
+    const { data, error, status } = commandId
       ? await auth.supabase.rpc("get_rubber_queue", { p_location_id: locationId, p_command_id: commandId })
       : await auth.supabase.rpc("list_rubber_queue", { p_location_id: locationId, p_history: params.get("history") === "true",
         p_before: before, p_before_id: beforeId, p_limit: 50, p_search: Array.from(search).slice(0, 512).join("") });
     if (error) return failure(error.message === "FORBIDDEN" ? 403 : 503);
     if (commandId) {
-      if (data === null) return failure(404);
+      if (data === null) return failure(status === 200 ? 404 : 503);
       if (!isRubberQueueRow(data) || data.commandId !== commandId || data.locationId !== locationId
         || !isPurchasePayloadProduct(data.productType, product)) return failure();
     } else if (!isJsonObject(data) || !Array.isArray(data.rows) || data.rows.length > 50
@@ -99,10 +99,25 @@ export async function POST(request: Request) {
       && isUuid(payload.targetRequestId) ? payload.targetRequestId.toLowerCase() : null;
     const clientTempId = managerTarget ? `request:${managerTarget}` : payload.clientTempId;
     // The database compares the idempotency key with the canonical UUID text.
-    const { data, error } = await auth.supabase.rpc(payload.billNumbering ? "submit_numbered_rubber_queue" : "submit_rubber_queue", {
+    let submission = await auth.supabase.rpc(payload.billNumbering ? "submit_numbered_rubber_queue" : "submit_rubber_queue", {
       payload: { ...payload, commandId, idempotencyKey: commandId, clientTempId,
         ...(managerTarget ? { targetRequestId: managerTarget } : {}) },
     });
+    // Only a PostgreSQL business exception can release an unacknowledged manager command.
+    if (managerTarget && submission.error && (submission.status !== 400 || submission.error.code !== "P0001")) return failure();
+    // Permission checks can precede idempotency lookup on a replay after a lost response.
+    if (managerTarget && submission.error
+      && ["PURCHASE_CORRECTION_FORBIDDEN", "FORBIDDEN"].includes(submission.error.message.split(":", 1)[0])) {
+      submission = await auth.supabase.rpc("get_rubber_queue", { p_location_id: payload.locationId, p_command_id: commandId });
+      // PostgREST can turn an empty HTTP 404 into a 204 without an error.
+      if (submission.error || submission.status !== 200) return failure();
+      if (submission.data === null) return NextResponse.json({
+        errorCode: "APPROVAL_FORBIDDEN", commandId: payload.commandId, clientTempId: payload.clientTempId,
+        queueAction: payload.queueAction, targetRequestId: payload.targetRequestId,
+        errorMessage: "ไม่มีสิทธิ์จัดการคำขอนี้ กรุณาตรวจรายการล่าสุด",
+      }, { status: 403, headers });
+    }
+    const { data, error } = submission;
     const productIssue = error && purchaseProductIssue(error.message ?? "");
     const fscIssue = error && fscPurchaseIssue(error.message);
     if (fscIssue) return rejectFsc(payload, fscIssue);

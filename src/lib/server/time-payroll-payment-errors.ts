@@ -7,6 +7,12 @@ export function mapTimePayrollPaymentRpcError(message: string): TimePayrollPayme
   if (/PAYMENT_AMOUNT_CHANGED/i.test(message)) {
     return { status: 409, message: "ยอดรายการเปลี่ยนแล้ว กรุณารีเฟรชและเลือกวิธีจ่ายใหม่" };
   }
+  if (/PAYMENT_(REVISION_CHANGED|RATE_CHANGED|REQUEST_CHANGED)/i.test(message)) {
+    return { status: 409, message: "ข้อมูลการจ่ายหรืออัตราเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุดก่อนยืนยันอีกครั้ง" };
+  }
+  if (/PAYMENT_INVALID_CURRENCY/i.test(message)) {
+    return { status: 400, message: "ยอดจ่ายบาทหรือกีบไม่ถูกต้อง" };
+  }
   if (/PAYMENT_BRANCH_DENIED/i.test(message)) {
     return { status: 403, message: "คุณไม่มีสิทธิ์ใช้สาขาที่เลือกสำหรับวิธีจ่ายนี้" };
   }

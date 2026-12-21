@@ -99,7 +99,7 @@ export async function GET(request: NextRequest) {
         .range(from, to)),
       readAllSupabaseRows((from, to) => supabase
         .from("payroll_slips")
-        .select("id, profile_id, month, gross_pay, total_deductions, net_pay, status, created_at, history_creator_name, approved_at, cancelled_at, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, admin_comment, report_lock_no")
+        .select("id, profile_id, month, gross_pay, total_deductions, net_pay, status, created_at, history_creator_name, approved_at, cancelled_at, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, currency_payment, payment_revision, admin_comment, report_lock_no")
         .eq("profile_id", targetUserId)
         .order("month", { ascending: false })
         .order("id", { ascending: false })

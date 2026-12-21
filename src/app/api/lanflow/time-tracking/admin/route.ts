@@ -10,7 +10,7 @@ import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { buildPayrollPeriodState, type PayrollPeriodRow } from "@/lib/time-tracking/period-state";
 import { parseDailyWageInput } from "@/lib/time-tracking/wage";
 import { isJsonObject, isUuid, sameUuid } from "@/lib/validation/primitives";
-import { isDeletedTimePayrollSourceReceipt, isNewTimePayrollRequestReceipt, isTimePayrollApprovalReceipt, isTimePayrollPaymentChangeReceipt, unconfirmedTimePayrollMutation } from "@/lib/server/time-payroll-mutation-receipts";
+import { isDeletedTimePayrollSourceReceipt, isNewTimePayrollRequestReceipt, isTimePayrollApprovalReceipt, isTimePayrollPaymentChangeReceipt, matchesPaymentAllocation, unconfirmedTimePayrollMutation } from "@/lib/server/time-payroll-mutation-receipts";
 import { readTimeTrackingActionRequest } from "../action-request";
 export const dynamic = "force-dynamic";
 const ISO_DATE_PATTERN = /^(?!0000)\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -166,7 +166,7 @@ export async function GET(request: NextRequest) {
       admins: result.auth.canAccessSystemManager ? userRows
         .filter((profile) => profile.role === "admin" || profile.role === "super_admin")
         .map(({ id, name }) => ({ id, name })) : [],
-      paymentLocations: paymentLocationsResult.data || [],
+      paymentLocations: (paymentLocationsResult.data || []).map((location: Record<string, unknown>) => ({ ...location, kipSettings: { visible: location.show_kip_ui === true, rate: Number(location.kip_exchange_rate || 0), revision: Number(location.kip_ui_revision || 0) } })),
     });
   } catch (error) {
     if (
@@ -225,13 +225,14 @@ export async function POST(request: NextRequest) {
         || (payload.admin_comment != null && typeof payload.admin_comment !== "string")) {
         return NextResponse.json({ error: "ข้อมูลรายการไม่ถูกต้อง" }, { status: 400 });
       }
-      const payment = payload.payment;
-      if (body.action === "ADMIN_REQUEST_WITHDRAWAL" && !parseTimePayrollPayment(payment)) {
+      const expectedPayment = body.action === "ADMIN_REQUEST_WITHDRAWAL" ? parseTimePayrollPayment(payload.payment) : null;
+      if (body.action === "ADMIN_REQUEST_WITHDRAWAL" && !expectedPayment) {
         return NextResponse.json({ error: "ข้อมูลวิธีจ่ายไม่ถูกต้อง" }, { status: 400 });
       }
       const { data, error } = await createTimePayrollTransaction(supabase, body.action, payload);
       if (error) return rpcFailure(error);
       if (!isNewTimePayrollRequestReceipt(data)) return unconfirmedTimePayrollMutation();
+      if (expectedPayment?.currencyPayment && !matchesPaymentAllocation(data.payment, expectedPayment)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
@@ -506,6 +507,8 @@ export async function POST(request: NextRequest) {
       if (!isJsonObject(data) || !isUuid(data.id) || !sameUuid(data.profile_id, user_id)
         || data.month !== month || data.net_pay !== payload.expected_net_pay
         || (data.status !== "PENDING" && data.status !== "APPROVED")) return unconfirmedTimePayrollMutation();
+      const expectedCashPayment = parseTimePayrollPayment(payload.payment);
+      if (expectedCashPayment?.currencyPayment && !matchesPaymentAllocation(data.payment, expectedCashPayment)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, slip: data });
     }
 
@@ -516,7 +519,7 @@ export async function POST(request: NextRequest) {
       }
       const slips = await readAllSupabaseRows((from, to) => supabase
         .from("payroll_slips")
-        .select("id, profile_id, month, gross_pay, total_deductions, net_pay, status, created_at, history_creator_name, approved_at, cancelled_at, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, admin_comment, report_lock_no")
+        .select("id, profile_id, month, gross_pay, total_deductions, net_pay, status, created_at, history_creator_name, approved_at, cancelled_at, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, currency_payment, payment_revision, admin_comment, report_lock_no")
         .eq("profile_id", user_id)
         .order("month", { ascending: false })
         .order("id", { ascending: false })

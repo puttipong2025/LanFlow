@@ -274,3 +274,55 @@ test.describe("time/payroll payment allocation contract", () => {
     })).toBe(false);
   });
 });
+
+test("cash currency preserves allocation, validates rounding and rejects transfers", async () => {
+  const { billPayment } = await import("../src/lib/currency/payment");
+  const input: PaymentAllocationInput = { channel: "branch_and_transfer", expenseLocationId: "84000000-0000-4000-8000-000000000001", transferAmount: 0, expectedSourceAmount: 10000 };
+  for (const [baht, kip, difference] of [[4000,3900000,0],[3950,3935000,2500],[3999,3900000,-650]]) {
+    const currencyPayment = { ...billPayment("mixed",10000,baht,650,5000), rateRevision: 1 };
+    expect(parsePaymentAllocationInput({...input,currencyPayment},10000).currencyPayment).toMatchObject({baht,kip,roundingDifference:difference});
+    expect(() => parsePaymentAllocationInput({...input,currencyPayment,transferAmount:1},10000)).toThrow("PAYMENT_INVALID_CURRENCY");
+    expect(() => parsePaymentAllocationInput({...input,currencyPayment:{...currencyPayment,kip:kip+1}},10000)).toThrow("PAYMENT_INVALID_CURRENCY");
+    expect(() => parsePaymentAllocationInput({...input,channel:"outside_system",expenseLocationId:null,transferAmount:null,currencyPayment},10000)).toThrow("PAYMENT_INVALID_OUTSIDE_SYSTEM");
+  }
+});
+
+test("payment receipt and history retain the saved currency allocation", async () => {
+  const { billPayment } = await import("../src/lib/currency/payment");
+  const { isTimePayrollPaymentChangeReceipt } = await import("../src/lib/server/time-payroll-mutation-receipts");
+  const currencyPayment = { ...billPayment("mixed",10000,3950,650,5000),rateRevision:1 };
+  const expected = parsePaymentAllocationInput({channel:"branch_and_transfer",expenseLocationId:"84000000-0000-4000-8000-000000000001",transferAmount:0,expectedSourceAmount:10000,currencyPayment},10000);
+  expect(isTimePayrollPaymentChangeReceipt({status:"updated",payment:expected},expected)).toBe(true);
+  expect(isTimePayrollPaymentChangeReceipt({status:"updated",payment:{...expected,currencyPayment:undefined}},expected)).toBe(false);
+  expect(paymentAllocationSourceLabel({...expected,sourceAmount:10000,locationName:"A"})).toContain("3,935,000 กีบ");
+  const { buildPayrollSlipDocument, buildSlipDocumentDetailRows } = await import("../src/lib/time-tracking/slip-document");
+  const paymentLabel = paymentAllocationSourceLabel({...expected,sourceAmount:10000,locationName:"A"});
+  const document = buildPayrollSlipDocument({source:{id:"84000000-0000-4000-8000-000000000001",month:"2026-12",status:"APPROVED",total_days:20,daily_wage:500,gross_pay:10000,total_deductions:0,net_pay:10000,created_at:"2026-12-21T00:00:00Z",payment_label:paymentLabel,slip_data:null},employeeName:"Employee",generatedAt:"2026-12-21T00:00:00Z"});
+  expect(buildSlipDocumentDetailRows(document)).toContainEqual({label:"วิธีจ่าย",value:paymentLabel});
+
+});
+
+test("SQL decimal receipts acknowledge valid fractional kip metadata and reject changed cash", async () => {
+  const { billPayment } = await import("../src/lib/currency/payment");
+  const { matchesPaymentAllocation } = await import("../src/lib/server/time-payroll-mutation-receipts");
+  const payment = { ...billPayment("mixed",10000,4000.01,650.1234,5000), rateRevision: 1 };
+  const expected = parsePaymentAllocationInput({
+    channel: "branch_and_transfer", expenseLocationId: "84000000-0000-4000-8000-000000000001",
+    expectedSourceAmount: 10000, transferAmount: 0, currencyPayment: payment,
+  }, 10000);
+  const databaseCash = { ...payment, kipBeforeRounding: 3900733.898766, roundingDifference: -733.898766 };
+  expect(payment.roundingDifference).not.toBe(databaseCash.roundingDifference);
+  expect(matchesPaymentAllocation({ ...expected, currencyPayment: databaseCash }, expected)).toBe(true);
+  for (const patch of [{ kip: payment.kip + 1 }, { rateRevision: 2 }, { roundingDifference: -733.899 }]) {
+    expect(matchesPaymentAllocation({ ...expected, currencyPayment: { ...databaseCash, ...patch } }, expected)).toBe(false);
+  }
+});
+
+test("payment parser rejects non-string UUIDs and revisions outside the PostgreSQL integer range", () => {
+  const input = { channel: "branch_and_transfer", expenseLocationId: "84000000-0000-4000-8000-000000000001",
+    expectedSourceAmount: 10000, transferAmount: 0 } satisfies PaymentAllocationInput;
+  for (const patch of [{ expenseLocationId: [input.expenseLocationId] }, { requestId: [input.expenseLocationId] },
+    { expectedPaymentRevision: 2147483648 }]) {
+    expect.soft(() => parsePaymentAllocationInput({ ...input, ...patch } as PaymentAllocationInput, 10000)).toThrow();
+  }
+});

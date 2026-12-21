@@ -3,6 +3,10 @@ import { bangkokDateString } from "@/lib/bangkok-date";
 import { isUuid } from "@/lib/validation/primitives";
 import type { PurchaseProduct } from "@/lib/purchase-product";
 
+export function approvalReadSignal(signal: AbortSignal) {
+  return AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+}
+
 export function isPendingRubberApprovalIdentity(row: Record<string, unknown>): boolean {
   if (row.approval_pending !== true || !isUuid(row.approval_request_id)) return false;
   if (row.row_kind === "approval_create") {

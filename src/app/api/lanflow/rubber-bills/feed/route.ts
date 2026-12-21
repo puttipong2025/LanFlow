@@ -238,8 +238,18 @@ function isFeedPayload(
       || typeof value.hasMore !== "boolean") {
     return false;
   }
-  const workIdentities = value.rows.map((row) => row.work_identity);
-  if (new Set(workIdentities).size !== workIdentities.length) return false;
+  const workIdentities = new Set<string>();
+  const pendingRequests = new Set<string>();
+  for (const row of value.rows) {
+    const workIdentity = row.work_identity.toLowerCase();
+    if (workIdentities.has(workIdentity)) return false;
+    workIdentities.add(workIdentity);
+    if (mode === "pending_approval") {
+      const requestId = row.approval_request_id.toLowerCase();
+      if (pendingRequests.has(requestId)) return false;
+      pendingRequests.add(requestId);
+    }
+  }
   const hasNoCursor = value.nextSortAt === null && value.nextWorkIdentity === null;
   const hasValidCursor = isIsoTimestamp(value.nextSortAt)
     && typeof value.nextWorkIdentity === "string"

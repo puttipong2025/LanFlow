@@ -13,7 +13,10 @@ test.beforeAll(async () => {
   const loader = join(directory, "loader.cjs");
   writeFileSync(loader, `const ts=require(${JSON.stringify(require.resolve("typescript"))});module.exports=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;`);
   const mock = join(directory, "supabase.ts");
-  writeFileSync(mock, `export const createSupabaseBrowserClient=()=>({rpc:async(name,body)=>{const r=await fetch('/rpc/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json()}});`);
+  writeFileSync(mock, `export const createSupabaseBrowserClient=()=>({rpc:(name,body)=>{
+    const send=async signal=>{const r=await fetch('/rpc/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});return r.json()};
+    return name==='get_purchase_correction_review'?{abortSignal:send}:send();
+  }});`);
   const hooks = join(directory, "hooks.ts");
   writeFileSync(hooks, `export const useMoneyTransferList=({locationId})=>({transfers:[{id:'a1320000-0000-4000-8000-000000000005',
     locationId,revisionNo:2,customerName:'Scope fixture',transferType:'customer',transferStatus:'partial',
@@ -236,6 +239,35 @@ for (const confirmed of [false, true]) test(`advance acknowledgement closes only
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("ยังยืนยันผลไม่ได้");
   await expect(page.getByRole("checkbox", { name: "ยกเลิก RB-SELECTED", exact: true })).toBeChecked();
+});
+
+test("stalled document review can be retried", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  await page.route("https://purchase-correction.test/**", async route => {
+    if (new URL(route.request().url()).pathname === "/") {
+      return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+    }
+    if (++reads === 1) await held;
+    await route.fulfill({ json: { data: {
+      before: { netWeight: 100, netTotal: 4000 }, after: { netWeight: 105, netTotal: 4200 },
+      reportNumber: null, inTransfer: false, exports: [],
+    } } });
+  });
+  await page.goto("https://purchase-correction.test/");
+  await page.evaluate(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = () => timeout(500);
+  });
+  try {
+    await page.addScriptTag({ content: bundle });
+    const retry = page.getByRole("alert").getByRole("button", { name: "ลองใหม่" });
+    await expect(retry).toBeVisible({ timeout: 3000 });
+    await retry.click();
+    await expect(page.getByText("น้ำหนัก 100 → 105 กก.")).toBeVisible();
+    expect(reads).toBe(2);
+  } finally { release(); }
 });
 
 for (const broken of [[], { before: null, after: { netWeight: 105, netTotal: 4200 }, exports: [] },

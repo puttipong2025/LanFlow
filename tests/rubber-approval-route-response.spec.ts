@@ -152,6 +152,28 @@ test("approval price access reports a Supabase connection failure as private and
   expect(await response.json()).toEqual({ errorMessage: "ตรวจเพดานอนุมัติไม่สำเร็จ" });
 });
 
+test("approval price access canonicalizes request IDs and rejects duplicates before RPC", async () => {
+  const calls: string[][] = [];
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-requests/price-access/route")>(
+    "src/app/api/lanflow/rubber-bills/approval-requests/price-access/route.ts", {
+      "@/lib/server/auth": { requireRubberApprover: async () => ({ ok: true, supabase: {
+        rpc: async (_name: string, args: { p_request_ids: string[] }) => {
+          calls.push(args.p_request_ids);
+          return { data: [], error: null, status: 200 };
+        },
+      } }) },
+    });
+  const read = (ids: string) => route.GET({ nextUrl: new URL(`http://local/?ids=${ids}`) } as never);
+  const upper = caseVariantGroupId.toUpperCase();
+  expect((await read(upper)).status).toBe(200);
+  for (const second of [upper, caseVariantGroupId]) {
+    const response = await read(`${upper},${second}`);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ errorMessage: "รหัสคำขอซ้ำ" });
+  }
+  expect(calls).toEqual([[caseVariantGroupId]]);
+});
+
 test("approval price access preserves a business rejection and a valid result", async () => {
   const requestId = "71000000-0000-4000-8000-000000000021";
   const data = [{ requestId, maxPrice: 40, priceCap: 42, allowed: true }];
@@ -1872,6 +1894,30 @@ test("rubber approval request delete keeps a raised business rejection as bad in
   expect(await response.json()).toEqual({ errorMessage: "ลบคำขอไม่สำเร็จ" });
 });
 
+for (const status of [204, 404, 200, 502]) test(`approval DELETE verifies a void RPC response at HTTP ${status}`, async () => {
+  const { createSupabaseServerTransport } = loadSourceModule<typeof import("../src/lib/supabase/server-fetch")>(
+    "src/lib/supabase/server-fetch.ts", {}, {
+      fetch: async () => status === 200 ? Response.json({ unexpected: true }) : new Response(null, { status }),
+    });
+  const supabase = createClient("http://127.0.0.1:54321", "test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: createSupabaseServerTransport().fetch },
+  });
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-requests/[id]/route")>(
+    "src/app/api/lanflow/rubber-bills/approval-requests/[id]/route.ts",
+    { "@/lib/server/auth": { requireRubberApprover: async () => ({ ok: true, supabase }) } },
+  );
+  const response = await route.DELETE({} as never, { params: Promise.resolve({ id: groupId }) });
+  if (status === 204) {
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "deleted", requestId: groupId });
+  } else {
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).not.toHaveProperty("status");
+  }
+});
+
 test("rubber approval request delete canonicalizes a valid uppercase request id", async () => {
   let rpcArguments: Record<string, unknown> | undefined;
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-requests/[id]/route")>(
@@ -1884,7 +1930,7 @@ test("rubber approval request delete canonicalizes a valid uppercase request id"
           supabase: {
             rpc: async (_name: string, args: Record<string, unknown>) => {
               rpcArguments = args;
-              return { data: null, error: null };
+              return { data: null, error: null, status: 204 };
             },
           },
         }),

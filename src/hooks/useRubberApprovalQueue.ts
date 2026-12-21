@@ -1,9 +1,9 @@
 import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { assertApiResponse, authFetch } from "@/lib/auth-fetch";
+import { assertApiResponse } from "@/lib/auth-fetch";
 import { moneyFlowQueryKeys } from "@/lib/money-flow/query-keys";
-import { isPendingRubberApprovalIdentity } from "@/lib/rubber-bills/approval";
+import { approvalReadSignal, isPendingRubberApprovalIdentity } from "@/lib/rubber-bills/approval";
 import { mapRubberBillFeedRow } from "@/lib/rubber-bills/map-feed-row";
 import { isIsoTimestamp, isJsonObject, isoTimestampMicros, isUuid } from "@/lib/validation/primitives";
 import type { Location, RubberBill } from "@/types";
@@ -46,14 +46,15 @@ export function limitApprovalBranchLoads() {
   };
 }
 
-async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal, fetcher = authFetch) {
+async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal, fetcher: ReturnType<typeof usePurchaseFetch>) {
   const bills = new Map<string, RubberBill>();
+  const requestIds = new Set<string>();
   const seenCursors = new Set<string>();
   const params = new URLSearchParams({ locationId, mode: "pending_approval", limit: "150" });
   let cursor: string | null = null;
   do {
     if (cursor) params.set("cursor", cursor);
-    const response = await fetcher(`/api/lanflow/rubber-bills/feed?${params}`, { signal });
+    const response = await fetcher(`/api/lanflow/rubber-bills/feed?${params}`, { signal: approvalReadSignal(signal) });
     await assertApiResponse(response);
     const page: unknown = await response.json().catch(() => null);
     if (!isJsonObject(page) || !Array.isArray(page.rows) || typeof page.hasMore !== "boolean") {
@@ -79,8 +80,15 @@ async function loadBranchApprovalQueue(locationId: string, signal: AbortSignal, 
         || row.work_identity !== `${row.row_kind === "bill" ? "bill" : "approval"}:${row.id}`) {
         throw new Error("โหลดคิวบิลยางไม่สำเร็จ เพราะรูปแบบรายการไม่ถูกต้อง");
       }
+      const workIdentity = row.work_identity.toLowerCase();
       const bill = mapRubberBillFeedRow(row);
-      bills.set(bill.id, bill);
+      const requestId = bill.approvalRequestId!;
+      const previous = bills.get(workIdentity);
+      if (previous ? previous.approvalRequestId !== requestId : requestIds.has(requestId)) {
+        throw new Error("โหลดคิวบิลยางไม่สำเร็จ เพราะรหัสคำขอไม่ตรงกับบิล กรุณาลองใหม่");
+      }
+      requestIds.add(requestId);
+      bills.set(workIdentity, bill);
     }
   } while (cursor);
   return [...bills.values()];
@@ -100,7 +108,7 @@ export function useRubberApprovalQueue(
   }
   return useQueries({
     queries: branches.map(({ id }) => ({
-      queryKey: [...moneyFlowQueryKeys.rubberBillOperationalFeedRoot(), "approvalQueue", ownerUserId, id, product],
+      queryKey: moneyFlowQueryKeys.rubberApprovalQueue(ownerUserId, id, product),
       enabled: online,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         loadBranch(signal, () => loadBranchApprovalQueue(id, signal, fetcher)),
@@ -126,6 +134,7 @@ export function useRubberApprovalQueue(
         settledBranches: results.filter((result) => result.isFetched || result.isSuccess).length,
         totalBranches: results.length,
         isRetrying: results.some((result) => result.isFetching && (result.isError || (result.isLoading && result.isFetched))),
+        refreshBranch: (locationId: string) => results[branches.findIndex(branch => branch.id === locationId)]?.refetch({ cancelRefetch: false }),
         retryFailed: () => Promise.all(failed.map((result) => result.refetch({ cancelRefetch: false }))),
       };
     },

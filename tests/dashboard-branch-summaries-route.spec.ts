@@ -11,6 +11,39 @@ const history = {
   latestAt: null, rows: [], nextCursor: null,
 };
 
+function legacySummary() {
+  const { purchase7Days, waterLoss7Days, stock } = dashboardSummaryFixture(0);
+  return { purchase7Days, waterLoss7Days, stock, purchaseToday: { billCount: 0, paidTotal: 0, netWeight: 0 },
+    netCashFlow: 0, operatingExpenseAccumulated: 0, rubberInventoryWeight: 0 };
+}
+
+test("legacy overview rejects partial totals, rows and unusable pagination receipts", async () => {
+  const summary = legacySummary();
+  const at = "2026-10-31T09:15:30.123456+07:00";
+  const key = `actual:${locationId}`;
+  const row = { id: locationId, kind: "income", number: "I-1", title: "รับ", direction: "income",
+    amount: 10, occurredAt: at, createdByName: "A" };
+  const valid = { summary, rows: [row], nextCursor: { at, key } };
+  let data: unknown = valid;
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/dashboard/route")>(
+    "src/app/api/lanflow/dashboard/route.ts", { "@/lib/server/auth": {
+      requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] },
+        supabase: { rpc: async () => ({ data, error: null }) } }),
+      hasSystemManagerAccess: () => false,
+    } });
+  const get = () => route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard?locationId=${locationId}`));
+  const response = await get();
+  expect(response.status).toBe(200);
+  expect((await response.json()).nextCursor).toBe(Buffer.from(`${at}|${key}`).toString("base64"));
+  for (const patch of [{ summary: {} }, { summary: { ...summary, netCashFlow: null } },
+    { rows: [null] }, { rows: [{ ...row, occurredAt: "bad" }] }, { nextCursor: {} }, { nextCursor: { at, key: "" } }]) {
+    data = { ...valid, ...patch };
+    const failed = await get();
+    expect.soft(failed.status).toBe(503);
+    expect.soft(failed.headers.get("cache-control")).toContain("no-store");
+  }
+});
+
 for (const endpoint of ["", "feed", "snapshot"] as const) test(`dashboard ${endpoint || "overview"} blocks unauthorized reads before RPC`, async () => {
   let calls = 0;
   let authenticated = false;
@@ -39,7 +72,7 @@ for (const endpoint of ["", "feed"] as const) test(`dashboard ${endpoint || "ove
         requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] }, supabase: {
           rpc: async (_name: string, args: Record<string, unknown>) => {
             calls.push(args);
-            return { data: { ...history, summary: {} }, error: null };
+            return { data: { ...history, summary: legacySummary() }, error: null };
           },
         } }),
         hasSystemManagerAccess: () => false,
@@ -76,7 +109,7 @@ test("dashboard snapshot reads an assigned branch with an uppercase UUID", async
   expect(calls).toEqual([{ p_location_id: locationId }]);
 });
 
-for (const endpoint of ["", "feed"] as const) test(`dashboard ${endpoint || "overview"} rejects non-ISO cursor timestamps before RPC`, async () => {
+for (const endpoint of ["", "feed"] as const) test(`dashboard ${endpoint || "overview"} rejects malformed cursors before RPC`, async () => {
   let calls = 0;
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/dashboard/feed/route")>(
     `src/app/api/lanflow/dashboard/${endpoint ? `${endpoint}/` : ""}route.ts`, {
@@ -88,10 +121,15 @@ for (const endpoint of ["", "feed"] as const) test(`dashboard ${endpoint || "ove
       },
     },
   );
-  for (const at of ["0", "0000-01-01T00:00:00Z", "2026-02-30T00:00:00Z"]) {
-    const cursor = Buffer.from(`${at}|${locationId}`, "utf8").toString("base64");
+  const encode = (raw: string) => Buffer.from(raw).toString("base64");
+  const at = "2026-10-31T01:00:00Z";
+  for (const cursor of [
+    ...["0", "0000-01-01T00:00:00Z", "2026-02-30T00:00:00Z"].map(date => encode(`${date}|${locationId}`)),
+    encode(`${at}|bad\0key`), encode(`${at}|a|b`), encode(`${at}|${locationId}`) + "!", "",
+  ]) {
     const response = await route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard${endpoint ? `/${endpoint}` : ""}?locationId=${locationId}&cursor=${encodeURIComponent(cursor)}`));
-    expect(response.status).toBe(400);
+    expect.soft(response.status).toBe(400);
+    expect.soft(response.headers.get("cache-control")).toContain("no-store");
   }
   expect(calls).toBe(0);
 });
@@ -110,6 +148,21 @@ for (const endpoint of ["snapshot", "", "feed"] as const) test(`dashboard ${endp
   expect(response.headers.get("cache-control")).toContain("no-store");
   expect(await response.json()).toEqual({ error: endpoint === "feed" ? "โหลดรายการเงินล่าสุดไม่สำเร็จ"
     : endpoint ? "โหลดผลคำนวณ Dashboard ไม่สำเร็จ" : "โหลดข้อมูลภาพรวมไม่สำเร็จ" });
+});
+
+for (const endpoint of ["snapshot", "", "feed"]) test(`dashboard ${endpoint || "overview"} preserves branch denial during RPC`, async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/dashboard/snapshot/route")>(
+    `src/app/api/lanflow/dashboard/${endpoint ? `${endpoint}/` : ""}route.ts`,
+    { "@/lib/server/auth": {
+      requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] },
+        supabase: { rpc: async () => ({ data: null, error: { code: "P0001", message: "Location access denied" } }) } }),
+      hasSystemManagerAccess: () => false,
+    } },
+  );
+  const response = await route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard/${endpoint}?locationId=${locationId}`));
+  expect(response.status).toBe(403);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.text()).not.toContain("Location access denied");
 });
 
 test("money history validates numbered pages and preserves the legacy cursor path", async () => {
@@ -164,16 +217,34 @@ test("money history rejects data that would break row rendering or pagination", 
       },
     },
   );
-  const get = () => route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard/feed?locationId=${locationId}`));
+  const get = (filters = "") => route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard/feed?locationId=${locationId}${filters}`));
   const valid = await get();
   expect(valid.status).toBe(200);
   expect(await valid.json()).toEqual({
     ...payload, nextCursor: Buffer.from(`${occurredAt}|${row.id}`).toString("base64"),
   });
+  expect((await get("&date=2026-10-31&action=create")).status).toBe(200);
+  const midnight = "2026-10-30T17:00:00Z";
+  data = { ...payload, rows: [{ ...row, occurredAt: midnight }], latestAt: midnight, nextCursor: null };
+  expect((await get("&date=2026-10-31&page=1")).status).toBe(200);
+  expect.soft((await get("&page=2")).status).toBe(503);
+  data = { ...payload, rows: [], nextCursor: null };
+  expect((await get("&page=2")).status).toBe(200);
+  data = payload;
+  expect.soft((await get("&date=2026-10-30")).status).toBe(503);
+  expect.soft((await get("&action=delete")).status).toBe(503);
   for (const patch of [
     { rows: [null] },
     { rows: [{ ...row, occurredAt: "not-a-timestamp" }] },
+    { rows: [{ ...row, occurredAt: "2026-10-30T16:59:59.999999Z" }], nextCursor: null },
+    { latestAt: "2026-11-01T00:00:00+07:00" },
     { rows: [{ ...row, title: {} }] },
+    { rows: Array(11).fill(row) },
+    { selectedDate: "2026-11-01" },
+    { counts: { ...payload.counts, all: 0 } },
+    { counts: { ...payload.counts, create: 0, delete: 1 } },
+    { rows: [row, row], counts: { ...payload.counts, all: 2, create: 2 } },
+    { nextCursor: { at: occurredAt, id: "71aa0000-0000-4000-8000-000000000099" } },
     { counts: { ...payload.counts, all: "1" } },
     { nextCursor: {} },
   ]) {
@@ -199,6 +270,7 @@ for (const [message, expectedStatus] of [
   );
   const response = await route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard/feed?locationId=${locationId}`));
   expect(response.status).toBe(expectedStatus);
+  expect(response.headers.get("cache-control")).toContain("no-store");
   expect(await response.text()).not.toContain("private database");
 });
 
@@ -239,6 +311,15 @@ function loadRoute(data: unknown, rpc = async () => ({ data, error: null as { me
     },
   );
 }
+
+test("branch-summary denial from the database reaches the client's authorization handling", async () => {
+  for (const error of [{ code: "P0001", message: "Access denied" }, { code: "42501", message: "permission denied" }]) {
+    const route = loadRoute(null, async () => ({ data: null, error }));
+    const response = await route.GET(new NextRequest("http://localhost/api/lanflow/dashboard/branch-summaries"));
+    expect.soft(response.status).toBe(403);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  }
+});
 
 test("dashboard branch-summary route preserves a valid response", async () => {
   const route = loadRoute([validSummary()]);
@@ -315,3 +396,20 @@ for (const mode of ["throw", "returned", "malformed"] as const) {
     expect(response.headers.get("Cache-Control")).toContain("no-store");
   });
 }
+
+for (const endpoint of ["", "feed", "snapshot"] as const) test(`dashboard ${endpoint || "overview"} preserves upstream permission denial`, async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/dashboard/feed/route")>(
+    `src/app/api/lanflow/dashboard/${endpoint ? `${endpoint}/` : ""}route.ts`, {
+      "@/lib/server/auth": {
+        requireAuth: async () => ({ ok: true, auth: { locationIds: [locationId] }, supabase: {
+          rpc: async () => ({ data: null, error: { code: "42501", message: "private database permission detail" } }),
+        } }),
+        hasSystemManagerAccess: () => false,
+      },
+    },
+  );
+  const response = await route.GET(new NextRequest(`http://localhost/api/lanflow/dashboard${endpoint ? `/${endpoint}` : ""}?locationId=${locationId}`));
+  expect.soft(response.status).toBe(403);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.text()).not.toContain("private database permission detail");
+});

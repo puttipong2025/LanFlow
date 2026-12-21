@@ -44,7 +44,7 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
   } | null>(null);
   const [pendingPaymentChange, setPendingPaymentChange] = useState<{
     sourceType: 'transaction' | 'payroll_slip';
-    sourceId: string;
+    sourceId: string; expectedPaymentRevision?: number;
     paymentAmount: number;
     amountLabel: string;
     primaryLocationId?: string | null;

@@ -10,7 +10,7 @@ import { MONEY_HISTORY_ACTIONS, MONEY_HISTORY_ROUTES, type MoneyHistoryRoute } f
 import { formatCurrency } from "@/lib/format";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
 
-const INITIAL: Filters = { actor: "", locationId: "", route: "", date: "", action: "all", cursor: "" };
+const INITIAL: Filters = { actor: "", locationId: "", route: "", date: "", action: "all" };
 const timestampFormatter = new Intl.DateTimeFormat("th-TH", {
   dateStyle: "short", timeStyle: "short", timeZone: "Asia/Bangkok",
 });
@@ -32,7 +32,7 @@ export default function OperatorMoneyHistoryDialog({ ownerScope, online, onClose
   const actorNameCounts = new Map<string, number>();
   for (const actor of data?.actors ?? []) actorNameCounts.set(actor.name, (actorNameCounts.get(actor.name) ?? 0) + 1);
   const change = (patch: Partial<Filters>) => {
-    setFilters((current) => ({ ...current, date: current.date || data?.selectedDate || "", ...patch, cursor: "" }));
+    setFilters((current) => ({ ...current, date: current.date || data?.selectedDate || "", ...patch }));
     setPage(1);
   };
 
@@ -112,7 +112,7 @@ export default function OperatorMoneyHistoryDialog({ ownerScope, online, onClose
               </div>}
               <HistoryPagination page={page} total={data.counts[filters.action as keyof typeof data.counts]}
                 disabled={history.isFetching || !online} onPage={(nextPage) => {
-                  setFilters((current) => ({ ...current, date: data.selectedDate, cursor: "" })); setPage(nextPage);
+                  setFilters((current) => ({ ...current, date: data.selectedDate })); setPage(nextPage);
                 }} />
             </>}
           </>

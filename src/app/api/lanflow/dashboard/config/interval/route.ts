@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSystemManager } from "@/lib/server/auth";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
+import { isDashboardInterval } from "@/lib/dashboard-freshness";
 import {
   DASHBOARD_HEADERS,
   dashboardUnavailable,
-  isDashboardInterval,
   validDashboardSettings,
 } from "@/lib/server/dashboard-response";
 import { isJsonObject } from "@/lib/validation/primitives";
@@ -14,14 +14,14 @@ const UNAVAILABLE = "ระบบตั้งค่ารอบคำนวณ D
 function intervalResponse({ data, error }: {
   data: unknown;
   error: { code: string; message: string } | null;
-}) {
+}, expectedMinutes?: number) {
   if (error?.code === "42501" ||
     (error?.code === "P0001" && error.message === "ไม่มีสิทธิ์จัดการ Dashboard")) {
     return NextResponse.json({ error: "ไม่มีสิทธิ์ตั้งค่า Dashboard" }, {
       status: 403, headers: DASHBOARD_HEADERS,
     });
   }
-  if (error || !validDashboardSettings(data)) return dashboardUnavailable(UNAVAILABLE);
+  if (error || !validDashboardSettings(data, expectedMinutes)) return dashboardUnavailable(UNAVAILABLE);
   return NextResponse.json(data, { headers: DASHBOARD_HEADERS });
 }
 
@@ -59,7 +59,7 @@ export async function PUT(request: NextRequest) {
     const receipt = await result.supabase.rpc("save_dashboard_refresh_interval", {
       p_interval_minutes: body.intervalMinutes,
     });
-    return intervalResponse(receipt);
+    return intervalResponse(receipt, body.intervalMinutes);
   } catch {
     return dashboardUnavailable(UNAVAILABLE);
   }

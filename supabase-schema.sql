@@ -13,19 +13,70 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 
+CREATE EXTENSION IF NOT EXISTS "pg_cron" WITH SCHEMA "pg_catalog";
+
+
+
+
+
+
+CREATE EXTENSION IF NOT EXISTS "pg_net" WITH SCHEMA "extensions";
+
+
+
+
+
+
 CREATE SCHEMA IF NOT EXISTS "private";
 
 
 ALTER SCHEMA "private" OWNER TO "postgres";
 
 
-CREATE SCHEMA IF NOT EXISTS "public";
-
-
-ALTER SCHEMA "public" OWNER TO "pg_database_owner";
-
-
 COMMENT ON SCHEMA "public" IS 'standard public schema';
+
+
+
+CREATE EXTENSION IF NOT EXISTS "btree_gist" WITH SCHEMA "extensions";
+
+
+
+
+
+
+CREATE EXTENSION IF NOT EXISTS "moddatetime" WITH SCHEMA "extensions";
+
+
+
+
+
+
+CREATE EXTENSION IF NOT EXISTS "pg_stat_statements" WITH SCHEMA "extensions";
+
+
+
+
+
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto" WITH SCHEMA "extensions";
+
+
+
+
+
+
+CREATE EXTENSION IF NOT EXISTS "supabase_vault" WITH SCHEMA "vault";
+
+
+
+
+
+
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA "extensions";
+
+
+
+
 
 
 CREATE TYPE "private"."income_sale_line_input" AS (
@@ -433,43 +484,57 @@ ALTER TABLE "public"."rubber_bills" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."rubber_bills"."deduct_weight" IS 'Single bill-level weight deduction entered by the user.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_bills"."weight" IS 'Sum of weigh-row net weights before the single bill-level weight deduction.';
+
 
 
 COMMENT ON COLUMN "public"."rubber_bills"."rubber_value" IS 'Exact weigh-row value total before applying the bill-level weight proportion.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_bills"."deduction_total" IS 'Money deductions only (stock and debt); excludes the bill-level weight deduction.';
+
 
 
 COMMENT ON COLUMN "public"."rubber_bills"."net_total" IS 'Actual customer payable amount floored to whole baht.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_bills"."net_weight" IS 'Bill net weight: total weigh-row weight minus the bill-level weight deduction.';
+
 
 
 COMMENT ON COLUMN "public"."rubber_bills"."net_rubber_value" IS 'Rubber value after the bill net-weight proportion: v1 rounds half-up to 2 decimals; v2 floors to whole baht.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_bills"."payable_before_rounding" IS 'Versioned rubber value minus money deductions before final whole-baht flooring.';
+
 
 
 COMMENT ON COLUMN "public"."rubber_bills"."received_age_hours" IS 'Weighted average age at received_at, including verified-to-received transit time.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_bills"."evidence_completion_id" IS 'Opaque owner UUID for first-completer-wins device-local weight evidence; no image or OCR data.';
+
 
 
 COMMENT ON COLUMN "public"."rubber_bills"."formula_version" IS '1 preserves the historical two-decimal formula; 2 floors calculated line values and rubber value to whole baht.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_bills"."input_method" IS 'How the Rubber Bill draft was initiated: manual or OCR.';
+
 
 
 COMMENT ON COLUMN "public"."rubber_bills"."has_ocr_source_image" IS 'Safe browser projection; private OCR provenance is never returned.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_bills"."price_adjustment_target" IS 'Latest user-entered target converted into item prices; receipt metadata only and never added to bill totals.';
+
 
 
 CREATE OR REPLACE FUNCTION "private"."apply_purchase_cash_difference"("request" "uuid", "bill" "public"."rubber_bills") RETURNS "void"
@@ -527,7 +592,35 @@ end $$;
 ALTER FUNCTION "private"."apply_purchase_cash_difference"("request" "uuid", "bill" "public"."rubber_bills") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean DEFAULT false, "p_audit_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
+CREATE OR REPLACE FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean DEFAULT true, "p_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result jsonb; old_cash jsonb; rev integer; loc uuid; l public.locations%rowtype;
+begin
+ if p_source_type='transaction' then select currency_payment,payment_revision into old_cash,rev from public.financial_transactions where id=p_source_id for update;
+ elsif p_source_type='payroll_slip' then select currency_payment,payment_revision into old_cash,rev from public.payroll_slips where id=p_source_id for update;
+ else raise exception 'PAYMENT_INVALID_SOURCE'; end if;
+ if p_require_unlocked and ((p_payment->>'expectedPaymentRevision')::integer is distinct from rev)
+   and p_payment ? 'expectedPaymentRevision' then raise exception 'PAYMENT_REVISION_CHANGED'; end if;
+ if old_cash is not null and p_require_unlocked and not p_payment ? 'expectedPaymentRevision' then raise exception 'PAYMENT_REVISION_CHANGED'; end if;
+ if p_payment->'currencyPayment' is not null and p_payment->'currencyPayment'<>'null'::jsonb then
+  loc:=(p_payment->>'expenseLocationId')::uuid;
+  select * into l from public.locations where id=loc for share;
+  if not l.show_kip_ui or l.kip_exchange_rate is distinct from (p_payment#>>'{currencyPayment,rate}')::numeric
+    or l.kip_ui_revision is distinct from (p_payment#>>'{currencyPayment,rateRevision}')::integer then raise exception 'PAYMENT_RATE_CHANGED'; end if;
+ end if;
+ result:=private.apply_time_payroll_payment_before_currency(p_source_type,p_source_id,p_payment,p_require_unlocked,p_comment);
+ if p_source_type='transaction' then update public.financial_transactions set currency_payment=result->'currencyPayment',payment_revision=payment_revision+1 where id=p_source_id;
+ else update public.payroll_slips set currency_payment=result->'currencyPayment',payment_revision=payment_revision+1 where id=p_source_id; end if;
+ return result;
+end $$;
+
+
+ALTER FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean, "p_comment" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."apply_time_payroll_payment_before_currency"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean DEFAULT false, "p_audit_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
@@ -573,7 +666,9 @@ begin
       'contractVersion', v_tx.payment_contract_version,
       'channel', v_tx.payment_channel,
       'expenseLocationId', v_tx.expense_location_id,
-      'transferAmount', v_tx.payment_transfer_amount
+      'transferAmount', v_tx.payment_transfer_amount,
+      'currencyPayment', v_tx.currency_payment,
+      'paymentRevision', v_tx.payment_revision
     );
   else
     select * into v_slip from public.payroll_slips where id = p_source_id for update;
@@ -591,7 +686,9 @@ begin
       'contractVersion', v_slip.payment_contract_version,
       'channel', v_slip.payment_channel,
       'expenseLocationId', v_slip.expense_location_id,
-      'transferAmount', v_slip.payment_transfer_amount
+      'transferAmount', v_slip.payment_transfer_amount,
+      'currencyPayment', v_slip.currency_payment,
+      'paymentRevision', v_slip.payment_revision
     );
   end if;
 
@@ -690,7 +787,10 @@ begin
     case when p_source_type = 'transaction' then 'financial_transactions' else 'payroll_slips' end,
     p_source_id,
     v_old_data,
-    v_allocation,
+    v_allocation || jsonb_build_object(
+      'currencyPayment', v_allocation->'currencyPayment',
+      'paymentRevision', (v_old_data->>'paymentRevision')::integer + 1
+    ),
     coalesce(p_audit_comment, '')
   );
 
@@ -699,7 +799,7 @@ end;
 $$;
 
 
-ALTER FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean, "p_audit_comment" "text") OWNER TO "postgres";
+ALTER FUNCTION "private"."apply_time_payroll_payment_before_currency"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean, "p_audit_comment" "text") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."apply_time_tracking_deductions"("p_profile_id" "uuid", "p_through_month" "date") RETURNS "jsonb"
@@ -1250,6 +1350,7 @@ CREATE OR REPLACE FUNCTION "private"."assert_rubber_approval_price"("p_request_i
     AS $$
 declare r public.rubber_bill_approval_requests%rowtype; s public.rubber_bill_approval_settings%rowtype; maximum numeric;
 begin
+  -- Keep permission/setting changes from committing between authorization and mutation.
   perform 1 from public.profiles where id=private.rubber_execution_actor() for share;
   select * into r from public.rubber_bill_approval_requests where id=p_request_id;
   if r.id is null or not private.rubber_actor_can_approve(r.location_id) then
@@ -1611,6 +1712,7 @@ begin
   cutoff:=least(p_as_of, (b+1)::timestamp at time zone 'Asia/Bangkok');
   select exists(select 1 from public.branch_bonuses x where x.location_id=p_location
     and x.period_start<=b and x.period_end>=a) into overlap;
+  -- One statement snapshot for every source, regardless of REST row limits.
   select coalesce(jsonb_agg(jsonb_build_object('key',r.key,'id',r.id,'kind',r.kind,
     'date',r.business_date,'occurredAt',r.occurred_at,'label',r.label,'amount',r.amount,
     'included',case when r.kind in ('purchase','count') then true else
@@ -1653,6 +1755,7 @@ begin
     elsif actual is null then
       issues:=issues||jsonb_build_array(case when k='burden' and purchases=0 then 'ยอดซื้อเป็นศูนย์ จึงคำนวณภาระดำเนินงานไม่ได้' when k='age' then 'REX บางใบขาดอายุ ณ ตรวจสอบ กรุณาแก้ต้นทางหรือปรับสัดส่วนอายุยางเป็น 0%' else 'ข้อมูลต้นทางไม่ครบ จึงประเมินด้านนี้ไม่ได้' end);
     else
+      -- Compare the weighted hours directly; do not round days before tier selection.
       relative:=case when k='age' then (age_weighted_hours-target*24*original)/(target*24*original)*100
         when k='counts' then (actual-target)/target*100 else (target-actual)/target*100 end;
       tier:=case when relative>=20 then 20 when relative>=5 then 10 when relative<=-20 then -20 when relative<=-5 then -10 else 0 end;
@@ -1906,6 +2009,7 @@ begin
   begin
     perform realtime.send('{}'::jsonb,'changed','purchase-queue:'||new.location_id||':'||new.product_type,true);
   exception when others then
+    -- Notifications are optional. Polling recovers a committed result.
     null;
   end;
   return new;
@@ -2256,6 +2360,17 @@ CREATE OR REPLACE FUNCTION "private"."calculate_dashboard_summary_before_currenc
 
     union all
 
+    select p.direction,p.amount,p.affects_balance,p.operating_expense,
+      (a.approved_at at time zone 'Asia/Bangkok')::date
+    from public.financial_transactions a
+    cross join lateral (values
+      (case when a.amount>a.adjustment_base_amount then 'expense' else 'income' end,
+       abs(a.amount-a.adjustment_base_amount),true,false),
+      ('expense',a.amount-a.adjustment_base_amount,false,true)
+    ) p(direction,amount,affects_balance,operating_expense)
+    where a.type='ADJUSTMENT' and a.status='APPROVED' and a.cancelled_at is null
+      and a.expense_location_id=p_location_id
+    union all
     select 'expense', portion.amount, portion.affects_balance, portion.operating_expense,
       (ft.approved_at at time zone 'Asia/Bangkok')::date
     from public.financial_transactions ft
@@ -2850,12 +2965,15 @@ CREATE OR REPLACE FUNCTION "private"."capture_branch_bonus_source_loss"() RETURN
     AS $$
 declare j jsonb := to_jsonb(old); loc uuid; d date; kind text;
 begin
+  -- A lost weigh line can make an otherwise retained purchase disappear.
   if tg_table_name='rubber_bill_items' then
     if j->>'item_type'<>'weigh' then return old; end if;
     select to_jsonb(b) into j from public.rubber_bills b where b.id=(j->>'bill_id')::uuid;
     if j is null then return old; end if;
   end if;
   if j->>'record_status'='deleted' or j->>'status'='deleted' or j->>'cancelled_at' is not null then return old; end if;
+  -- Authenticated business corrections retain their existing deletion semantics.
+  -- A future bulk purge must call the explicit gap marker even with an actor.
   if auth.uid() is not null then return old; end if;
   if tg_table_name in ('rubber_bills','rubber_bill_items')
     and (private.rubber_execution_job()).command_id is not null
@@ -3140,6 +3258,7 @@ CREATE OR REPLACE FUNCTION "private"."capture_money_history_creator"() RETURNS "
     AS $$
 declare creator jsonb;
 begin
+  -- Explicit snapshots are accepted only through already-privileged event writers.
   if new.creator_user_id is not null or new.creator_name <> 'ไม่ทราบผู้สร้างรายการ' then return new; end if;
   creator := private.money_history_source_creator(new.source_type, new.source_id);
   new.creator_user_id := nullif(creator->>'creatorUserId', '')::uuid;
@@ -3409,6 +3528,7 @@ begin
   if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
   if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
   v_cutoff := private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
+  -- The shared app-worker advisory/settings locks serialize this cursor.
   select after_id into v_after from private.cash_count_retention_scan where singleton;
   for v_candidate in
     with candidates as not materialized (
@@ -3428,6 +3548,8 @@ begin
     limit p_batch_size
   loop
     v_last := v_candidate.id;
+    -- Same key/order as lock_report_locations: branch before session. A row
+    -- SKIP LOCKED cannot by itself skip a busy branch advisory lock.
     if not pg_try_advisory_xact_lock(hashtextextended(v_candidate.location_id::text, 0)) then continue; end if;
     select * into v_session from public.cash_count_sessions
       where id = v_candidate.id for update skip locked;
@@ -3436,6 +3558,8 @@ begin
     if v_session.status = 'active' and v_session.expires_at <= clock_timestamp() then
       update public.cash_count_sessions set status = 'expired', ended_at = expires_at where id = v_session.id;
     end if;
+    -- The parent row lock serializes FK inserts from late OCR/evidence writes.
+    -- Recheck dependencies after locking; never delete child evidence.
     delete from public.cash_count_sessions s
     where s.id = v_session.id and s.status in ('cancelled', 'expired')
       and exists (select 1 from private.abandoned_cash_count_rounds r
@@ -3490,8 +3614,11 @@ begin
     values (v_days, v_cutoff, 'running') returning * into v_run;
   end if;
   begin
+    -- Keep existing snapshots only while their policy/calendar still matches.
     if v_run.settings_updated_at is distinct from v_settings.updated_at
       or v_run.cutoff_date <> v_cutoff then
+      -- Counts are presentation metadata, never a prerequisite for deletion.
+      -- A changed policy invalidates the old snapshot without scanning all history.
       v_run.remaining_counts := '{}'::jsonb;
       v_run.counts_as_of := null;
     end if;
@@ -3617,6 +3744,7 @@ begin
     where id = v_run.id;
     return jsonb_build_object('status', 'succeeded', 'runId', v_run.id, 'deletedCounts', v_counts, 'hasMore', v_has_more);
   exception when query_canceled or others then
+    -- The failed batch rolls back; earlier committed batches and their counts survive.
     v_error := 'การล้างรอบนี้ไม่สำเร็จ (SQLSTATE ' || sqlstate || ')';
     update public.history_cleanup_runs
     set status = 'failed', error_message = v_error, has_more = true, completed_at = clock_timestamp()
@@ -3665,6 +3793,7 @@ begin
     order by case when after_id is null or (decided_at,id) > (after_at,after_id) then 0 else 1 end,
       decided_at,id limit p_batch_size
   loop
+    -- Advance even if contested, so a later tick can reach another branch.
     last_at:=candidate.decided_at;
     last_id:=candidate.id;
     if not pg_try_advisory_xact_lock(hashtextextended(candidate.location_id::text,0)) then continue; end if;
@@ -3718,6 +3847,8 @@ begin
   into v_after,v_previous_days,v_through
   from private.scheduler_history_cleanup_status where singleton;
   if v_days < v_previous_days then v_after := null; v_through := null; end if;
+  -- Upgrade an existing cursor without losing progress. Future arrivals are
+  -- outside this cycle and cannot prevent revisiting older/skipped rows.
   if v_through is null or v_after is null then
     select max(runid) into v_through from cron.job_run_details;
   end if;
@@ -3740,6 +3871,8 @@ begin
     select (select max(runid) from scan_window),(select count(*) from deleted),
       (select count(*) from scan_window)
     into v_last,v_deleted,v_scanned;
+    -- The high-water row can have been deleted by another maintenance client.
+    -- A short/empty window also completes the cycle in that case.
     if v_scanned < p_batch_size or v_last >= v_through then
       v_last := null; v_through := null;
     end if;
@@ -3806,6 +3939,9 @@ begin
   if p_days is null or p_days not between 1 and 365 then raise exception 'HISTORY_RETENTION_INVALID'; end if;
   if p_batch_size is null or p_batch_size not between 1 and 5000 then raise exception 'HISTORY_RETENTION_BATCH_INVALID'; end if;
   cutoff_at:=private.history_retention_cutoff_date(p_days)::timestamp at time zone 'Asia/Bangkok';
+  -- These rows are terminal results, never the mutable pending request. Only
+  -- metadata is changed; business/replay fields are stable, so no branch fence
+  -- is required. Row locks serialize compactors without blocking financial work.
   with candidates as (
     select request_id from private.purchase_correction_results
     where history_purged_at is null and created_at<cutoff_at
@@ -3903,6 +4039,7 @@ begin
     select distinct bill.id,parent.id,to_jsonb(parent) from public.money_transfers parent join public.money_transfers child on child.bundle_parent_id=parent.id
       join public.money_transfer_items i on i.transfer_id=child.id where i.source_id=bill.id and child.record_status='active'
     on conflict do nothing;
+  -- Capture bank/slip evidence while bill values and report membership are intact.
   perform private.restate_purchase_transfer(bill.id);
   if not private.rubber_bill_has_active_transfer(bill.id) then
     insert into private.purchase_cash_baselines(bill_id,baht,kip)
@@ -3915,6 +4052,7 @@ begin
     end if;
     perform private.apply_purchase_cash_difference(p_request_id,zero_bill);
   elsif (review->>'cashBaht')::numeric>0 then
+    -- The transfer owns its historical branch cash. Settlement starts from that amount.
     insert into private.purchase_cash_baselines(bill_id,baht,kip) values(bill.id,(review->>'cashBaht')::numeric,0);
     zero_bill:=bill; zero_bill.net_total:=0; zero_bill.currency_payment:=null;
     perform private.apply_purchase_cash_difference(p_request_id,zero_bill);
@@ -5583,6 +5721,8 @@ begin
     raise exception 'MONEY_TRANSFER_DELETE_FORBIDDEN';
   end if;
 
+  -- Delete relations first so their existing report-lock trigger can abort the
+  -- whole transaction before the parent is hidden.
   delete from public.money_transfer_items i
   where i.transfer_id = p_transfer_id;
 
@@ -5680,6 +5820,7 @@ begin
  if not private.is_global_time_payroll_manager() and adjustment.expense_location_id is not null
    and not private.can_assign_time_tracking_expense_location(adjustment.expense_location_id) then
    raise exception 'Existing expense location access denied'; end if;
+ -- The planner can touch all open parents of this employee. Fence all affected branches in sorted order.
  perform private.lock_report_locations(array(
    select distinct expense_location_id from public.financial_transactions
    where profile_id=adjustment.profile_id and status='APPROVED' and cancelled_at is null
@@ -6463,6 +6604,22 @@ $$;
 
 
 ALTER FUNCTION "private"."guard_payment_bundle_transfer"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."guard_payroll_currency"() RETURNS "trigger"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+begin
+ if new.currency_payment is distinct from old.currency_payment or new.payment_revision is distinct from old.payment_revision then
+  if coalesce(current_setting('app.time_payroll_payment_rpc',true),'false')<>'true' then raise exception 'PAYMENT_USE_ALLOCATION_API'; end if;
+ end if;
+ if new.currency_payment is distinct from old.currency_payment and new.currency_payment is not null and (new.payment_channel is distinct from 'branch_and_transfer' or new.payment_transfer_amount is distinct from 0 or new.expense_location_id is null) then raise exception 'PAYMENT_INVALID_CURRENCY'; end if;
+ return new;
+end $$;
+
+
+ALTER FUNCTION "private"."guard_payroll_currency"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."guard_pending_rubber_bill_relation"() RETURNS "trigger"
@@ -7576,22 +7733,14 @@ CREATE OR REPLACE FUNCTION "private"."income_expense_operational_row"("p_locatio
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-declare result jsonb; p jsonb; effects jsonb;
+declare result jsonb; cash jsonb;
 begin
-  result:=private.income_expense_operational_row_before_currency(p_location_id,p_source_kind,p_source_id,p_source_date);
-  if result is null then return null; end if;
-  if p_source_kind='actual' then
-    select currency_payment into p from public.income_expense where id=p_source_id and location_id=p_location_id;
-    if p is not null then result:=result||jsonb_build_object('currencyPayment',p,'cashEffects',private.currency_effects(p,(result->>'cost')::numeric,result->>'type')); end if;
-  elsif p_source_kind in ('rubber_daily','cassava_daily','dried_cassava_daily') then
-    select jsonb_build_object('incomeBaht',0,'incomeKip',0,'expenseBaht',coalesce(sum(coalesce((select p.baht from private.purchase_cash_baselines p where p.bill_id=b.id),(b.currency_payment->>'baht')::numeric,b.net_total)),0),
-      'expenseKip',coalesce(sum(coalesce((select p.kip from private.purchase_cash_baselines p where p.bill_id=b.id),(b.currency_payment->>'kip')::numeric)),0)) into effects
-    from public.rubber_bills b where b.location_id=p_location_id and b.bill_date=p_source_date and (b.record_status='active' or exists(select 1 from private.purchase_cancellations cancel where cancel.bill_id=b.id and not (cancel.review->>'inTransfer')::boolean))
-      and b.product_type=case when p_source_kind='cassava_daily' then 'cassava' when p_source_kind='dried_cassava_daily' then 'dried_cassava' else 'rubber' end
-      and ((private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id)) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id)) and not exists(select 1 from public.money_transfer_items i where i.source_type='rubber_bill' and i.source_id=b.id);
-    result:=result||jsonb_build_object('cashEffects',effects);
-  end if;
-  return result;
+ result:=private.income_expense_operational_row_before_payroll_currency(p_location_id,p_source_kind,p_source_id,p_source_date);
+ if result is null then return null; end if;
+ if result->>'relationSourceType'='time_tracking_withdrawal' then select currency_payment into cash from public.financial_transactions where id=p_source_id;
+ elsif result->>'relationSourceType'='payroll_slip' then select currency_payment into cash from public.payroll_slips where id=p_source_id; end if;
+ if cash is not null then result:=result||jsonb_build_object('currencyPayment',cash,'cashEffects',private.currency_effects(cash,(result->>'cost')::numeric,'expense')); end if;
+ return result;
 end $$;
 
 
@@ -7857,6 +8006,32 @@ $$;
 ALTER FUNCTION "private"."income_expense_operational_row_before_currency"("p_location_id" "uuid", "p_source_kind" "text", "p_source_id" "uuid", "p_source_date" "date") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."income_expense_operational_row_before_payroll_currency"("p_location_id" "uuid", "p_source_kind" "text", "p_source_id" "uuid", "p_source_date" "date") RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result jsonb; p jsonb; effects jsonb;
+begin
+  result:=private.income_expense_operational_row_before_currency(p_location_id,p_source_kind,p_source_id,p_source_date);
+  if result is null then return null; end if;
+  if p_source_kind='actual' then
+    select currency_payment into p from public.income_expense where id=p_source_id and location_id=p_location_id;
+    if p is not null then result:=result||jsonb_build_object('currencyPayment',p,'cashEffects',private.currency_effects(p,(result->>'cost')::numeric,result->>'type')); end if;
+  elsif p_source_kind in ('rubber_daily','cassava_daily','dried_cassava_daily') then
+    select jsonb_build_object('incomeBaht',0,'incomeKip',0,'expenseBaht',coalesce(sum(coalesce((select p.baht from private.purchase_cash_baselines p where p.bill_id=b.id),(b.currency_payment->>'baht')::numeric,b.net_total)),0),
+      'expenseKip',coalesce(sum(coalesce((select p.kip from private.purchase_cash_baselines p where p.bill_id=b.id),(b.currency_payment->>'kip')::numeric)),0)) into effects
+    from public.rubber_bills b where b.location_id=p_location_id and b.bill_date=p_source_date and (b.record_status='active' or exists(select 1 from private.purchase_cancellations cancel where cancel.bill_id=b.id and not (cancel.review->>'inTransfer')::boolean))
+      and b.product_type=case when p_source_kind='cassava_daily' then 'cassava' when p_source_kind='dried_cassava_daily' then 'dried_cassava' else 'rubber' end
+      and ((private.rubber_bill_is_payable(b.id) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id)) or exists(select 1 from private.purchase_cash_baselines frozen where frozen.bill_id=b.id)) and not exists(select 1 from public.money_transfer_items i where i.source_type='rubber_bill' and i.source_id=b.id);
+    result:=result||jsonb_build_object('cashEffects',effects);
+  end if;
+  return result;
+end $$;
+
+
+ALTER FUNCTION "private"."income_expense_operational_row_before_payroll_currency"("p_location_id" "uuid", "p_source_kind" "text", "p_source_id" "uuid", "p_source_date" "date") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."income_expense_pending_fields"("p_location_id" "uuid", "p_row" "jsonb") RETURNS "jsonb"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -7919,6 +8094,7 @@ begin
         and (x.net_weight>0 or x.weight>0)) then
     return private.individual_bonus_calculate_before_dried(base_input,p_as_of);
   end if;
+  -- Ensure the two-product path cannot take its unfiltered legacy shortcut when only dried exists.
   base_input:=jsonb_set(base_input,'{branches}',(select jsonb_agg(case when v ? 'cassava' then v else
     v||jsonb_build_object('cassava',jsonb_build_object('rate',0,'lossTarget',1,'ageTarget',1,'lossWeight',0,'ageWeight',100)) end)
     from jsonb_array_elements(base_input->'branches') v));
@@ -7964,6 +8140,7 @@ declare input jsonb:=private.individual_bonus_input_before_dried(p_input); r jso
   branches jsonb:='[]'; issues jsonb; total numeric:=0; result jsonb; legacy jsonb; cassava_input jsonb;
 begin
   perform private.individual_bonus_require_manager();
+  -- Exact legacy output/fingerprint remains available when no cassava is involved.
   if not exists(select 1 from jsonb_array_elements(input->'branches') v where v ? 'cassava')
     and not exists(select 1 from public.rubber_bills x join jsonb_array_elements(input->'days') d
       on x.location_id=(d->>'locationId')::uuid and x.bill_date=(d->>'date')::date
@@ -7972,6 +8149,7 @@ begin
     return private.individual_bonus_calculate_before_products(input,p_as_of);
   end if;
   legacy:=input||jsonb_build_object('branches',(select jsonb_agg(v-'cassava') from jsonb_array_elements(input->'branches') v));
+  -- A valid placeholder permits a preview that explicitly blocks missing cassava settings.
   cassava_input:=jsonb_set(input,'{branches}',(select jsonb_agg(case when not (v ? 'cassava')
       then jsonb_build_object('locationId',v->'locationId','countRate',0,'rate',0,'lossTarget',1,'ageTarget',1,'lossWeight',0,'ageWeight',100)
       else v->'cassava'||jsonb_build_object('locationId',v->'locationId','countRate',0) end)
@@ -8058,6 +8236,7 @@ begin
       issues:=issues||jsonb_build_array('รอผลส่งออกครบทุกบิล: '||loc_name); end if;
     if q>0 and (b->>'ageWeight')::numeric>0 and not age_complete then
       issues:=issues||jsonb_build_array('อายุยางไม่ครบ: '||loc_name); end if;
+    -- Completed count date, never cutoff date or checker identity. Cap by day.
     select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'date',v->>'date','countNo',c.count_no) order by c.created_at,c.id),'[]'::jsonb)
       into counts from jsonb_array_elements(ds) v join public.cash_counts c
       on c.location_id=loc and c.created_by_user_id=employee and c.status='active'
@@ -8136,6 +8315,7 @@ begin
   if jsonb_typeof(p_input->'branches') is distinct from 'array' then
     return private.individual_bonus_input_before_products(p_input);
   end if;
+  -- Validate both configurations with the original numeric/date contract.
   base:=private.individual_bonus_input_before_products(p_input||jsonb_build_object('branches',
     (select jsonb_agg(v-'cassava') from jsonb_array_elements(p_input->'branches') v)));
   for b in select value from jsonb_array_elements(base->'branches') loop
@@ -8226,9 +8406,13 @@ declare
 begin
   if p_actual is null then return 0; end if;
   relative:=(p_target-p_actual)/p_target*100;
+  -- Ordinary cases use the existing numeric path. Only the narrow boundary
+  -- neighbourhood needs exact rational comparisons, never an epsilon score.
   if least(abs(relative-5),abs(relative+5),abs(relative-20),abs(relative+20))>0.00000001 then
     return private.individual_bonus_tier(relative);
   end if;
+  -- Source weights have two decimals. Scale to integers, aggregate equal REX
+  -- ratios, and reduce at each step to avoid redundant denominator growth.
   for r in
     select sum((s->>'weight')::numeric)*100 weight,
       (s->>'originalWeight')::numeric*100 original,
@@ -8310,6 +8494,7 @@ begin
       issues:=issues||jsonb_build_array('รอผลส่งออกครบทุกบิล: '||loc_name); end if;
     if q>0 and (b->>'ageWeight')::numeric>0 and not age_complete then
       issues:=issues||jsonb_build_array('อายุยางไม่ครบ: '||loc_name); end if;
+    -- Completed count date, never cutoff date or checker identity. Cap by day.
     select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'date',v->>'date','countNo',c.count_no) order by c.created_at,c.id),'[]'::jsonb)
       into counts from jsonb_array_elements(ds) v join public.cash_counts c
       on c.location_id=loc and c.created_by_user_id=employee and c.status='active'
@@ -8476,6 +8661,8 @@ begin
     case when tg_op<>'DELETE' then to_jsonb(new) end)) where value<>'null'::jsonb loop
     if j->>'source_rubber_export_id' is not null then
       select location_id into loc from public.rubber_exports where id=(j->>'source_rubber_export_id')::uuid;
+      -- Existing cash_count_movement_guard already serializes the own branch.
+      -- Only a cross-branch receipt needs this additional source-branch fence.
       if loc is distinct from (j->>'location_id')::uuid then ids:=array_append(ids,loc); end if;
     end if;
   end loop;
@@ -9014,6 +9201,7 @@ ALTER FUNCTION "private"."normalize_rubber_bill_calculation_payload"("payload" "
 COMMENT ON FUNCTION "private"."normalize_rubber_bill_calculation_payload"("payload" "jsonb") IS 'Recalculates Rubber Bill v2 values with five-decimal weigh prices, two-decimal ordinary inputs, and price-adjustment metadata.';
 
 
+
 CREATE OR REPLACE FUNCTION "private"."normalized_export_vehicle_weigh_lines"("p_location_id" "uuid", "p_lines" "jsonb") RETURNS TABLE("sequence_no" integer, "vehicle_registration" "text", "carrier_id" "uuid", "carrier_name" "text", "inbound_at" timestamp with time zone, "inbound_weight" numeric, "outbound_at" timestamp with time zone, "outbound_weight" numeric)
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -9547,6 +9735,8 @@ begin
   from public.income_expense
   where client_temp_id = payload->>'clientTempId';
 
+  -- An already-committed retry must return the original bill, even if stock has
+  -- changed since that commit.
   if v_existing.id is not null
      and v_existing.idempotency_key = payload->>'idempotencyKey' then
     return jsonb_build_object('status', 'ok');
@@ -9862,6 +10052,7 @@ declare
   processed integer := 0;
   branch_id uuid;
 begin
+  -- Also serialize direct/retried ticks, not just pg_cron's named job.
   if not pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('lanflow-dashboard-tick')) then return 0; end if;
   perform private.dashboard_rollover_if_needed();
 
@@ -9883,6 +10074,8 @@ begin
   group by settings.interval_minutes;
   batch_size := coalesce(batch_size, 1);
 
+  -- Adopt a manual claim if its Edge worker exited. An active worker holds the
+  -- same advisory lock and is skipped without starting a duplicate calculation.
   if private.rebuild_dashboard_branch() is not null then processed := 1; end if;
 
   for branch_id in
@@ -9923,6 +10116,8 @@ declare
   bill public.rubber_bills%rowtype; r jsonb; code text; message text; processed integer:=0;
   next_state text; terminal boolean; successful boolean; tick_started timestamptz:=clock_timestamp();
 begin
+  -- A transaction owns an entire attempt. Connection loss rolls back both its
+  -- business writes and its receipt; no permanent running lease needs repair.
   for candidate in select command_id,location_id from (
       select command_id,location_id,next_attempt_at,accepted_at,
         row_number() over(partition by location_id order by next_attempt_at,accepted_at,command_id) as branch_position
@@ -9982,6 +10177,7 @@ begin
             or r->>'status'='discarded' end;
         if successful then terminal:=true;
         elsif not terminal then
+          -- JSON failures must roll back any partial core writes too.
           raise exception using errcode='P0002',message='ROLLBACK_RUBBER_QUEUE_ATTEMPT';
         end if;
       end if;
@@ -10508,6 +10704,8 @@ begin
         updated_at = now()
     where location_id = p_location_id;
   exception when others then
+    -- A manual claim can arrive while we calculate. Leave that intent intact;
+    -- its worker owns the next attempt after our advisory lock is released.
     update public.dashboard_branch_snapshots
     set status = case
           when status = 'running' or (status = 'queued' and (target_status <> 'queued' or source_version <> target_version)) then status
@@ -10907,6 +11105,9 @@ begin
         to_char(child.applied_month, 'YYYY-MM')
       );
 
+    -- The adjusted source may have no open deduction rows to restore (for
+    -- example, after a prior adjustment to zero). Seed its new outstanding
+    -- balance before the planner reads remaining_amount.
     update public.financial_transactions source
     set remaining_amount = greatest(
       private.latest_withdrawal_target(source.id)
@@ -11565,6 +11766,23 @@ CREATE OR REPLACE FUNCTION "private"."report_native_currency_rows"("p_report_id"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
+ select r.tx_date,r.number,r.entry_type,r.title,r.income_baht,
+ coalesce((s.cash->>'baht')::numeric,r.expense_baht),r.income_kip,coalesce((s.cash->>'kip')::numeric,r.expense_kip),r.sort_key
+ from private.report_native_currency_rows_before_payroll_currency(p_report_id) r
+ left join lateral (
+ select ft.currency_payment cash from public.financial_transactions ft where r.sort_key='60-'||ft.id::text
+ union all select ps.currency_payment from public.payroll_slips ps where r.sort_key='61-'||ps.id::text
+ ) s on true;
+$$;
+
+
+ALTER FUNCTION "private"."report_native_currency_rows"("p_report_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."report_native_currency_rows_before_payroll_currency"("p_report_id" "uuid") RETURNS TABLE("tx_date" "date", "number" "text", "entry_type" "text", "title" "text", "income_baht" numeric, "expense_baht" numeric, "income_kip" numeric, "expense_kip" numeric, "sort_key" "text")
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
 select r.tx_date,r.number,r.entry_type,r.title,
  case when r.entry_type='income' then coalesce((ie.currency_payment->>'baht')::numeric,r.amount) else 0 end,
  case when r.entry_type='expense' then coalesce((ie.currency_payment->>'baht')::numeric,b.baht,r.amount) else 0 end,
@@ -11585,7 +11803,7 @@ left join lateral (
 $$;
 
 
-ALTER FUNCTION "private"."report_native_currency_rows"("p_report_id" "uuid") OWNER TO "postgres";
+ALTER FUNCTION "private"."report_native_currency_rows_before_payroll_currency"("p_report_id" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."reportable_items"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) RETURNS TABLE("entity_type" "text", "entity_id" "uuid", "eligibility_at" timestamp with time zone)
@@ -11663,6 +11881,7 @@ CREATE OR REPLACE FUNCTION "private"."reportable_items_before_purchase_correctio
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
+  -- The predecessor retains private.reportable_items_before_time_payroll_payment.
   select candidate.entity_type, candidate.entity_id, candidate.eligibility_at
   from private.reportable_items_before_payment_bundles(p_location_id, p_cutoff_at) candidate
   left join public.money_transfers transfer
@@ -12093,6 +12312,8 @@ begin
       where bill_id=receipt.id and item_type='debt';
     end loop;
   end loop;
+  -- A destination could publish a new onward export before its branch lock was acquired.
+  -- Re-read after acquiring the affected branch locks; retry the whole transaction if the graph grew.
   if exists (
     with recursive chain(bill_id,path) as (
       select source_bill,array[source_bill]
@@ -12407,6 +12628,7 @@ ALTER FUNCTION "private"."rubber_bill_is_export_reportable"("p_bill_id" "uuid") 
 
 
 COMMENT ON FUNCTION "private"."rubber_bill_is_export_reportable"("p_bill_id" "uuid") IS 'True when a synced rubber bill has positive net rubber weight/value and priced weigh items, even when customer payable is zero.';
+
 
 
 CREATE OR REPLACE FUNCTION "private"."rubber_bill_is_payable"("p_bill_id" "uuid") RETURNS boolean
@@ -12876,6 +13098,7 @@ ALTER FUNCTION "private"."rubber_export_raw_age_summary"("p_export_id" "uuid", "
 COMMENT ON FUNCTION "private"."rubber_export_raw_age_summary"("p_export_id" "uuid", "p_cutoff_at" timestamp with time zone) IS 'Unrounded weighted age used before receipt/downstream snapshot rounding.';
 
 
+
 CREATE OR REPLACE FUNCTION "private"."rubber_queue_acid_balance"("p_location_id" "uuid", "p_product_id" "uuid") RETURNS numeric
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -13019,6 +13242,7 @@ begin
     raise exception 'สาขาอยู่ในกลุ่มอื่นแล้ว กรุณานำออกจากกลุ่มเดิมก่อน'; end if;
   insert into public.cash_count_alert_groups(id,due_days) values(v_id,p_due_days)
     on conflict(id) do update set due_days=excluded.due_days;
+  -- Retained members preserve their join date. Removed/re-added members begin a new membership.
   delete from public.cash_count_alert_members where group_id=v_id and not(location_id=any(p_location_ids));
   insert into public.cash_count_alert_members(group_id,location_id)
     select v_id,x from unnest(p_location_ids) x on conflict(location_id) do nothing;
@@ -13187,6 +13411,7 @@ declare
 begin
   if not private.is_active_user() then raise exception 'Master data access denied' using errcode='42501'; end if;
   if nullif(btrim(v_key),'') is not null and length(v_key)<=200 then
+    -- Match the lock order used by move: request identity before the source row.
     perform pg_advisory_xact_lock(hashtextextended('master-request:'||auth.uid()::text||':'||v_key,0));
     select * into v_old from private.master_data_commands where actor_id=auth.uid() and request_key=v_key;
     if found then
@@ -13605,6 +13830,7 @@ begin
   if exists(select 1 from private.browser_session_approvals s join private.browser_approvals b on b.id=s.browser_id
     where s.session_id=sid and b.user_id=auth.uid() and s.generation=a.generation
       and b.generation=a.generation and b.state='approved') then return 'READY'; end if;
+  -- Internal compatibility code; UI now renders browser approval, never SMS.
   return 'OTP_REQUIRED';
 end $$;
 
@@ -13796,6 +14022,7 @@ ALTER FUNCTION "private"."sync_income_expense_before_numbering_20261101"("payloa
 
 
 COMMENT ON FUNCTION "private"."sync_income_expense_before_numbering_20261101"("payload" "jsonb") IS 'Synchronizes Income/Expense writes. Original client payload fingerprints survive approval normalization and reject changed replays.';
+
 
 
 CREATE OR REPLACE FUNCTION "private"."sync_income_expense_dispatch_20260805020000"("payload" "jsonb") RETURNS "jsonb"
@@ -14676,6 +14903,7 @@ ALTER FUNCTION "private"."sync_rubber_bill_approval_20260823010000"("payload" "j
 COMMENT ON FUNCTION "private"."sync_rubber_bill_approval_20260823010000"("payload" "jsonb") IS 'Creates or applies Rubber Bill approval requests and accepts exact weigh prices up to five decimals.';
 
 
+
 CREATE OR REPLACE FUNCTION "private"."telegram_badge_latest_slot"("p_now" timestamp with time zone, "p_start_time" time without time zone, "p_end_time" time without time zone, "p_interval_minutes" integer) RETURNS timestamp with time zone
     LANGUAGE "plpgsql" STABLE
     SET "search_path" TO ''
@@ -15076,6 +15304,7 @@ CREATE OR REPLACE FUNCTION "private"."valid_fsc_notice"("n" "jsonb") RETURNS boo
     LANGUAGE "sql" IMMUTABLE
     SET "search_path" TO ''
     AS $$
+  -- Match the whitespace that String.trim() removes on the receipt and settings routes.
   with trim_chars(chars) as (
     values (U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')
   )
@@ -15216,6 +15445,43 @@ end $$;
 
 
 ALTER FUNCTION "private"."validate_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."validate_purchase_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb", "purchase" boolean) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare before_k numeric; actual_k numeric; legacy_k numeric; validated jsonb;
+begin
+ if not coalesce(p ? 'kipRoundingStep',false) then
+  if old_payment->'kipRoundingStep'='5000'::jsonb and p->>'mode'<>'baht' then
+   raise exception 'ต้องคงกติกาปัดยอดกีบของรายการ';
+  end if;
+  return private.validate_currency_payment(p,base,loc,tx_type,is_bill,old_payment);
+ end if;
+ if not purchase or not is_bill or tx_type<>'expense' or p->>'kind' is distinct from 'bill'
+  or p->'kipRoundingStep' is distinct from '5000'::jsonb or coalesce(p->>'mode','') not in ('kip','mixed') then
+  raise exception 'กติกาปัดยอดกีบใช้ได้เฉพาะบิลรับซื้อ';
+ end if;
+ before_k:=(base-(p->>'baht')::numeric)*(p->>'rate')::numeric;
+ actual_k:=round(before_k/5000)*5000;
+ if actual_k is null or actual_k<=0 then raise exception 'ยอดกีบหลังปัดต้องมากกว่า 0'; end if;
+ if actual_k>999999999999 or (p->>'kip')::numeric is distinct from actual_k
+  or p->>'kipBeforeRounding' is null or p->>'roundingDifference' is null
+  or abs((p->>'kipBeforeRounding')::numeric-before_k)>0.0002
+  or abs((p->>'roundingDifference')::numeric-(actual_k-before_k))>0.0002 then
+  raise exception 'ยอดรับ–จ่ายหรือส่วนต่างไม่ตรงกับการคำนวณ';
+ end if;
+ -- Reuse the established amount, branch-rate and immutable-rate validation.
+ legacy_k:=round(before_k/500)*500;
+ validated:=private.validate_currency_payment((p-'kipRoundingStep')||jsonb_build_object(
+  'kip',legacy_k,'kipBeforeRounding',before_k,'roundingDifference',legacy_k-before_k),base,loc,tx_type,is_bill,old_payment);
+ return validated||jsonb_build_object('kipRoundingStep',5000,'kip',actual_k,
+  'kipBeforeRounding',before_k,'roundingDifference',actual_k-before_k);
+end $$;
+
+
+ALTER FUNCTION "private"."validate_purchase_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb", "purchase" boolean) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."validate_rubber_approval_group_v2_input"("p_location_ids" "uuid"[], "p_edit_window_minutes" integer, "p_price_allowance" numeric) RETURNS "uuid"[]
@@ -15419,6 +15685,26 @@ ALTER FUNCTION "private"."validate_rubber_weight_alert_group_input"("p_group_id"
 
 
 CREATE OR REPLACE FUNCTION "private"."validate_time_payroll_payment"("p_payment" "jsonb", "p_source_amount" numeric) RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result jsonb; cash jsonb:=p_payment->'currencyPayment'; validated jsonb;
+begin
+ result:=private.validate_time_payroll_payment_before_currency(p_payment,p_source_amount);
+ if cash is not null and cash<>'null'::jsonb then
+  if result->>'channel'<>'branch_and_transfer' or (result->>'transferAmount')::numeric<>0
+    or cash->>'mode' not in ('kip','mixed') or cash->'kipRoundingStep' is distinct from '5000'::jsonb then raise exception 'PAYMENT_INVALID_CURRENCY'; end if;
+  validated:=private.validate_purchase_currency_payment(cash,p_source_amount,(result->>'expenseLocationId')::uuid,'expense',true,null,true);
+  result:=result||jsonb_build_object('currencyPayment',validated);
+ end if;
+ return result;
+end $$;
+
+
+ALTER FUNCTION "private"."validate_time_payroll_payment"("p_payment" "jsonb", "p_source_amount" numeric) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."validate_time_payroll_payment_before_currency"("p_payment" "jsonb", "p_source_amount" numeric) RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE
     SET "search_path" TO ''
     AS $$
@@ -15489,7 +15775,7 @@ end;
 $$;
 
 
-ALTER FUNCTION "private"."validate_time_payroll_payment"("p_payment" "jsonb", "p_source_amount" numeric) OWNER TO "postgres";
+ALTER FUNCTION "private"."validate_time_payroll_payment_before_currency"("p_payment" "jsonb", "p_source_amount" numeric) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."validate_wex_rubber_exports"("p_location_id" "uuid", "p_wex_id" "uuid", "p_rubber_export_ids" "uuid"[]) RETURNS numeric
@@ -15652,6 +15938,8 @@ begin
     raise exception 'ไม่มีสิทธิ์ปรับน้ำหนักรายการส่งออกของสาขานี้';
   end if;
   perform pg_advisory_xact_lock(hashtextextended(v_export.location_id::text, 0));
+  -- Legacy sale/receipt paths can hold the row before requesting the branch lock.
+  -- Do not wait on that row while holding the branch lock: the two waits form a cycle.
   begin
     select * into v_export from public.rubber_exports where id = p_export_id for update nowait;
   exception when lock_not_available then
@@ -16479,11 +16767,15 @@ CREATE OR REPLACE FUNCTION "public"."change_time_tracking_payment"("p_source_typ
     SET "search_path" TO ''
     AS $$
 declare
+  actor uuid := auth.uid();
+  command_id uuid := (p_payment->>'requestId')::uuid;
+  command jsonb;
+  existing private.payroll_create_receipts%rowtype;
   v_profile_id uuid;
   v_existing_location_id uuid;
-  v_allocation jsonb;
+  receipt jsonb;
 begin
-  if auth.uid() is null or not private.is_active_user() or not private.has_time_payroll_manager_access() then
+  if actor is null or not private.has_time_payroll_manager_access() then
     raise exception 'Forbidden';
   end if;
   if p_source_type = 'transaction' then
@@ -16498,6 +16790,15 @@ begin
   if v_profile_id is null or not private.can_manage_time_payroll_profile(v_profile_id) then
     raise exception 'Forbidden';
   end if;
+
+  -- Acquire command and employee locks in the same order as payment creation.
+  if command_id is not null then
+    command := jsonb_build_object(
+      'operation', 'change_payment', 'sourceType', p_source_type, 'sourceId', p_source_id,
+      'payment', p_payment, 'comment', p_comment
+    );
+    perform pg_advisory_xact_lock(hashtextextended(actor::text || command_id::text, 0));
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('time-tracking:' || v_profile_id::text, 0));
   if p_source_type = 'transaction' then
     select expense_location_id into v_existing_location_id
@@ -16509,14 +16810,32 @@ begin
   if not found then raise exception 'PAYMENT_SOURCE_NOT_FOUND'; end if;
   if not private.is_global_time_payroll_manager()
     and v_existing_location_id is not null
-    and not private.can_assign_time_tracking_expense_location(v_existing_location_id)
-  then
+    and not private.can_assign_time_tracking_expense_location(v_existing_location_id) then
     raise exception 'Existing expense location access denied';
   end if;
-  v_allocation := private.apply_time_payroll_payment(
-    p_source_type, p_source_id, p_payment, true, p_comment
+
+  if command_id is not null then
+    select * into existing from private.payroll_create_receipts
+    where actor_id = actor and request_id = command_id;
+    if found then
+      if existing.payload is distinct from command then raise exception 'PAYMENT_REQUEST_CHANGED'; end if;
+      if p_payment->>'expenseLocationId' is not null
+        and not private.can_assign_time_tracking_expense_location((p_payment->>'expenseLocationId')::uuid) then
+        raise exception 'PAYMENT_BRANCH_DENIED';
+      end if;
+      return existing.result;
+    end if;
+  end if;
+
+  receipt := jsonb_build_object(
+    'status', 'updated',
+    'payment', private.apply_time_payroll_payment(p_source_type, p_source_id, p_payment, true, p_comment)
   );
-  return jsonb_build_object('status', 'updated', 'payment', v_allocation);
+  if command_id is not null then
+    insert into private.payroll_create_receipts (actor_id, request_id, payload, result)
+    values (actor, command_id, command, receipt);
+  end if;
+  return receipt;
 end;
 $$;
 
@@ -16694,6 +17013,7 @@ begin
     and settings.claim_token is not null
     and settings.claimed_at <= now_at - interval '5 minutes'
   then
+    -- A worker may die before complete() can record success or a retry.
     due_slot := settings.pending_slot_at;
   elsif settings.initial_attempt_at is not null
     and settings.initial_attempt_at <= now_at
@@ -17139,6 +17459,7 @@ begin
     return public.get_branch_bonus_batch(p_location,p_id);
   end if;
   perform private.lock_report_locations(array[p_location]);
+  -- Calculate ALL snapshots before the first write changes the observations.
   snaps:=private.branch_bonus_batch_calculate(p_location,p_review,p_periods,clock_timestamp());
   for part in select value from jsonb_array_elements(snaps) loop
     snap:=part->'snapshot';
@@ -17163,6 +17484,7 @@ begin
       select result_id,(v->>'id')::uuid from jsonb_array_elements(snap->'exports') v;
     insert into private.branch_bonus_sources(bonus_id,origin_bonus_id,location_id,source_key)
       select result_id,result_id,p_location,v->>'key' from jsonb_array_elements(snap->'allSources') v;
+    -- Shared old differences are acknowledged once, owned by the first result.
     if not changes_saved then
       insert into private.branch_bonus_observations(bonus_id,origin_bonus_id,source_key,observed_source)
         select result_id,(v->>'bonus_id')::uuid,v->>'source_key',nullif(v->'observed_source','null'::jsonb)
@@ -17201,9 +17523,11 @@ begin
     return public.get_individual_bonus(receipt.bonus_id);
   end if;
   employee:=(input->>'profileId')::uuid;
+  -- Serialize bonus claims for this employee independently of payroll.
   perform pg_advisory_xact_lock(hashtextextended('individual-bonus-employee:'||employee::text,0));
   select array_agg((v->>'locationId')::uuid order by v->>'locationId') into locations from jsonb_array_elements(input->'branches') v;
   perform private.lock_report_locations(locations);
+  -- STABLE calculator observes one statement snapshot at this capture point.
   snap:=private.individual_bonus_calculate(input,clock_timestamp());
   if snap->>'fingerprint'<>p_expected then raise exception 'BONUS_SOURCE_CHANGED: ข้อมูลเปลี่ยนแล้ว กรุณาคำนวณและตรวจยอดใหม่'; end if;
   if not (snap->>'canConfirm')::boolean then raise exception 'BONUS_INVALID: %',
@@ -18728,6 +19052,32 @@ $_$;
 ALTER FUNCTION "public"."create_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_expense_location_id" "uuid", "p_comment" "text", "p_expected_net_pay" numeric) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."create_time_tracking_payroll_slip_before_retry"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_payment" "jsonb", "p_comment" "text", "p_expected_net_pay" numeric) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare
+  v_created jsonb;
+  v_allocation jsonb;
+begin
+  v_created := public.create_time_tracking_payroll_slip(
+    p_profile_id, p_month, p_auto_start_next_month, null, p_comment, p_expected_net_pay
+  );
+  if (v_created ->> 'net_pay')::numeric > 0 then
+    v_allocation := private.apply_time_payroll_payment(
+      'payroll_slip', (v_created ->> 'id')::uuid, p_payment, false
+    );
+  elsif p_payment is not null then
+    raise exception 'PAYMENT_INVALID_PAYLOAD';
+  end if;
+  return v_created || jsonb_build_object('payment', v_allocation);
+end;
+$$;
+
+
+ALTER FUNCTION "public"."create_time_tracking_payroll_slip_before_retry"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_payment" "jsonb", "p_comment" "text", "p_expected_net_pay" numeric) OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."create_time_tracking_payroll_slip_internal_20260901"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean DEFAULT true) RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -19013,20 +19363,46 @@ CREATE OR REPLACE FUNCTION "public"."create_time_tracking_payroll_slip_with_paym
     SET "search_path" TO ''
     AS $$
 declare
-  v_created jsonb;
-  v_allocation jsonb;
+  actor uuid := auth.uid();
+  command_id uuid := (p_payment->>'requestId')::uuid;
+  command jsonb;
+  existing private.payroll_create_receipts%rowtype;
+  receipt jsonb;
 begin
-  v_created := public.create_time_tracking_payroll_slip(
-    p_profile_id, p_month, p_auto_start_next_month, null, p_comment, p_expected_net_pay
-  );
-  if (v_created ->> 'net_pay')::numeric > 0 then
-    v_allocation := private.apply_time_payroll_payment(
-      'payroll_slip', (v_created ->> 'id')::uuid, p_payment, false
-    );
-  elsif p_payment is not null then
-    raise exception 'PAYMENT_INVALID_PAYLOAD';
+  if actor is null or not private.has_time_payroll_manager_access()
+    or not private.can_manage_time_payroll_profile(p_profile_id) then
+    raise exception 'Forbidden';
   end if;
-  return v_created || jsonb_build_object('payment', v_allocation);
+
+  if command_id is null then
+    return public.create_time_tracking_payroll_slip_before_retry(
+      p_profile_id, p_month, p_auto_start_next_month, p_payment, p_comment, p_expected_net_pay
+    );
+  end if;
+
+  command := jsonb_build_object(
+    'operation', 'create_payroll_slip',
+    'profile', p_profile_id, 'month', p_month, 'autoStart', p_auto_start_next_month,
+    'payment', p_payment, 'comment', p_comment, 'expectedNetPay', p_expected_net_pay
+  );
+  perform pg_advisory_xact_lock(hashtextextended(actor::text || command_id::text, 0));
+  select * into existing from private.payroll_create_receipts
+  where actor_id = actor and request_id = command_id;
+  if found then
+    if existing.payload is distinct from command then raise exception 'PAYMENT_REQUEST_CHANGED'; end if;
+    if p_payment->>'expenseLocationId' is not null
+      and not private.can_assign_time_tracking_expense_location((p_payment->>'expenseLocationId')::uuid) then
+      raise exception 'PAYMENT_BRANCH_DENIED';
+    end if;
+    return existing.result;
+  end if;
+
+  receipt := public.create_time_tracking_payroll_slip_before_retry(
+    p_profile_id, p_month, p_auto_start_next_month, p_payment, p_comment, p_expected_net_pay
+  );
+  insert into private.payroll_create_receipts (actor_id, request_id, payload, result)
+  values (actor, command_id, command, receipt);
+  return receipt;
 end;
 $$;
 
@@ -19175,7 +19551,7 @@ $$;
 ALTER FUNCTION "public"."create_time_tracking_transaction_internal_20260829"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."create_time_tracking_withdrawal_with_payment"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
+CREATE OR REPLACE FUNCTION "public"."create_time_tracking_withdrawal_before_currency"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
@@ -19192,6 +19568,31 @@ begin
   return v_created || jsonb_build_object('payment', v_allocation);
 end;
 $$;
+
+
+ALTER FUNCTION "public"."create_time_tracking_withdrawal_before_currency"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."create_time_tracking_withdrawal_with_payment"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text" DEFAULT NULL::"text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare rid uuid:=(p_payment->>'requestId')::uuid; payload jsonb; receipt private.payroll_create_receipts%rowtype; result jsonb;
+begin
+ if auth.uid() is null or not private.has_time_payroll_manager_access() or not private.can_manage_time_payroll_profile(p_profile_id) then raise exception 'Forbidden'; end if;
+ if rid is null then return public.create_time_tracking_withdrawal_before_currency(p_profile_id,p_amount,p_effective_date,p_description,p_payment,p_comment); end if;
+ payload:=jsonb_build_object('profile',p_profile_id,'amount',p_amount,'date',p_effective_date,'description',p_description,'payment',p_payment,'comment',p_comment);
+ perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text||rid::text,0));
+ select * into receipt from private.payroll_create_receipts where actor_id=auth.uid() and request_id=rid;
+ if found then
+  if p_payment->>'expenseLocationId' is not null and not private.can_assign_time_tracking_expense_location((p_payment->>'expenseLocationId')::uuid) then raise exception 'PAYMENT_BRANCH_DENIED'; end if;
+  if receipt.payload is distinct from payload then raise exception 'PAYMENT_REQUEST_CHANGED'; end if;
+  return receipt.result;
+ end if;
+ result:=public.create_time_tracking_withdrawal_before_currency(p_profile_id,p_amount,p_effective_date,p_description,p_payment,p_comment);
+ insert into private.payroll_create_receipts values(auth.uid(),rid,payload,result);
+ return result;
+end $$;
 
 
 ALTER FUNCTION "public"."create_time_tracking_withdrawal_with_payment"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text") OWNER TO "postgres";
@@ -19552,6 +19953,7 @@ begin
   if loc is null then raise exception 'REX_NOT_FOUND: ไม่พบคำขอ'; end if;
   perform private.lock_report_locations(array[loc]);
   if not private.can_delete_reports() then raise exception 'REX_FORBIDDEN: ไม่มีสิทธิ์อนุมัติ'; end if;
+  -- Cleanup may have committed while this caller was waiting for the branch.
   select * into r from public.rubber_export_payment_cancel_requests where id=p_request_id;
   if r.id is null then
     select request_status into outcome from private.rex_payment_cancel_results where request_id=p_request_id;
@@ -20191,13 +20593,13 @@ begin
       where p_source_type = 'transaction' and source.id = p_source_id
         and source.payment_channel = v_allocation ->> 'channel'
         and source.expense_location_id is not distinct from nullif(v_allocation ->> 'expenseLocationId', '')::uuid
-        and source.payment_transfer_amount = (v_allocation ->> 'transferAmount')::numeric
+        and source.payment_transfer_amount = (v_allocation ->> 'transferAmount')::numeric and source.currency_payment is not distinct from (v_allocation->'currencyPayment')
     ) or exists (
       select 1 from public.payroll_slips source
       where p_source_type = 'payroll_slip' and source.id = p_source_id
         and source.payment_channel = v_allocation ->> 'channel'
         and source.expense_location_id is not distinct from nullif(v_allocation ->> 'expenseLocationId', '')::uuid
-        and source.payment_transfer_amount = (v_allocation ->> 'transferAmount')::numeric
+        and source.payment_transfer_amount = (v_allocation ->> 'transferAmount')::numeric and source.currency_payment is not distinct from (v_allocation->'currencyPayment')
     ) then
       return jsonb_build_object('status', 'approved', 'payment', v_allocation, 'replayed', true);
     end if;
@@ -20947,6 +21349,7 @@ begin
   end if;
 
 
+
   perform pg_advisory_xact_lock(
     hashtextextended(v_report.location_id::text, 0)
   );
@@ -21552,6 +21955,8 @@ CREATE TABLE IF NOT EXISTS "public"."financial_transactions" (
     "payment_transfer_amount" numeric(14,2),
     "history_creator_user_id" "uuid",
     "history_creator_name" "text",
+    "currency_payment" "jsonb",
+    "payment_revision" integer DEFAULT 0 NOT NULL,
     CONSTRAINT "financial_transactions_adjustment_expense_assignment" CHECK ((("type" <> 'ADJUSTMENT'::"public"."financial_transaction_type") OR ("status" <> 'APPROVED'::"public"."approval_status") OR ("cancelled_at" IS NOT NULL) OR ("approved_at" IS NOT NULL))),
     CONSTRAINT "financial_transactions_adjustment_shape" CHECK (((("type" = 'ADJUSTMENT'::"public"."financial_transaction_type") AND ("parent_debt_id" IS NOT NULL) AND ("effective_date" IS NOT NULL) AND ("adjustment_base_amount" IS NOT NULL) AND ("amount" >= (0)::numeric) AND ("adjustment_base_amount" >= (0)::numeric) AND (("amount")::"text" <> ALL (ARRAY['NaN'::"text", 'Infinity'::"text", '-Infinity'::"text"])) AND (("adjustment_base_amount")::"text" <> ALL (ARRAY['NaN'::"text", 'Infinity'::"text", '-Infinity'::"text"]))) OR (("type" <> 'ADJUSTMENT'::"public"."financial_transaction_type") AND ("adjustment_base_amount" IS NULL)))),
     CONSTRAINT "financial_transactions_applied_month_shape" CHECK (((("type" = ANY (ARRAY['DEBT_DEDUCTION'::"public"."financial_transaction_type", 'WITHDRAWAL_DEDUCTION'::"public"."financial_transaction_type"])) AND ("applied_month" IS NOT NULL) AND ("applied_month" = ("date_trunc"('month'::"text", ("applied_month")::timestamp with time zone))::"date")) OR (("type" <> ALL (ARRAY['DEBT_DEDUCTION'::"public"."financial_transaction_type", 'WITHDRAWAL_DEDUCTION'::"public"."financial_transaction_type"])) AND ("applied_month" IS NULL)))),
@@ -21602,6 +22007,8 @@ CREATE TABLE IF NOT EXISTS "public"."payroll_slips" (
     "payment_channel" "text",
     "payment_transfer_amount" numeric(14,2),
     "history_creator_name" "text" DEFAULT 'ไม่ทราบผู้สร้างรายการ'::"text" NOT NULL,
+    "currency_payment" "jsonb",
+    "payment_revision" integer DEFAULT 0 NOT NULL,
     CONSTRAINT "payroll_slips_net_pay_whole_baht" CHECK ((("net_pay" >= (0)::numeric) AND ("net_pay" = "trunc"("net_pay", 0)))),
     CONSTRAINT "payroll_slips_payment_allocation_check" CHECK (((("payment_contract_version" IS NULL) AND ("payment_channel" IS NULL) AND ("payment_transfer_amount" IS NULL)) OR (("payment_contract_version" = 1) AND ("payment_channel" = ANY (ARRAY['branch_and_transfer'::"text", 'outside_system'::"text"])) AND ("payment_transfer_amount" IS NOT NULL) AND ("payment_transfer_amount" >= (0)::numeric) AND ("payment_transfer_amount" <= "net_pay") AND ((("payment_channel" = 'outside_system'::"text") AND ("expense_location_id" IS NULL) AND ("payment_transfer_amount" = (0)::numeric)) OR (("payment_channel" = 'branch_and_transfer'::"text") AND ("expense_location_id" IS NOT NULL))))))
 );
@@ -22550,6 +22957,23 @@ ALTER FUNCTION "public"."get_dashboard_money_history"("p_page" integer, "p_locat
 
 CREATE OR REPLACE FUNCTION "public"."get_dashboard_overview"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone DEFAULT NULL::timestamp with time zone, "p_cursor_key" "text" DEFAULT NULL::"text", "p_page_size" integer DEFAULT 10) RETURNS "jsonb"
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare result jsonb; canonical jsonb;
+begin
+ result:=public.get_dashboard_overview_before_payroll_currency(p_location_id,p_cursor_at,p_cursor_key,p_page_size);
+ canonical:=private.calculate_dashboard_summary(p_location_id);
+ return jsonb_set(result,'{summary}',(result->'summary')||jsonb_build_object(
+ 'netCashFlow',canonical->'netCashFlow','netCashFlowKip',canonical->'netCashFlowKip',
+ 'operatingExpenseAccumulated',canonical->'operatingExpenseAccumulated'));
+end $$;
+
+
+ALTER FUNCTION "public"."get_dashboard_overview"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone, "p_cursor_key" "text", "p_page_size" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_dashboard_overview_before_payroll_currency"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone DEFAULT NULL::timestamp with time zone, "p_cursor_key" "text" DEFAULT NULL::"text", "p_page_size" integer DEFAULT 10) RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public', 'private'
     AS $$
 declare
@@ -22980,7 +23404,7 @@ end;
 $$;
 
 
-ALTER FUNCTION "public"."get_dashboard_overview"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone, "p_cursor_key" "text", "p_page_size" integer) OWNER TO "postgres";
+ALTER FUNCTION "public"."get_dashboard_overview_before_payroll_currency"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone, "p_cursor_key" "text", "p_page_size" integer) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_dashboard_refresh_settings"() RETURNS "jsonb"
@@ -23919,6 +24343,8 @@ declare
   v_next_cursor text;
   v_has_more boolean := false;
 begin
+  -- The established function remains the authority for auth, cursor scope,
+  -- pending approvals, and every pre-existing source type.
   v_result := public.get_income_expense_operational_feed_before_wadj(
     p_location_id, p_mode, p_search, p_cursor
   );
@@ -24055,6 +24481,7 @@ ALTER FUNCTION "public"."get_income_expense_operational_feed_before_time_payroll
 COMMENT ON FUNCTION "public"."get_income_expense_operational_feed_before_time_payroll_payment"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") IS 'Authenticated Income/Expense operational feed with withdrawal adjustments. VOLATILE matches its delegated feed functions.';
 
 
+
 CREATE OR REPLACE FUNCTION "public"."get_income_expense_operational_feed_before_wadj"("p_location_id" "uuid", "p_mode" "text" DEFAULT 'latest'::"text", "p_search" "text" DEFAULT ''::"text", "p_cursor" "text" DEFAULT NULL::"text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -24166,6 +24593,7 @@ ALTER FUNCTION "public"."get_income_expense_operational_feed_before_wadj"("p_loc
 
 
 COMMENT ON FUNCTION "public"."get_income_expense_operational_feed_before_wadj"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") IS 'Authenticated Income/Expense operational feed. VOLATILE matches its delegated feed functions.';
+
 
 
 CREATE OR REPLACE FUNCTION "public"."get_income_expense_operational_feed_on_demand"("p_location_id" "uuid", "p_mode" "text" DEFAULT 'latest'::"text", "p_search" "text" DEFAULT ''::"text", "p_cursor" "text" DEFAULT NULL::"text") RETURNS "jsonb"
@@ -25844,6 +26272,7 @@ CREATE OR REPLACE FUNCTION "public"."get_purchase_product_capabilities"() RETURN
     AS $$
 begin
   if not private.is_active_user() then raise exception 'FORBIDDEN'; end if;
+  -- Additive v1 response keeps older cassava consumers valid.
   return jsonb_build_object('version',1,'products',jsonb_build_array('rubber','cassava','dried_cassava'),
     'cassavaReady',coalesce((select product_ready from public.rubber_bill_approval_settings where product_type='cassava'),false),
     'driedCassavaReady',coalesce((select product_ready from public.rubber_bill_approval_settings where product_type='dried_cassava'),false));
@@ -27448,15 +27877,12 @@ $$;
 ALTER FUNCTION "public"."get_time_payroll_manager_overview"() OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."get_time_payroll_payment_locations"() RETURNS TABLE("id" "uuid", "name" "text", "code" "text", "active" boolean)
+CREATE OR REPLACE FUNCTION "public"."get_time_payroll_payment_locations"() RETURNS TABLE("id" "uuid", "name" "text", "code" "text", "active" boolean, "show_kip_ui" boolean, "kip_exchange_rate" numeric, "kip_ui_revision" integer)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  select l.id, l.name, l.code, l.is_active
-  from public.locations l
-  where private.can_assign_time_tracking_expense_location(l.id)
-    and l.is_active = true
-  order by l.created_at, l.id
+ select l.id,l.name,l.code,l.is_active,l.show_kip_ui,l.kip_exchange_rate,l.kip_ui_revision
+ from public.locations l where l.is_active and private.can_assign_time_tracking_expense_location(l.id) order by l.created_at,l.id;
 $$;
 
 
@@ -27973,6 +28399,7 @@ CREATE OR REPLACE FUNCTION "public"."manage_browser_approval"("p_actor" "uuid", 
     AS $$
 declare a private.sms_account_security%rowtype; b private.browser_approvals%rowtype;
 begin
+  -- Lock actor/target profiles before account state so role updates cannot race approval.
   perform id from public.profiles where id in (p_actor,p_target) order by id for share;
   if not private.can_approve_browser(p_actor,p_target) then raise sqlstate '42501' using message='FORBIDDEN'; end if;
   select * into a from private.sms_account_security where user_id=p_target for update;
@@ -28047,6 +28474,7 @@ begin
   if not private.can_manage_master_data(nullif(v_row->>'default_location_id','')::uuid) then raise exception 'Master data access denied' using errcode='42501'; end if;
   if coalesce(v_row->>'record_status','active')<>'active' then raise exception 'Record is not active' using errcode='22023'; end if;
   if (payload->>'revisionNo')::integer is distinct from (v_row->>'revision_no')::integer then raise exception 'Record changed; reload before moving' using errcode='40001'; end if;
+  -- Parent FOR UPDATE serializes with FK KEY SHARE locks for new business references.
   for v_fk in select c.conrelid::regclass as rel,a.attname from pg_catalog.pg_constraint c
     join pg_catalog.pg_attribute a on a.attrelid=c.conrelid and a.attnum=c.conkey[1]
     where c.contype='f' and c.confrelid=to_regclass('public.'||v_table)
@@ -28559,6 +28987,7 @@ begin
     raise exception 'MT_REVISION_CONFLICT: ข้อมูลถูกแก้ไขแล้ว กรุณาโหลดใหม่';
   end if;
 
+  -- Use the same whitespace as String.trim() in the receipt route.
   select nullif(btrim(
     profile.name,
     U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'
@@ -28688,6 +29117,7 @@ ALTER FUNCTION "public"."receive_same_branch_yard_remainder"("p_destination_loca
 
 
 COMMENT ON FUNCTION "public"."receive_same_branch_yard_remainder"("p_destination_location_id" "uuid", "p_source_rubber_export_id" "uuid", "p_remaining_yard_weight" numeric) IS 'Creates a same-branch carried-value Rubber Bill from a user-entered final yard remainder; does not mutate the source REX or WEX.';
+
 
 
 CREATE OR REPLACE FUNCTION "public"."record_weight_evidence_backup"("p_bill_id" "uuid", "p_row_id" "uuid", "p_role" "text", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_evidence_key" "text", "p_drive_file_id" "text", "p_web_view_url" "text") RETURNS "jsonb"
@@ -28913,6 +29343,7 @@ ALTER FUNCTION "public"."replace_rubber_export_items"("p_export_id" "uuid", "p_s
 COMMENT ON FUNCTION "public"."replace_rubber_export_items"("p_export_id" "uuid", "p_selected_report_item_ids" "uuid"[]) IS 'Atomically replaces draft members, retains actual-paid snapshots, and recomputes rubber-value cost snapshots.';
 
 
+
 CREATE OR REPLACE FUNCTION "public"."replace_time_payroll_attendance_exceptions"("p_profile_id" "uuid", "p_month" "text", "p_selections" "jsonb", "p_expected_revision" "text" DEFAULT NULL::"text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -29107,13 +29538,17 @@ ALTER TABLE "public"."rubber_exports" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."rubber_exports"."paid_total" IS 'Sum of immutable legacy paid/carry item snapshots; retained for compatibility and reference, never a Rubber Export cost basis.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_exports"."average_price" IS 'Immutable average rubber cost: rubber_value_total divided by original_weight_total.';
+
 
 
 COMMENT ON COLUMN "public"."rubber_exports"."sold_out_at" IS 'Current reversible sold-out marker; null means the verified export remains receivable.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_exports"."rubber_value_total" IS 'Immutable selected-bill rubber value snapshot; distinct from actual paid_total.';
+
 
 
 CREATE OR REPLACE VIEW "private"."rubber_export_financial_source" AS
@@ -29553,6 +29988,7 @@ begin
     raise exception 'บิลนี้มีงานรอในคิวซิงก์ กรุณาจัดการคิวเดิมก่อนขอยกเลิก';
   end if;
   select * into actor from public.profiles where id=private.rubber_execution_actor();
+  -- Discarding a request retires its key permanently; pending retries were handled above.
   insert into public.rubber_bill_approval_requests(operation,bill_id,location_id,client_temp_id,idempotency_key,
     base_revision_no,matched_reasons,configured_price_snapshot,edit_window_minutes_snapshot,
     original_payload,proposed_payload,requested_by_user_id,requested_by_name,requested_by_phone,purchase_cancellation)
@@ -29851,6 +30287,7 @@ begin
       (request_id, actor_user_id, snapshot, retired_count, completed_at, reset_mode) values
       (p_request_id, auth.uid(), p_snapshot, (preview->>'count')::bigint, finished, 'clear_registry_v1') returning * into receipt;
   end if;
+  -- Keep the existing receipt field for safe replay across the upgrade.
   return jsonb_build_object('requestId', receipt.request_id, 'snapshot', receipt.snapshot,
     'retiredCount', receipt.retired_count, 'completedAt', receipt.completed_at, 'mode', receipt.reset_mode);
 end $_$;
@@ -30351,6 +30788,36 @@ $$;
 ALTER FUNCTION "public"."save_dashboard_manager_config"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."save_dashboard_manager_config_with_snapshot"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") RETURNS "jsonb"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+declare
+  saved jsonb;
+  locations jsonb;
+begin
+  saved := public.save_dashboard_manager_config(
+    p_location_id, p_interval_minutes, p_purchase_average_min,
+    p_net_cash_min, p_stock_items
+  );
+
+  select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name)
+    order by l.name, l.id), '[]'::jsonb)
+  into locations
+  from public.locations l
+  where l.is_active;
+
+  return saved || jsonb_build_object(
+    'locations', locations,
+    'snapshot', public.get_dashboard_snapshot(p_location_id)
+  );
+end;
+$$;
+
+
+ALTER FUNCTION "public"."save_dashboard_manager_config_with_snapshot"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."save_dashboard_refresh_interval"("p_interval_minutes" integer) RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -30520,6 +30987,7 @@ begin
   v_cleanup := public.request_history_retention_cleanup(
     gen_random_uuid(), v_updated_at, private.history_retention_cutoff_date(p_retention_days)
   );
+  -- Reuse the returned overview for the audit so both see the same counts.
   v_overview := public.get_history_retention_overview(p_retention_days);
   select jsonb_object_agg(g->>'key', g->'eligibleCount') into v_counts
   from jsonb_array_elements(v_overview->'groups') g;
@@ -30618,6 +31086,9 @@ begin
       raise exception 'MT_LOCATION_DENIED: ไม่มีสิทธิ์เข้าถึงสาขา';
     end if;
 
+    -- Preserve replay/conflict semantics only for a legacy row in the
+    -- requested location. Rows in other locations are outside this caller's
+    -- validation boundary and must not influence the response.
     if v_operation = 'create'
       and v_idempotency_key is not null
       and exists (
@@ -31213,6 +31684,8 @@ begin
     if v_existing.branch_receipt_status is distinct from 'pending_receipt' then
       raise exception 'MT_BRANCH_RECEIVED_IMMUTABLE: รายการที่ยืนยันรับแล้วแก้ไขไม่ได้';
     end if;
+    -- The legacy writer owns slip/source validation. Keep its same-location
+    -- invariant intact, then move the still-pending branch row atomically.
     v_delegate_payload := jsonb_set(v_delegate_payload, '{locationId}', to_jsonb(v_existing.location_id::text), true);
     v_delegate_payload := jsonb_set(v_delegate_payload, '{targetLocationId}', to_jsonb(v_existing.location_id::text), true);
 
@@ -31418,6 +31891,7 @@ CREATE OR REPLACE FUNCTION "public"."save_purchase_ui_visibility"("p_location_id
     AS $$
 declare result public.locations%rowtype;
 begin
+  -- Serialize a concurrent revocation with the permission check and save.
   perform 1 from public.profiles where id = auth.uid() for share;
   if not private.is_active_user() or not private.can_access_super_admin_features() then
     raise exception 'PURCHASE_UI_FORBIDDEN' using errcode = '42501';
@@ -32700,6 +33174,7 @@ begin
     from private.cash_count_start_blockers(p_location_id,v_now);
   if v_blockers is not null then raise exception using message='PENDING_WORK_BLOCKED',
     detail=jsonb_build_object('blockers',v_blockers)::text; end if;
+  -- This invokes the canonical live formula, never the cached dashboard snapshot.
   v_balance := (private.calculate_dashboard_summary(p_location_id)->>'netCashFlow')::numeric;
   if v_balance is null then raise exception 'คำนวณยอดระบบไม่สำเร็จ'; end if;
   insert into public.cash_count_sessions(location_id,cutoff_at,expires_at,started_at,
@@ -32861,6 +33336,7 @@ begin
     or not private.rubber_actor_location(loc) then raise exception 'FORBIDDEN_OR_INVALID_COMMAND'; end if;
   if action in ('approve','cancel') and not private.rubber_actor_can_approve(loc) then raise exception 'FORBIDDEN'; end if;
   perform pg_advisory_xact_lock(hashtextextended(loc::text,0));
+  -- Canonical fingerprint ignores only transport fields. Identity/version changes are not retries.
   if action in ('create','update','delete') then
     begin
       normalized:=private.normalize_rubber_bill_calculation_payload(payload);
@@ -32897,6 +33373,7 @@ begin
     if expected_head<0 then raise exception 'INVALID_COMMAND'; end if;
     stale:=head<>expected_head;
     if not stale then
+      -- A context read permits replacing this exact outstanding proposal.
       update private.rubber_queue_jobs q set state='done',payload=null,completed_at=clock_timestamp(),version=q.version+1,
         error_code='COMMAND_SUPERSEDED',result=jsonb_build_object('status','discarded','commandId',command_id,
           'operation',q.action,'clientTempId',client_temp_id,'errorCode','COMMAND_SUPERSEDED')
@@ -33097,6 +33574,7 @@ begin
     if v_saved.actor_user_id<>v_actor or v_saved.fingerprint<>v_fingerprint then
       return jsonb_build_object('status','failed','errorMessage','ข้อมูลคำขอไม่ตรงกับคำขอเดิม');
     end if;
+    -- Never recreate an approval on replay, even after rejection/history cleanup.
     v_result := v_saved.result;
     if v_result->>'outcome'='pending_approval' then
       select request_status into v_status from public.income_expense_approval_requests
@@ -33110,6 +33588,7 @@ begin
     return v_result;
   end if;
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('income-expense-submission:'||(payload->>'idempotencyKey'),0));
+  -- Same source lock as the preserved dispatcher; also serializes cross-tab submits.
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('income_expense:'||(payload->>'clientTempId')));
   select * into v_row from public.income_expense where id=v_server and location_id=v_location for update;
   if not found or v_row.client_temp_id is distinct from payload->>'clientTempId'
@@ -33154,6 +33633,8 @@ begin
   perform private.assert_income_expense_numbering(payload);
   identity:=jsonb_build_object('clientTempId',client,'operation',payload->>'operation','locationId',loc,
     'billNumbering',payload->'billNumbering','localBillNo',payload->>'localBillNo');
+  -- Approval decision already owns the request row. Serialize only submissions here;
+  -- replay reads receipt without row locking, avoiding request/receipt lock inversion.
   if not bypass then perform pg_advisory_xact_lock(hashtextextended('income-number-create:'||client,0)); end if;
   if payload->>'operation'='create' then
     select * into saved from private.income_expense_create_receipts where client_temp_id=client;
@@ -33617,8 +34098,11 @@ begin
      or not exists(select 1 from public.profiles where id=private.rubber_execution_actor() and role in ('admin','super_admin')) then
     return jsonb_build_object('status','failed','errorMessage','ไม่มีสิทธิ์ทำรายการบิลยาง');
   end if;
+  -- Location first is also the order used by the approval/discard wrappers below.
   perform pg_advisory_xact_lock(hashtextextended(v_location::text,0));
   if payload->>'contractVersion' is distinct from '2' then
+    -- Legacy traffic never gains replacement rights. Its known keys retain their
+    -- existing semantics; initial offline creates remain compatible.
     v_known := exists(select 1 from public.rubber_bills where idempotency_key=payload->>'idempotencyKey')
       or exists(select 1 from public.rubber_bill_approval_requests where idempotency_key=payload->>'idempotencyKey')
       or exists(select 1 from private.approval_request_replay_guards where workflow='rubber_bill' and request_key=payload->>'idempotencyKey');
@@ -33667,6 +34151,8 @@ begin
     return jsonb_build_object('status','conflict','errorMessage','มีคำสั่งใหม่กว่าหรือบิลเปลี่ยนแล้ว กรุณาตรวจข้อมูลก่อนส่งใหม่',
       'errorCode','STALE_COMMAND_CONTEXT','commandId',v_command);
   end if;
+  -- All destructive work belongs to this subtransaction. A JSON business failure
+  -- must roll it back just as an SQL failure would.
   begin
     select * into v_old from public.rubber_bill_approval_requests
       where location_id=v_location and client_temp_id=v_client and request_status='pending' for update;
@@ -34719,6 +35205,7 @@ begin
  perform private.lock_report_locations(array[p_location_id]);
  v_now:=clock_timestamp();
  v_state:=private.cash_count_lock_state(p_location_id,v_now);
+ -- A lost response or concurrent click returns the existing grant, never extends it.
  if coalesce((v_state->>'locked')::boolean,false) then
    select g.unlock_hours into v_hours from public.cash_count_alert_members m
      join public.cash_count_alert_groups g on g.id=m.group_id where m.location_id=p_location_id;
@@ -36393,7 +36880,31 @@ UNION ALL
            FROM "private"."purchase_cash_baselines" "frozen"
           WHERE ("frozen"."bill_id" = "b"."id")))) AND (NOT (EXISTS ( SELECT 1
            FROM "public"."money_transfer_items" "i"
-          WHERE (("i"."source_type" = 'rubber_bill'::"text") AND ("i"."source_id" = "b"."id"))))));
+          WHERE (("i"."source_type" = 'rubber_bill'::"text") AND ("i"."source_id" = "b"."id"))))))
+UNION ALL
+ SELECT "s"."id",
+    "s"."expense_location_id" AS "location_id",
+    (("s"."approved_at" AT TIME ZONE 'Asia/Bangkok'::"text"))::"date" AS "business_date",
+    'withdrawal'::"text" AS "entity_type",
+    'expense'::"text" AS "direction",
+    ("s"."amount")::numeric(12,2) AS "source_value",
+    "s"."currency_payment" AS "payment",
+    ("s"."amount" - (("s"."currency_payment" ->> 'baht'::"text"))::numeric) AS "baht_delta",
+    (- (("s"."currency_payment" ->> 'kip'::"text"))::numeric) AS "kip_delta"
+   FROM "public"."financial_transactions" "s"
+  WHERE (("s"."type" = 'WITHDRAWAL'::"public"."financial_transaction_type") AND ("s"."status" = 'APPROVED'::"public"."approval_status") AND ("s"."cancelled_at" IS NULL) AND ("s"."currency_payment" IS NOT NULL))
+UNION ALL
+ SELECT "s"."id",
+    "s"."expense_location_id" AS "location_id",
+    (("s"."approved_at" AT TIME ZONE 'Asia/Bangkok'::"text"))::"date" AS "business_date",
+    'payroll'::"text" AS "entity_type",
+    'expense'::"text" AS "direction",
+    ("s"."net_pay")::numeric(12,2) AS "source_value",
+    "s"."currency_payment" AS "payment",
+    ("s"."net_pay" - (("s"."currency_payment" ->> 'baht'::"text"))::numeric) AS "baht_delta",
+    (- (("s"."currency_payment" ->> 'kip'::"text"))::numeric) AS "kip_delta"
+   FROM "public"."payroll_slips" "s"
+  WHERE (("s"."status" = 'APPROVED'::"public"."approval_status") AND ("s"."cancelled_at" IS NULL) AND ("s"."currency_payment" IS NOT NULL));
 
 
 ALTER VIEW "private"."currency_cash_sources" OWNER TO "postgres";
@@ -36438,6 +36949,7 @@ ALTER TABLE "private"."document_number_counters" OWNER TO "postgres";
 
 
 COMMENT ON TABLE "private"."document_number_counters" IS 'Durable per-location/date RPT, REX, and WEX sequence state that survives source deletion.';
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."rubber_export_payment_cancel_requests" (
@@ -36619,6 +37131,17 @@ CREATE TABLE IF NOT EXISTS "private"."money_transfer_delete_context" (
 
 
 ALTER TABLE "private"."money_transfer_delete_context" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "private"."payroll_create_receipts" (
+    "actor_id" "uuid" NOT NULL,
+    "request_id" "uuid" NOT NULL,
+    "payload" "jsonb" NOT NULL,
+    "result" "jsonb" NOT NULL
+);
+
+
+ALTER TABLE "private"."payroll_create_receipts" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."rubber_approval_group_locations" (
@@ -37289,6 +37812,7 @@ ALTER TABLE "public"."rubber_bill_items" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."rubber_bill_items"."price" IS 'Weigh-row price supports five decimals; stock-deduction prices remain limited to two decimals by payload validation.';
 
 
+
 CREATE OR REPLACE VIEW "public"."acid_stock_movements" WITH ("security_invoker"='true') AS
  SELECT ('stock-entry:'::"text" || ("entry"."id")::"text") AS "movement_id",
     'stock_entry'::"text" AS "source_type",
@@ -37665,6 +38189,7 @@ ALTER TABLE "public"."dashboard_branch_snapshots" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."dashboard_branch_snapshots"."last_source_transaction_id" IS 'Internal source-write dedupe token, not a scheduling clock or source version.';
 
 
+
 CREATE TABLE IF NOT EXISTS "public"."dashboard_money_events" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "location_id" "uuid" NOT NULL,
@@ -37758,6 +38283,7 @@ ALTER TABLE "public"."document_deletion_audits" OWNER TO "postgres";
 COMMENT ON TABLE "public"."document_deletion_audits" IS 'Permanent minimal audit for hard-deleted RPT, REX, Cash Count, and WEX aggregates; never stores child or business-detail snapshots.';
 
 
+
 CREATE TABLE IF NOT EXISTS "public"."export_vehicle_weigh_bill_reservations" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "wex_id" "uuid" NOT NULL,
@@ -37834,10 +38360,13 @@ ALTER TABLE "public"."export_vehicle_weigh_lines" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."export_vehicle_weigh_lines"."outbound_at" IS 'Null while outbound_weight is zero; required and later than inbound_at after checkout.';
 
 
+
 COMMENT ON COLUMN "public"."export_vehicle_weigh_lines"."outbound_weight" IS 'Zero means the vehicle has checked in but has not completed outbound weighing.';
 
 
+
 COMMENT ON COLUMN "public"."export_vehicle_weigh_lines"."net_weight" IS 'Server-derived zero while checkout is pending, otherwise outbound_weight minus inbound_weight.';
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."history_cleanup_runs" (
@@ -38145,7 +38674,9 @@ ALTER TABLE "public"."profiles" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."profiles"."current_password_plaintext" IS 'Current password display copy. Server-only, nullable, overwritten on password changes, never audited.';
 
 
+
 COMMENT ON COLUMN "public"."profiles"."current_password_auth_version" IS 'Opaque UUID mirrored in Auth user metadata and paired with current_password_plaintext for stale-copy detection.';
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."report_items" (
@@ -38228,6 +38759,7 @@ ALTER TABLE "public"."rubber_bill_ocr_sources" OWNER TO "postgres";
 COMMENT ON TABLE "public"."rubber_bill_ocr_sources" IS 'Private staged and attached provenance for Rubber Bills created from OCR.';
 
 
+
 CREATE TABLE IF NOT EXISTS "public"."rubber_export_items" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "export_id" "uuid" NOT NULL,
@@ -38259,10 +38791,13 @@ ALTER TABLE "public"."rubber_export_items" OWNER TO "postgres";
 COMMENT ON COLUMN "public"."rubber_export_items"."paid_amount" IS 'Immutable legacy paid/carry snapshot: customer payable for ordinary bills and carried rubber value for branch receipts; retained for compatibility and reference, never a Rubber Export cost basis.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_export_items"."carried_age_hours" IS 'Nullable base age carried by a branch-receipt bill; null keeps the normal bill-date formula.';
 
 
+
 COMMENT ON COLUMN "public"."rubber_export_items"."rubber_value_amount" IS 'Immutable source bill rubber value snapshot; distinct from actual paid_amount.';
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."rubber_export_weight_adjustments" (
@@ -38567,885 +39102,1119 @@ ALTER TABLE ONLY "private"."approval_request_replay_guards"
     ADD CONSTRAINT "approval_request_replay_guards_pkey" PRIMARY KEY ("workflow", "request_key");
 
 
+
 ALTER TABLE ONLY "private"."bill_device_reset_receipts"
     ADD CONSTRAINT "bill_device_reset_receipts_pkey" PRIMARY KEY ("request_id");
+
 
 
 ALTER TABLE ONLY "private"."bill_issuer_device_heads"
     ADD CONSTRAINT "bill_issuer_device_heads_pkey" PRIMARY KEY ("installation_id", "generation_id");
 
 
+
 ALTER TABLE ONLY "private"."bill_issuer_devices"
     ADD CONSTRAINT "bill_issuer_devices_code_key" UNIQUE ("code");
+
 
 
 ALTER TABLE ONLY "private"."bill_issuer_devices"
     ADD CONSTRAINT "bill_issuer_devices_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "private"."bill_issuer_global_counter"
     ADD CONSTRAINT "bill_issuer_global_counter_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "private"."bill_number_issuer_proofs"
     ADD CONSTRAINT "bill_number_issuer_proofs_pkey" PRIMARY KEY ("digest");
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_batches"
     ADD CONSTRAINT "branch_bonus_batches_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "private"."branch_bonus_exports"
     ADD CONSTRAINT "branch_bonus_exports_export_id_key" UNIQUE ("export_id");
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_exports"
     ADD CONSTRAINT "branch_bonus_exports_pkey" PRIMARY KEY ("bonus_id", "export_id");
+
 
 
 ALTER TABLE ONLY "private"."branch_bonus_observations"
     ADD CONSTRAINT "branch_bonus_observations_pkey" PRIMARY KEY ("bonus_id", "origin_bonus_id", "source_key");
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_request_receipts"
     ADD CONSTRAINT "branch_bonus_request_receipts_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "private"."branch_bonus_source_gaps"
     ADD CONSTRAINT "branch_bonus_source_gaps_pkey" PRIMARY KEY ("location_id", "business_date", "kind");
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_sources"
     ADD CONSTRAINT "branch_bonus_sources_pkey" PRIMARY KEY ("location_id", "source_key");
+
 
 
 ALTER TABLE ONLY "private"."browser_approvals"
     ADD CONSTRAINT "browser_approvals_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "private"."browser_approvals"
     ADD CONSTRAINT "browser_approvals_user_id_secret_hash_key" UNIQUE ("user_id", "secret_hash");
+
 
 
 ALTER TABLE ONLY "private"."browser_session_approvals"
     ADD CONSTRAINT "browser_session_approvals_pkey" PRIMARY KEY ("session_id");
 
 
+
 ALTER TABLE ONLY "private"."cash_count_retention_scan"
     ADD CONSTRAINT "cash_count_retention_scan_pkey" PRIMARY KEY ("singleton");
+
 
 
 ALTER TABLE ONLY "private"."currency_submission_identities"
     ADD CONSTRAINT "currency_submission_identities_pkey" PRIMARY KEY ("domain", "command_key");
 
 
+
 ALTER TABLE ONLY "private"."dashboard_money_event_projection"
     ADD CONSTRAINT "dashboard_money_event_projection_pkey" PRIMARY KEY ("source_type", "source_id", "event_key");
+
 
 
 ALTER TABLE ONLY "private"."document_number_counters"
     ADD CONSTRAINT "document_number_counters_pkey" PRIMARY KEY ("document_kind", "location_id", "document_date");
 
 
+
 ALTER TABLE ONLY "private"."history_cleanup_joined_requests"
     ADD CONSTRAINT "history_cleanup_joined_requests_pkey" PRIMARY KEY ("request_id");
+
 
 
 ALTER TABLE ONLY "private"."income_expense_background_commands"
     ADD CONSTRAINT "income_expense_background_commands_pkey" PRIMARY KEY ("command_id");
 
 
+
 ALTER TABLE ONLY "private"."income_expense_create_receipts"
     ADD CONSTRAINT "income_expense_create_receipts_pkey" PRIMARY KEY ("client_temp_id");
+
 
 
 ALTER TABLE ONLY "private"."income_expense_number_bindings"
     ADD CONSTRAINT "income_expense_number_bindings_location_id_final_number_key" UNIQUE ("location_id", "final_number");
 
 
+
 ALTER TABLE ONLY "private"."income_expense_number_bindings"
     ADD CONSTRAINT "income_expense_number_bindings_pkey" PRIMARY KEY ("client_temp_id");
+
 
 
 ALTER TABLE ONLY "private"."income_expense_suffix_counters"
     ADD CONSTRAINT "income_expense_suffix_counters_pkey" PRIMARY KEY ("location_id", "base_number");
 
 
+
 ALTER TABLE ONLY "private"."individual_bonus_days"
     ADD CONSTRAINT "individual_bonus_days_pkey" PRIMARY KEY ("profile_id", "work_date");
+
 
 
 ALTER TABLE ONLY "private"."individual_bonus_exports"
     ADD CONSTRAINT "individual_bonus_exports_pkey" PRIMARY KEY ("bonus_id", "export_id");
 
 
+
 ALTER TABLE ONLY "private"."individual_bonus_receipts"
     ADD CONSTRAINT "individual_bonus_receipts_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "private"."kip_rate_history"
     ADD CONSTRAINT "kip_rate_history_pkey" PRIMARY KEY ("location_id", "revision");
 
 
+
 ALTER TABLE ONLY "private"."legacy_bill_issuer_refs"
     ADD CONSTRAINT "legacy_bill_issuer_refs_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "private"."master_data_commands"
     ADD CONSTRAINT "master_data_commands_pkey" PRIMARY KEY ("actor_id", "request_key");
 
 
+
 ALTER TABLE ONLY "private"."master_data_sequences"
     ADD CONSTRAINT "master_data_sequences_pkey" PRIMARY KEY ("kind", "year_prefix");
+
 
 
 ALTER TABLE ONLY "private"."money_transfer_delete_context"
     ADD CONSTRAINT "money_transfer_delete_context_pkey" PRIMARY KEY ("backend_pid", "transaction_id", "transfer_id");
 
 
+
+ALTER TABLE ONLY "private"."payroll_create_receipts"
+    ADD CONSTRAINT "payroll_create_receipts_pkey" PRIMARY KEY ("actor_id", "request_id");
+
+
+
 ALTER TABLE ONLY "private"."purchase_cancel_transfers"
     ADD CONSTRAINT "purchase_cancel_transfers_pkey" PRIMARY KEY ("bill_id", "transfer_id");
+
 
 
 ALTER TABLE ONLY "private"."purchase_cancellations"
     ADD CONSTRAINT "purchase_cancellations_pkey" PRIMARY KEY ("bill_id");
 
 
+
 ALTER TABLE ONLY "private"."purchase_cancellations"
     ADD CONSTRAINT "purchase_cancellations_request_id_key" UNIQUE ("request_id");
+
 
 
 ALTER TABLE ONLY "private"."purchase_cash_baselines"
     ADD CONSTRAINT "purchase_cash_baselines_pkey" PRIMARY KEY ("bill_id");
 
 
+
 ALTER TABLE ONLY "private"."purchase_correction_context"
     ADD CONSTRAINT "purchase_correction_context_pkey" PRIMARY KEY ("backend_pid", "transaction_id", "entity_type", "entity_id");
+
 
 
 ALTER TABLE ONLY "private"."purchase_correction_results"
     ADD CONSTRAINT "purchase_correction_results_pkey" PRIMARY KEY ("request_id");
 
 
+
 ALTER TABLE ONLY "private"."purchase_correction_settlements"
     ADD CONSTRAINT "purchase_correction_settlements_income_expense_id_key" UNIQUE ("income_expense_id");
+
 
 
 ALTER TABLE ONLY "private"."purchase_correction_settlements"
     ADD CONSTRAINT "purchase_correction_settlements_pkey" PRIMARY KEY ("request_id", "currency");
 
 
+
 ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
     ADD CONSTRAINT "purchase_transfer_report_evidence_pkey" PRIMARY KEY ("report_id", "transfer_id");
+
 
 
 ALTER TABLE ONLY "private"."purchase_transfer_supplements"
     ADD CONSTRAINT "purchase_transfer_supplements_pkey" PRIMARY KEY ("slip_id");
 
 
+
 ALTER TABLE ONLY "private"."rex_payment_cancel_results"
     ADD CONSTRAINT "rex_payment_cancel_results_pkey" PRIMARY KEY ("request_id");
+
 
 
 ALTER TABLE ONLY "private"."rex_payment_cancel_retention_scan"
     ADD CONSTRAINT "rex_payment_cancel_retention_scan_pkey" PRIMARY KEY ("singleton");
 
 
+
 ALTER TABLE ONLY "private"."rubber_bill_issuer_counters"
     ADD CONSTRAINT "rubber_bill_issuer_counters_pkey" PRIMARY KEY ("location_id");
+
 
 
 ALTER TABLE ONLY "private"."rubber_bill_issuer_heads"
     ADD CONSTRAINT "rubber_bill_issuer_heads_pkey" PRIMARY KEY ("location_id", "installation_id", "generation_id");
 
 
+
 ALTER TABLE ONLY "private"."rubber_bill_issuers"
     ADD CONSTRAINT "rubber_bill_issuers_location_id_code_key" UNIQUE ("location_id", "code");
+
 
 
 ALTER TABLE ONLY "private"."rubber_bill_issuers"
     ADD CONSTRAINT "rubber_bill_issuers_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "private"."rubber_bill_number_bindings"
     ADD CONSTRAINT "rubber_bill_number_bindings_location_id_final_number_key" UNIQUE ("location_id", "final_number");
+
 
 
 ALTER TABLE ONLY "private"."rubber_bill_number_bindings"
     ADD CONSTRAINT "rubber_bill_number_bindings_pkey" PRIMARY KEY ("client_temp_id");
 
 
+
 ALTER TABLE ONLY "private"."rubber_bill_suffix_counters"
     ADD CONSTRAINT "rubber_bill_suffix_counters_pkey" PRIMARY KEY ("location_id", "base_number");
+
 
 
 ALTER TABLE ONLY "private"."rubber_command_contexts"
     ADD CONSTRAINT "rubber_command_contexts_pkey" PRIMARY KEY ("location_id", "client_temp_id");
 
 
+
 ALTER TABLE ONLY "private"."rubber_command_receipts"
     ADD CONSTRAINT "rubber_command_receipts_pkey" PRIMARY KEY ("command_id");
+
 
 
 ALTER TABLE ONLY "private"."rubber_export_payment_control"
     ADD CONSTRAINT "rubber_export_payment_control_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "private"."rubber_export_weight_context"
     ADD CONSTRAINT "rubber_export_weight_context_pkey" PRIMARY KEY ("backend_pid", "transaction_id", "export_id");
+
 
 
 ALTER TABLE ONLY "private"."rubber_queue_execution"
     ADD CONSTRAINT "rubber_queue_execution_pkey" PRIMARY KEY ("backend_pid", "transaction_id");
 
 
+
 ALTER TABLE ONLY "private"."rubber_queue_heads"
     ADD CONSTRAINT "rubber_queue_heads_pkey" PRIMARY KEY ("location_id", "client_temp_id");
+
 
 
 ALTER TABLE ONLY "private"."rubber_queue_jobs"
     ADD CONSTRAINT "rubber_queue_jobs_pkey" PRIMARY KEY ("command_id");
 
 
+
 ALTER TABLE ONLY "private"."scheduler_history_cleanup_status"
     ADD CONSTRAINT "scheduler_history_cleanup_status_pkey" PRIMARY KEY ("singleton");
+
 
 
 ALTER TABLE ONLY "private"."sms_account_security"
     ADD CONSTRAINT "sms_account_security_pkey" PRIMARY KEY ("user_id");
 
 
+
 ALTER TABLE ONLY "private"."sms_ip_budgets"
     ADD CONSTRAINT "sms_ip_budgets_pkey" PRIMARY KEY ("bucket_hash");
+
 
 
 ALTER TABLE ONLY "private"."sms_login_challenges"
     ADD CONSTRAINT "sms_login_challenges_pkey" PRIMARY KEY ("session_id");
 
 
+
 ALTER TABLE ONLY "private"."sms_phone_changes"
     ADD CONSTRAINT "sms_phone_changes_pkey" PRIMARY KEY ("user_id");
+
 
 
 ALTER TABLE ONLY "private"."sms_security_audit"
     ADD CONSTRAINT "sms_security_audit_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "private"."time_payroll_employment_boundaries"
     ADD CONSTRAINT "time_payroll_employment_boundaries_pkey" PRIMARY KEY ("profile_id");
+
 
 
 ALTER TABLE ONLY "public"."stock_products"
     ADD CONSTRAINT "acid_products_name_key" UNIQUE ("name");
 
 
+
 ALTER TABLE ONLY "public"."admin_account_audit_logs"
     ADD CONSTRAINT "admin_account_audit_logs_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."branch_bonuses"
     ADD CONSTRAINT "branch_bonuses_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."branch_create_guard_settings"
     ADD CONSTRAINT "branch_create_guard_settings_pkey" PRIMARY KEY ("singleton");
+
 
 
 ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
     ADD CONSTRAINT "branch_transfer_delete_requests_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."business_cache_settings"
     ADD CONSTRAINT "business_cache_settings_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."cash_alert_group_locations"
     ADD CONSTRAINT "cash_alert_group_locations_location_id_key" UNIQUE ("location_id");
 
 
+
 ALTER TABLE ONLY "public"."cash_alert_group_locations"
     ADD CONSTRAINT "cash_alert_group_locations_pkey" PRIMARY KEY ("group_id", "location_id");
+
 
 
 ALTER TABLE ONLY "public"."cash_alert_groups"
     ADD CONSTRAINT "cash_alert_groups_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."cash_count_alert_groups"
     ADD CONSTRAINT "cash_count_alert_groups_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."cash_count_alert_members"
     ADD CONSTRAINT "cash_count_alert_members_pkey" PRIMARY KEY ("location_id");
 
 
+
 ALTER TABLE ONLY "public"."cash_count_bank_evidence"
     ADD CONSTRAINT "cash_count_bank_evidence_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."cash_count_sessions"
     ADD CONSTRAINT "cash_count_sessions_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."cash_counts"
     ADD CONSTRAINT "cash_counts_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."cash_counts"
     ADD CONSTRAINT "cash_counts_session_id_key" UNIQUE ("session_id");
 
 
+
 ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
     ADD CONSTRAINT "cash_transfer_delete_requests_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."customer_bank_accounts"
     ADD CONSTRAINT "customer_bank_accounts_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."customer_contacts"
     ADD CONSTRAINT "customer_contacts_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."customer_farms"
     ADD CONSTRAINT "customer_farms_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."customers"
     ADD CONSTRAINT "customers_client_temp_id_key" UNIQUE ("client_temp_id");
+
 
 
 ALTER TABLE ONLY "public"."customers"
     ADD CONSTRAINT "customers_idempotency_key_key" UNIQUE ("idempotency_key");
 
 
+
 ALTER TABLE ONLY "public"."customers"
     ADD CONSTRAINT "customers_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."dashboard_alert_thresholds"
     ADD CONSTRAINT "dashboard_alert_thresholds_pkey" PRIMARY KEY ("location_id");
 
 
+
 ALTER TABLE ONLY "public"."dashboard_branch_snapshots"
     ADD CONSTRAINT "dashboard_branch_snapshots_pkey" PRIMARY KEY ("location_id");
+
 
 
 ALTER TABLE ONLY "public"."dashboard_money_events"
     ADD CONSTRAINT "dashboard_money_events_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."dashboard_refresh_settings"
     ADD CONSTRAINT "dashboard_refresh_settings_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."dashboard_stock_alert_thresholds"
     ADD CONSTRAINT "dashboard_stock_alert_thresholds_pkey" PRIMARY KEY ("location_id", "product_id");
 
 
+
 ALTER TABLE ONLY "public"."document_deletion_audits"
     ADD CONSTRAINT "document_deletion_audits_document_kind_source_id_key" UNIQUE ("document_kind", "source_id");
+
 
 
 ALTER TABLE ONLY "public"."document_deletion_audits"
     ADD CONSTRAINT "document_deletion_audits_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."export_vehicle_weigh_bill_reservations"
     ADD CONSTRAINT "export_vehicle_weigh_bill_reservations_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."export_vehicle_weigh_bill_reservations"
     ADD CONSTRAINT "export_vehicle_weigh_bill_reservations_rubber_export_id_key" UNIQUE ("rubber_export_id");
 
 
+
 ALTER TABLE ONLY "public"."export_vehicle_weigh_bill_reservations"
     ADD CONSTRAINT "export_vehicle_weigh_bill_reservations_wex_id_sequence_no_key" UNIQUE ("wex_id", "sequence_no");
+
 
 
 ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
     ADD CONSTRAINT "export_vehicle_weigh_bills_location_id_wex_date_sequence_no_key" UNIQUE ("location_id", "wex_date", "sequence_no");
 
 
+
 ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
     ADD CONSTRAINT "export_vehicle_weigh_bills_location_id_wex_no_key" UNIQUE ("location_id", "wex_no");
+
 
 
 ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
     ADD CONSTRAINT "export_vehicle_weigh_bills_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."export_vehicle_weigh_lines"
     ADD CONSTRAINT "export_vehicle_weigh_lines_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."export_vehicle_weigh_lines"
     ADD CONSTRAINT "export_vehicle_weigh_lines_wex_id_sequence_no_key" UNIQUE ("wex_id", "sequence_no");
 
 
+
 ALTER TABLE ONLY "public"."export_vehicle_weigh_lines"
     ADD CONSTRAINT "export_vehicle_weigh_lines_wex_id_vehicle_registration_key_key" UNIQUE ("wex_id", "vehicle_registration_key");
+
 
 
 ALTER TABLE ONLY "public"."financial_transactions"
     ADD CONSTRAINT "financial_transactions_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE "public"."financial_transactions"
     ADD CONSTRAINT "financial_transactions_withdrawal_expense_assignment" CHECK ((("type" <> 'WITHDRAWAL'::"public"."financial_transaction_type") OR ("status" <> 'APPROVED'::"public"."approval_status") OR ("cancelled_at" IS NOT NULL) OR ("approved_at" IS NOT NULL))) NOT VALID;
+
 
 
 ALTER TABLE ONLY "public"."history_cleanup_runs"
     ADD CONSTRAINT "history_cleanup_runs_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."history_cleanup_runs"
     ADD CONSTRAINT "history_cleanup_runs_request_id_key" UNIQUE ("request_id");
+
 
 
 ALTER TABLE ONLY "public"."history_retention_change_audits"
     ADD CONSTRAINT "history_retention_change_audits_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."history_retention_settings"
     ADD CONSTRAINT "history_retention_settings_pkey" PRIMARY KEY ("singleton");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_approval_keywords"
     ADD CONSTRAINT "income_expense_approval_keywords_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_requests_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_requests_request_idempotency_key_key" UNIQUE ("request_idempotency_key");
 
 
+
 ALTER TABLE ONLY "public"."income_expense_approval_settings"
     ADD CONSTRAINT "income_expense_approval_settings_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense"
     ADD CONSTRAINT "income_expense_client_temp_id_key" UNIQUE ("client_temp_id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense"
     ADD CONSTRAINT "income_expense_idempotency_key_key" UNIQUE ("idempotency_key");
+
 
 
 ALTER TABLE ONLY "public"."income_expense"
     ADD CONSTRAINT "income_expense_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense_sale_lines"
     ADD CONSTRAINT "income_expense_sale_lines_income_expense_id_sequence_no_key" UNIQUE ("income_expense_id", "sequence_no");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_sale_lines"
     ADD CONSTRAINT "income_expense_sale_lines_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."income_sale_items"
     ADD CONSTRAINT "income_sale_items_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."individual_bonuses"
     ADD CONSTRAINT "individual_bonuses_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."locations"
     ADD CONSTRAINT "locations_code_key" UNIQUE ("code");
+
 
 
 ALTER TABLE ONLY "public"."locations"
     ADD CONSTRAINT "locations_name_key" UNIQUE ("name");
 
 
+
 ALTER TABLE ONLY "public"."locations"
     ADD CONSTRAINT "locations_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."locations"
     ADD CONSTRAINT "locations_provision_request_id_key" UNIQUE ("provision_request_id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfer_cash_details"
     ADD CONSTRAINT "money_transfer_cash_details_pkey" PRIMARY KEY ("transfer_id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfer_items"
     ADD CONSTRAINT "money_transfer_items_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfer_slips"
     ADD CONSTRAINT "money_transfer_slips_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_client_temp_id_key" UNIQUE ("client_temp_id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_idempotency_key_key" UNIQUE ("idempotency_key");
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_payroll_slip_id_key" UNIQUE ("payroll_slip_id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_rubber_export_id_key" UNIQUE ("rubber_export_id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_withdrawal_transaction_id_key" UNIQUE ("withdrawal_transaction_id");
+
 
 
 ALTER TABLE "public"."payroll_slips"
     ADD CONSTRAINT "payroll_slips_expense_assignment" CHECK ((("status" <> 'APPROVED'::"public"."approval_status") OR ("cancelled_at" IS NOT NULL) OR ("net_pay" <= (0)::numeric) OR ("approved_at" IS NOT NULL))) NOT VALID;
 
 
+
 ALTER TABLE ONLY "public"."payroll_slips"
     ADD CONSTRAINT "payroll_slips_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."profiles"
     ADD CONSTRAINT "profiles_phone_key" UNIQUE ("phone");
 
 
+
 ALTER TABLE ONLY "public"."profiles"
     ADD CONSTRAINT "profiles_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."report_batches"
     ADD CONSTRAINT "report_batches_location_id_report_date_sequence_no_key" UNIQUE ("location_id", "report_date", "sequence_no");
 
 
+
 ALTER TABLE ONLY "public"."report_batches"
     ADD CONSTRAINT "report_batches_location_id_report_no_key" UNIQUE ("location_id", "report_no");
+
 
 
 ALTER TABLE ONLY "public"."report_batches"
     ADD CONSTRAINT "report_batches_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."report_items"
     ADD CONSTRAINT "report_items_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."report_items"
     ADD CONSTRAINT "report_items_report_id_entity_type_entity_id_key" UNIQUE ("report_id", "entity_type", "entity_id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_approval_group_locations"
     ADD CONSTRAINT "rubber_approval_group_locations_location_id_product_type_key" UNIQUE ("location_id", "product_type");
+
 
 
 ALTER TABLE ONLY "public"."rubber_approval_group_locations"
     ADD CONSTRAINT "rubber_approval_group_locations_pkey" PRIMARY KEY ("group_id", "location_id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_approval_groups"
     ADD CONSTRAINT "rubber_approval_groups_id_product_type_key" UNIQUE ("id", "product_type");
+
 
 
 ALTER TABLE ONLY "public"."rubber_approval_groups"
     ADD CONSTRAINT "rubber_approval_groups_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_approval_requests"
     ADD CONSTRAINT "rubber_bill_approval_requests_idempotency_key_key" UNIQUE ("idempotency_key");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_approval_requests"
     ADD CONSTRAINT "rubber_bill_approval_requests_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
     ADD CONSTRAINT "rubber_bill_approval_settings_pkey" PRIMARY KEY ("id", "product_type");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_item_evidence_files"
     ADD CONSTRAINT "rubber_bill_item_evidence_files_evidence_key_key" UNIQUE ("evidence_key");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_item_evidence_files"
     ADD CONSTRAINT "rubber_bill_item_evidence_files_pkey" PRIMARY KEY ("bill_item_id", "role");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_items"
     ADD CONSTRAINT "rubber_bill_item_sequence_unique" UNIQUE ("bill_id", "sequence_no");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_items"
     ADD CONSTRAINT "rubber_bill_items_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_ocr_sources"
     ADD CONSTRAINT "rubber_bill_ocr_sources_identity_key" UNIQUE ("id", "location_id", "image_sha256");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_ocr_sources"
     ADD CONSTRAINT "rubber_bill_ocr_sources_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_client_temp_id_key" UNIQUE ("client_temp_id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_idempotency_key_key" UNIQUE ("idempotency_key");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_location_id_server_bill_no_bill_date_bill_type_key" UNIQUE ("location_id", "server_bill_no", "bill_date", "bill_type");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_ocr_source_unique" UNIQUE ("ocr_source_id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_items"
     ADD CONSTRAINT "rubber_export_items_export_id_source_bill_id_key" UNIQUE ("export_id", "source_bill_id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_items"
     ADD CONSTRAINT "rubber_export_items_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
     ADD CONSTRAINT "rubber_export_payment_cancel_requests_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_payments"
     ADD CONSTRAINT "rubber_export_payments_pkey" PRIMARY KEY ("export_id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_weight_adjustments"
     ADD CONSTRAINT "rubber_export_weight_adjustments_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_location_id_export_date_sequence_no_key" UNIQUE ("location_id", "export_date", "sequence_no");
 
 
+
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_location_id_export_no_key" UNIQUE ("location_id", "export_no");
+
 
 
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_weight_alert_group_locations"
     ADD CONSTRAINT "rubber_weight_alert_group_location_location_id_product_type_key" UNIQUE ("location_id", "product_type");
+
 
 
 ALTER TABLE ONLY "public"."rubber_weight_alert_group_locations"
     ADD CONSTRAINT "rubber_weight_alert_group_locations_pkey" PRIMARY KEY ("group_id", "location_id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_weight_alert_groups"
     ADD CONSTRAINT "rubber_weight_alert_groups_id_product_type_key" UNIQUE ("id", "product_type");
+
 
 
 ALTER TABLE ONLY "public"."rubber_weight_alert_groups"
     ADD CONSTRAINT "rubber_weight_alert_groups_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."stock_entries"
     ADD CONSTRAINT "stock_entries_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_request_idempotency_key_key" UNIQUE ("request_idempotency_key");
+
 
 
 ALTER TABLE ONLY "public"."stock_product_approval_requests"
     ADD CONSTRAINT "stock_product_approval_requests_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."stock_product_approval_requests"
     ADD CONSTRAINT "stock_product_approval_requests_request_idempotency_key_key" UNIQUE ("request_idempotency_key");
+
 
 
 ALTER TABLE ONLY "public"."stock_products"
     ADD CONSTRAINT "stock_products_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."telegram_badge_settings"
     ADD CONSTRAINT "telegram_badge_settings_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."time_payroll_active_periods"
     ADD CONSTRAINT "time_payroll_active_period_no_overlap" EXCLUDE USING "gist" ("profile_id" WITH =, "daterange"("start_on", COALESCE("end_on", 'infinity'::"date"), '[]'::"text") WITH &&);
 
 
+
 ALTER TABLE ONLY "public"."time_payroll_active_periods"
     ADD CONSTRAINT "time_payroll_active_periods_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."time_payroll_attendance_exceptions"
     ADD CONSTRAINT "time_payroll_attendance_exceptions_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."time_payroll_attendance_exceptions"
     ADD CONSTRAINT "time_payroll_attendance_exceptions_profile_id_work_date_key" UNIQUE ("profile_id", "work_date");
+
 
 
 ALTER TABLE ONLY "public"."time_payroll_settings"
     ADD CONSTRAINT "time_payroll_settings_pkey" PRIMARY KEY ("singleton");
 
 
+
 ALTER TABLE ONLY "public"."time_segments"
     ADD CONSTRAINT "time_segments_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."time_tracking_audit_logs"
     ADD CONSTRAINT "time_tracking_audit_logs_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."time_tracking_resume_schedules"
     ADD CONSTRAINT "time_tracking_resume_schedules_payroll_slip_id_key" UNIQUE ("payroll_slip_id");
+
 
 
 ALTER TABLE ONLY "public"."time_tracking_resume_schedules"
     ADD CONSTRAINT "time_tracking_resume_schedules_pkey" PRIMARY KEY ("profile_id");
 
 
+
 ALTER TABLE ONLY "public"."transport_staff_bank_accounts"
     ADD CONSTRAINT "transport_staff_bank_accounts_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."transport_staff_contacts"
     ADD CONSTRAINT "transport_staff_contacts_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."transport_staff_plates"
     ADD CONSTRAINT "transport_staff_plates_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."transport_staffs"
     ADD CONSTRAINT "transport_staffs_idempotency_key_key" UNIQUE ("idempotency_key");
 
 
+
 ALTER TABLE ONLY "public"."transport_staffs"
     ADD CONSTRAINT "transport_staffs_pkey" PRIMARY KEY ("id");
+
 
 
 ALTER TABLE ONLY "public"."user_locations"
     ADD CONSTRAINT "user_locations_pkey" PRIMARY KEY ("id");
 
 
+
 ALTER TABLE ONLY "public"."user_locations"
     ADD CONSTRAINT "user_locations_user_id_location_id_key" UNIQUE ("user_id", "location_id");
+
 
 
 CREATE INDEX "branch_bonus_observations_origin" ON "private"."branch_bonus_observations" USING "btree" ("origin_bonus_id", "source_key");
 
 
+
 CREATE INDEX "branch_bonus_sources_bonus" ON "private"."branch_bonus_sources" USING "btree" ("bonus_id");
+
 
 
 CREATE INDEX "branch_bonus_sources_origin" ON "private"."branch_bonus_sources" USING "btree" ("origin_bonus_id");
 
 
+
 CREATE INDEX "browser_approvals_pending" ON "private"."browser_approvals" USING "btree" ("user_id") WHERE ("state" = 'pending'::"text");
+
 
 
 CREATE INDEX "browser_latest_approval" ON "private"."sms_security_audit" USING "btree" ("target_id", "created_at" DESC, "id" DESC) WHERE ("action" = 'browser_approve'::"text");
 
 
+
 CREATE INDEX "history_cleanup_joined_requests_run_idx" ON "private"."history_cleanup_joined_requests" USING "btree" ("run_id");
+
 
 
 CREATE INDEX "income_background_pending_request_idx" ON "private"."income_expense_background_commands" USING "btree" ((("result" ->> 'requestId'::"text"))) WHERE (("result" ->> 'outcome'::"text") = 'pending_approval'::"text");
 
 
+
 CREATE INDEX "individual_bonus_days_result" ON "private"."individual_bonus_days" USING "btree" ("bonus_id");
+
 
 
 CREATE INDEX "individual_bonus_exports_source" ON "private"."individual_bonus_exports" USING "btree" ("export_id");
 
 
+
 CREATE INDEX "purchase_cancel_transfers_transfer" ON "private"."purchase_cancel_transfers" USING "btree" ("transfer_id");
+
 
 
 CREATE INDEX "purchase_cancellation_history_expiry" ON "private"."purchase_cancellations" USING "btree" ("cancelled_at", "bill_id") WHERE ("history_purged_at" IS NULL);
 
 
+
 CREATE INDEX "purchase_cancellations_report_period" ON "private"."purchase_cancellations" USING "btree" ("location_id", "cancelled_at");
+
 
 
 CREATE INDEX "purchase_correction_history_expiry" ON "private"."purchase_correction_results" USING "btree" ("created_at", "request_id") WHERE ("history_purged_at" IS NULL);
 
 
+
 CREATE INDEX "purchase_correction_results_bill" ON "private"."purchase_correction_results" USING "btree" ("bill_id");
+
 
 
 CREATE UNIQUE INDEX "rubber_bill_issuer_device_branch_unique" ON "private"."rubber_bill_issuers" USING "btree" ("device_id", "location_id") WHERE ("device_id" IS NOT NULL);
 
 
+
 CREATE INDEX "rubber_queue_branch" ON "private"."rubber_queue_jobs" USING "btree" ("location_id", "accepted_at" DESC, "command_id");
+
 
 
 CREATE INDEX "rubber_queue_due" ON "private"."rubber_queue_jobs" USING "btree" ("next_attempt_at", "accepted_at") WHERE ("state" = ANY (ARRAY['queued'::"text", 'retry_wait'::"text", 'paused'::"text"]));
 
 
+
 CREATE INDEX "rubber_queue_history_retention" ON "private"."rubber_queue_jobs" USING "btree" ("completed_at", "command_id") WHERE (("state" = 'done'::"text") AND ("history_purged_at" IS NULL));
+
 
 
 CREATE INDEX "rubber_queue_product_scope" ON "private"."rubber_queue_jobs" USING "btree" ("location_id", "product_type", "accepted_at" DESC, "command_id" DESC);
 
 
+
 CREATE INDEX "admin_account_audit_logs_retention_idx" ON "public"."admin_account_audit_logs" USING "btree" (COALESCE("completed_at", "created_at"), "id") WHERE ("status" <> 'pending'::"text");
+
 
 
 CREATE INDEX "admin_account_audit_target_created_idx" ON "public"."admin_account_audit_logs" USING "btree" ("target_user_id", "created_at" DESC);
 
 
+
 CREATE UNIQUE INDEX "admin_account_password_request_unique" ON "public"."admin_account_audit_logs" USING "btree" ("request_id") WHERE ("request_id" IS NOT NULL);
+
 
 
 CREATE INDEX "branch_bonuses_location_period" ON "public"."branch_bonuses" USING "btree" ("location_id", "period_start", "period_end");
 
 
+
 CREATE UNIQUE INDEX "branch_transfer_delete_requests_one_pending" ON "public"."branch_transfer_delete_requests" USING "btree" ("transfer_id") WHERE (("request_status" = 'pending'::"text") AND ("transfer_id" IS NOT NULL));
+
 
 
 CREATE INDEX "branch_transfer_delete_requests_status_created" ON "public"."branch_transfer_delete_requests" USING "btree" ("request_status", "created_at" DESC);
 
 
+
 CREATE INDEX "branch_transfer_delete_retention_idx" ON "public"."branch_transfer_delete_requests" USING "btree" (COALESCE("decided_at", "updated_at"), "id") WHERE ("request_status" <> 'pending'::"text");
+
 
 
 CREATE INDEX "cash_count_active_cutoff" ON "public"."cash_counts" USING "btree" ("location_id", "cutoff_at" DESC) WHERE ("status" = 'active'::"text");
 
 
+
 CREATE UNIQUE INDEX "cash_count_bank_attached_slot" ON "public"."cash_count_bank_evidence" USING "btree" ("count_id", "slot_id") WHERE ("count_id" IS NOT NULL);
+
 
 
 CREATE UNIQUE INDEX "cash_count_bank_position" ON "public"."cash_count_bank_evidence" USING "btree" ("count_id", "account_position") WHERE ("count_id" IS NOT NULL);
 
 
+
 CREATE UNIQUE INDEX "cash_count_bank_slot_image" ON "public"."cash_count_bank_evidence" USING "btree" ("session_id", "slot_id", "image_sha256");
 
 
+
 CREATE UNIQUE INDEX "cash_count_number_unique" ON "public"."cash_counts" USING "btree" ("location_id", "count_no");
+
 
 
 CREATE INDEX "cash_count_sessions_history_cleanup" ON "public"."cash_count_sessions" USING "btree" ((
@@ -39455,1810 +40224,2343 @@ CASE
 END), "id") WHERE ("status" = ANY (ARRAY['active'::"text", 'cancelled'::"text", 'expired'::"text"]));
 
 
+
 CREATE INDEX "cash_count_sessions_location_history" ON "public"."cash_count_sessions" USING "btree" ("location_id", "started_at" DESC, "id" DESC);
+
 
 
 CREATE UNIQUE INDEX "cash_count_sessions_one_active_location" ON "public"."cash_count_sessions" USING "btree" ("location_id") WHERE ("status" = 'active'::"text");
 
 
+
 CREATE INDEX "cash_counts_location_history" ON "public"."cash_counts" USING "btree" ("location_id", "created_at" DESC, "id" DESC);
+
 
 
 CREATE INDEX "cash_transfer_delete_pending_source_idx" ON "public"."cash_transfer_delete_requests" USING "btree" ("source_location_id", "created_at", "id") WHERE ("request_status" = 'pending'::"text");
 
 
+
 CREATE INDEX "cash_transfer_delete_pending_target_idx" ON "public"."cash_transfer_delete_requests" USING "btree" ("target_location_id", "created_at", "id") WHERE ("request_status" = 'pending'::"text");
+
 
 
 CREATE UNIQUE INDEX "cash_transfer_delete_requests_one_pending" ON "public"."cash_transfer_delete_requests" USING "btree" ("transfer_id") WHERE (("request_status" = 'pending'::"text") AND ("transfer_id" IS NOT NULL));
 
 
+
 CREATE INDEX "cash_transfer_delete_requests_status_created" ON "public"."cash_transfer_delete_requests" USING "btree" ("request_status", "created_at" DESC);
+
 
 
 CREATE INDEX "cash_transfer_delete_retention_idx" ON "public"."cash_transfer_delete_requests" USING "btree" (COALESCE("decided_at", "updated_at"), "id") WHERE ("request_status" <> 'pending'::"text");
 
 
+
 CREATE INDEX "cash_transfer_pending_digest" ON "public"."money_transfer_cash_details" USING "btree" ("transfer_id") WHERE ("cash_status" = 'pending_receipt'::"text");
+
 
 
 CREATE UNIQUE INDEX "customer_bank_accounts_only_one_primary" ON "public"."customer_bank_accounts" USING "btree" ("customer_id") WHERE ("is_primary" = true);
 
 
+
 CREATE INDEX "dashboard_branch_snapshots_work_idx" ON "public"."dashboard_branch_snapshots" USING "btree" ("status", "next_retry_at", "pending_since", "location_id") WHERE ("status" = ANY (ARRAY['dirty'::"text", 'queued'::"text", 'failed'::"text"]));
+
 
 
 CREATE INDEX "dashboard_income_expense_money_feed_idx" ON "public"."income_expense" USING "btree" ("location_id", COALESCE("client_recorded_at", "created_at") DESC, (('actual:'::"text" || ("id")::"text")) DESC) WHERE (("record_status" = 'active'::"public"."record_status") AND ("cost" > (0)::numeric));
 
 
+
 CREATE INDEX "dashboard_money_events_location_date_action_cursor_idx" ON "public"."dashboard_money_events" USING "btree" ("location_id", "event_date", "action", "occurred_at" DESC, "id" DESC);
+
 
 
 CREATE INDEX "dashboard_money_events_location_date_cursor_idx" ON "public"."dashboard_money_events" USING "btree" ("location_id", "event_date", "occurred_at" DESC, "id" DESC);
 
 
+
 CREATE INDEX "dashboard_money_events_source_creator_idx" ON "public"."dashboard_money_events" USING "btree" ("source_type", "source_id", "occurred_at" DESC, "id" DESC) WHERE (("creator_user_id" IS NOT NULL) OR ("creator_name" <> 'ไม่ทราบผู้สร้างรายการ'::"text"));
+
 
 
 CREATE INDEX "dashboard_rubber_bill_money_feed_idx" ON "public"."rubber_bills" USING "btree" ("location_id", COALESCE("client_recorded_at", "created_at") DESC, (('rubber-bill:'::"text" || ("id")::"text")) DESC) WHERE ("record_status" = 'active'::"public"."record_status");
 
 
+
 CREATE INDEX "document_deletion_audits_location_kind_time" ON "public"."document_deletion_audits" USING "btree" ("location_id", "document_kind", "deleted_at" DESC, "id" DESC);
+
 
 
 CREATE INDEX "export_vehicle_weigh_bill_reservations_wex_id" ON "public"."export_vehicle_weigh_bill_reservations" USING "btree" ("wex_id");
 
 
+
 CREATE INDEX "export_vehicle_weigh_bills_location_created" ON "public"."export_vehicle_weigh_bills" USING "btree" ("location_id", "created_at" DESC, "id" DESC);
+
 
 
 CREATE INDEX "export_vehicle_weigh_lines_wex_id" ON "public"."export_vehicle_weigh_lines" USING "btree" ("wex_id");
 
 
+
 CREATE INDEX "financial_transactions_adjustment_history" ON "public"."financial_transactions" USING "btree" ("parent_debt_id", "approved_at" DESC, "created_at" DESC, "id" DESC) WHERE ("type" = 'ADJUSTMENT'::"public"."financial_transaction_type");
+
 
 
 CREATE INDEX "financial_transactions_adjustment_operational_feed" ON "public"."financial_transactions" USING "btree" ("expense_location_id", "approved_at" DESC, "id" DESC) WHERE (("type" = 'ADJUSTMENT'::"public"."financial_transaction_type") AND ("status" = 'APPROVED'::"public"."approval_status") AND ("cancelled_at" IS NULL));
 
 
+
 CREATE INDEX "financial_transactions_deduction_month" ON "public"."financial_transactions" USING "btree" ("profile_id", "applied_month", "parent_debt_id") WHERE (("type" = ANY (ARRAY['DEBT_DEDUCTION'::"public"."financial_transaction_type", 'WITHDRAWAL_DEDUCTION'::"public"."financial_transaction_type"])) AND ("status" = 'APPROVED'::"public"."approval_status"));
+
 
 
 CREATE UNIQUE INDEX "financial_transactions_one_pending_adjustment_per_withdrawal" ON "public"."financial_transactions" USING "btree" ("parent_debt_id") WHERE (("type" = 'ADJUSTMENT'::"public"."financial_transaction_type") AND ("status" = 'PENDING'::"public"."approval_status") AND ("cancelled_at" IS NULL));
 
 
+
 CREATE INDEX "financial_transactions_outstanding_queue" ON "public"."financial_transactions" USING "btree" ("profile_id", "effective_date", "created_at", "id") WHERE (("type" = ANY (ARRAY['DEBT'::"public"."financial_transaction_type", 'WITHDRAWAL'::"public"."financial_transaction_type"])) AND ("status" = 'APPROVED'::"public"."approval_status") AND ("remaining_amount" > (0)::numeric));
+
 
 
 CREATE INDEX "financial_transactions_pending_digest" ON "public"."financial_transactions" USING "btree" ("id") WHERE ("status" = 'PENDING'::"public"."approval_status");
 
 
+
 CREATE INDEX "financial_transactions_pending_effective_date" ON "public"."financial_transactions" USING "btree" ("profile_id", "effective_date") WHERE (("type" = ANY (ARRAY['DEBT'::"public"."financial_transaction_type", 'WITHDRAWAL'::"public"."financial_transaction_type"])) AND ("status" = 'PENDING'::"public"."approval_status"));
+
 
 
 CREATE INDEX "financial_transactions_withdrawal_expense_feed_idx" ON "public"."financial_transactions" USING "btree" ("expense_location_id", "approved_at" DESC, "id" DESC) WHERE (("type" = 'WITHDRAWAL'::"public"."financial_transaction_type") AND ("status" = 'APPROVED'::"public"."approval_status") AND ("cancelled_at" IS NULL));
 
 
+
 CREATE UNIQUE INDEX "history_cleanup_one_running_idx" ON "public"."history_cleanup_runs" USING "btree" ((true)) WHERE ("status" = 'running'::"text");
+
 
 
 CREATE INDEX "history_cleanup_runs_completed_idx" ON "public"."history_cleanup_runs" USING "btree" (COALESCE("completed_at", "started_at"));
 
 
+
 CREATE INDEX "history_cleanup_runs_started_idx" ON "public"."history_cleanup_runs" USING "btree" ("started_at" DESC);
+
 
 
 CREATE INDEX "history_retention_change_audits_changed_idx" ON "public"."history_retention_change_audits" USING "btree" ("changed_at" DESC);
 
 
+
 CREATE UNIQUE INDEX "idx_customer_bank_accounts_primary" ON "public"."customer_bank_accounts" USING "btree" ("customer_id") WHERE ("is_primary" = true);
+
 
 
 CREATE INDEX "idx_stock_entries_location_active" ON "public"."stock_entries" USING "btree" ("location_id", "tx_date" DESC) WHERE ("record_status" = 'active'::"public"."record_status");
 
 
+
 CREATE INDEX "idx_stock_entries_product_location" ON "public"."stock_entries" USING "btree" ("product_id", "location_id");
+
 
 
 CREATE UNIQUE INDEX "income_expense_approval_keywords_active_unique" ON "public"."income_expense_approval_keywords" USING "btree" ("lower"(TRIM(BOTH FROM "keyword")), "applies_to") WHERE (("is_active" = true) AND ("deleted_at" IS NULL));
 
 
+
 CREATE INDEX "income_expense_approval_pending_digest" ON "public"."income_expense_approval_requests" USING "btree" ("location_id") WHERE ("request_status" = 'pending'::"text");
+
 
 
 CREATE INDEX "income_expense_approval_pending_source_idx" ON "public"."income_expense_approval_requests" USING "btree" ("location_id", "source_income_expense_id", "created_at", "id") WHERE (("request_status" = 'pending'::"text") AND ("source_income_expense_id" IS NOT NULL));
 
 
+
 CREATE INDEX "income_expense_approval_retention_idx" ON "public"."income_expense_approval_requests" USING "btree" (COALESCE("decided_at", "updated_at"), "id") WHERE ("request_status" <> 'pending'::"text");
+
 
 
 CREATE INDEX "income_expense_feed_active_idx" ON "public"."income_expense" USING "btree" ("location_id", "tx_date" DESC, "created_at" DESC, "id" DESC) WHERE ("record_status" = 'active'::"public"."record_status");
 
 
+
 CREATE INDEX "income_expense_numbered_approval_client_idx" ON "public"."income_expense_approval_requests" USING "btree" ((("requested_payload" ->> 'clientTempId'::"text")), "created_at" DESC) WHERE ("requested_payload" ? 'billNumbering'::"text");
+
 
 
 CREATE UNIQUE INDEX "income_expense_numbered_final_unique" ON "public"."income_expense" USING "btree" ("location_id", "server_bill_no") WHERE ("numbering_metadata" IS NOT NULL);
 
 
+
 CREATE INDEX "income_expense_sale_lines_parent_idx" ON "public"."income_expense_sale_lines" USING "btree" ("income_expense_id", "sequence_no");
+
 
 
 CREATE INDEX "income_expense_sale_lines_stock_idx" ON "public"."income_expense_sale_lines" USING "btree" ("stock_product_id", "income_expense_id");
 
 
+
 CREATE UNIQUE INDEX "income_sale_items_name_active_idx" ON "public"."income_sale_items" USING "btree" ("lower"(TRIM(BOTH FROM "name"))) WHERE ("is_active" = true);
+
 
 
 CREATE INDEX "individual_bonuses_page" ON "public"."individual_bonuses" USING "btree" ("created_at" DESC, "id" DESC);
 
 
+
 CREATE UNIQUE INDEX "locations_code_case_insensitive_key" ON "public"."locations" USING "btree" ("upper"("code")) WHERE ("code" IS NOT NULL);
+
 
 
 CREATE INDEX "money_transfer_cash_details_status_idx" ON "public"."money_transfer_cash_details" USING "btree" ("cash_status", "sent_at" DESC);
 
 
+
 CREATE UNIQUE INDEX "money_transfer_items_source_unique" ON "public"."money_transfer_items" USING "btree" ("source_type", "source_id");
+
 
 
 CREATE INDEX "money_transfer_items_transfer_idx" ON "public"."money_transfer_items" USING "btree" ("transfer_id", "created_at", "id");
 
 
+
 CREATE INDEX "money_transfer_pending_digest" ON "public"."money_transfers" USING "btree" ("location_id", "transfer_status") WHERE (("transfer_method" = 'bank'::"text") AND ("transfer_status" = ANY (ARRAY['pending'::"text", 'partial'::"text", 'advance_payment'::"text"])) AND ("record_status" <> 'deleted'::"public"."record_status"));
+
 
 
 CREATE INDEX "money_transfer_slips_ocr_fingerprint_idx" ON "public"."money_transfer_slips" USING "btree" ("ocr_fingerprint", "transfer_id") WHERE ("ocr_fingerprint" IS NOT NULL);
 
 
+
 CREATE INDEX "money_transfer_slips_transfer_idx" ON "public"."money_transfer_slips" USING "btree" ("transfer_id", "sort_order", "id");
+
 
 
 CREATE INDEX "money_transfers_branch_receipt_pending_idx" ON "public"."money_transfers" USING "btree" ("target_location_id", "created_at" DESC) WHERE (("transfer_type" = 'branch'::"text") AND ("record_status" <> 'deleted'::"public"."record_status") AND ("branch_receipt_contract_version" = 1) AND ("branch_receipt_status" = 'pending_receipt'::"text"));
 
 
+
 CREATE INDEX "money_transfers_bundle_parent_idx" ON "public"."money_transfers" USING "btree" ("bundle_parent_id", "created_at", "id") WHERE ("bundle_parent_id" IS NOT NULL);
+
 
 
 CREATE INDEX "money_transfers_feed_source_idx" ON "public"."money_transfers" USING "btree" ("location_id", "created_at" DESC, "id" DESC) WHERE ("record_status" <> 'deleted'::"public"."record_status");
 
 
+
 CREATE INDEX "money_transfers_feed_target_idx" ON "public"."money_transfers" USING "btree" ("target_location_id", "created_at" DESC, "id" DESC) WHERE (("record_status" <> 'deleted'::"public"."record_status") AND ("transfer_status" <> 'cancelled'::"text") AND ("transfer_type" = 'branch'::"text"));
+
 
 
 CREATE INDEX "money_transfers_open_customer_bundle_idx" ON "public"."money_transfers" USING "btree" ("location_id", "customer_id", "account_number", "created_at", "id") WHERE ("is_payment_bundle" AND ("transfer_type" = 'customer'::"text") AND ("record_status" = 'active'::"public"."record_status"));
 
 
+
 CREATE INDEX "money_transfers_open_rex_bundle_idx" ON "public"."money_transfers" USING "btree" ("location_id", "created_at", "id") WHERE ("is_payment_bundle" AND ("transfer_type" = 'rubber_export_work'::"text") AND ("record_status" = 'active'::"public"."record_status"));
+
 
 
 CREATE INDEX "payroll_slips_expense_feed_idx" ON "public"."payroll_slips" USING "btree" ("expense_location_id", "approved_at" DESC, "id" DESC) WHERE (("status" = 'APPROVED'::"public"."approval_status") AND ("cancelled_at" IS NULL) AND ("net_pay" > (0)::numeric));
 
 
+
 CREATE INDEX "payroll_slips_pending_digest" ON "public"."payroll_slips" USING "btree" ("id") WHERE ("status" = 'PENDING'::"public"."approval_status");
+
 
 
 CREATE UNIQUE INDEX "profiles_only_one_super_admin" ON "public"."profiles" USING "btree" ("role") WHERE ("role" = 'super_admin'::"public"."app_role");
 
 
+
 CREATE INDEX "purchase_bill_product_feed" ON "public"."rubber_bills" USING "btree" ("location_id", "product_type", "client_created_at" DESC, "id") WHERE ("record_status" = 'active'::"public"."record_status");
+
 
 
 CREATE INDEX "purchase_export_product_feed" ON "public"."rubber_exports" USING "btree" ("location_id", "product_type", "created_at" DESC, "id");
 
 
+
 CREATE INDEX "purchase_request_product_feed" ON "public"."rubber_bill_approval_requests" USING "btree" ("location_id", "product_type", "requested_at", "id") WHERE ("request_status" = 'pending'::"text");
+
 
 
 CREATE INDEX "report_batches_latest_active" ON "public"."report_batches" USING "btree" ("location_id", "created_at" DESC, "id" DESC) WHERE ("status" = 'active'::"text");
 
 
+
 CREATE INDEX "report_batches_location_history" ON "public"."report_batches" USING "btree" ("location_id", "created_at" DESC);
+
 
 
 CREATE INDEX "report_items_active_source" ON "public"."report_items" USING "btree" ("entity_type", "entity_id") WHERE ("active" = true);
 
 
+
 CREATE UNIQUE INDEX "report_items_one_active_context" ON "public"."report_items" USING "btree" ("location_id", "entity_type", "entity_id") WHERE ("active" = true);
+
 
 
 CREATE INDEX "rex_payment_cancel_history_cleanup" ON "public"."rubber_export_payment_cancel_requests" USING "btree" ("decided_at", "id") WHERE ("request_status" = ANY (ARRAY['approved'::"text", 'rejected'::"text"]));
 
 
+
 CREATE INDEX "rubber_approval_group_locations_group_idx" ON "public"."rubber_approval_group_locations" USING "btree" ("group_id", "location_id");
+
 
 
 CREATE INDEX "rubber_approver_history_idx" ON "public"."rubber_bill_approval_requests" USING "btree" ("approved_at" DESC, "approved_by_user_id", "id") WHERE ("request_status" = 'approved'::"text");
 
 
+
 CREATE INDEX "rubber_bill_approval_current_work_idx" ON "public"."rubber_bill_approval_requests" USING "btree" ("location_id", "requested_at", "id") WHERE ("request_status" = 'pending'::"text");
+
 
 
 CREATE UNIQUE INDEX "rubber_bill_approval_one_pending_bill" ON "public"."rubber_bill_approval_requests" USING "btree" ("bill_id") WHERE (("request_status" = 'pending'::"text") AND ("bill_id" IS NOT NULL));
 
 
+
 CREATE UNIQUE INDEX "rubber_bill_approval_one_pending_create" ON "public"."rubber_bill_approval_requests" USING "btree" ("client_temp_id") WHERE (("request_status" = 'pending'::"text") AND ("operation" = 'create'::"text"));
+
 
 
 CREATE INDEX "rubber_bill_approval_queue" ON "public"."rubber_bill_approval_requests" USING "btree" ("request_status", "requested_at" DESC);
 
 
+
 CREATE INDEX "rubber_bill_approval_retention_idx" ON "public"."rubber_bill_approval_requests" USING "btree" (COALESCE("approved_at", "requested_at"), "id") WHERE ("request_status" <> 'pending'::"text");
+
 
 
 CREATE INDEX "rubber_bill_items_payable_lookup" ON "public"."rubber_bill_items" USING "btree" ("bill_id", "item_type", "price");
 
 
+
 CREATE INDEX "rubber_bill_ocr_sources_owner_created_idx" ON "public"."rubber_bill_ocr_sources" USING "btree" ("owner_user_id", "created_at" DESC);
+
 
 
 CREATE UNIQUE INDEX "rubber_bill_ocr_sources_pending_hash_unique" ON "public"."rubber_bill_ocr_sources" USING "btree" ("location_id", "image_sha256") WHERE ("state" = ANY (ARRAY['staged'::"text", 'reserved'::"text"]));
 
 
+
 CREATE UNIQUE INDEX "rubber_bills_active_ocr_hash_unique" ON "public"."rubber_bills" USING "btree" ("location_id", "ocr_image_sha256") WHERE (("record_status" = 'active'::"public"."record_status") AND ("input_method" = 'ocr'::"text"));
+
 
 
 CREATE INDEX "rubber_bills_branch_receipt_source_lookup" ON "public"."rubber_bills" USING "btree" ("source_rubber_export_id", "record_status");
 
 
+
 CREATE UNIQUE INDEX "rubber_bills_device_final_number_unique" ON "public"."rubber_bills" USING "btree" ("location_id", "server_bill_no") WHERE ("numbering_metadata" IS NOT NULL);
+
 
 
 CREATE INDEX "rubber_bills_feed_active_idx" ON "public"."rubber_bills" USING "btree" ("location_id", "bill_date" DESC, "id") WHERE (("record_status" = 'active'::"public"."record_status") AND ("net_total" > (0)::numeric));
 
 
+
 CREATE INDEX "rubber_bills_individual_bonus_date" ON "public"."rubber_bills" USING "btree" ("bill_date", "location_id") WHERE (("record_status" = 'active'::"public"."record_status") AND ("source_rubber_export_id" IS NULL) AND ("net_weight" > (0)::numeric));
+
 
 
 CREATE UNIQUE INDEX "rubber_bills_legacy_local_number_unique" ON "public"."rubber_bills" USING "btree" ("location_id", "local_bill_no") WHERE ("numbering_metadata" IS NULL);
 
 
+
 CREATE UNIQUE INDEX "rubber_bills_one_active_branch_receipt" ON "public"."rubber_bills" USING "btree" ("source_rubber_export_id") WHERE (("source_rubber_export_id" IS NOT NULL) AND ("record_status" = 'active'::"public"."record_status"));
+
 
 
 CREATE INDEX "rubber_bills_operational_cursor_idx" ON "public"."rubber_bills" USING "btree" ("location_id", COALESCE("client_created_at", "created_at") DESC, "id" DESC) WHERE ("record_status" = 'active'::"public"."record_status");
 
 
+
 CREATE UNIQUE INDEX "rubber_export_items_one_active_bill" ON "public"."rubber_export_items" USING "btree" ("location_id", "source_bill_id") WHERE ("active" = true);
+
 
 
 CREATE INDEX "rubber_export_items_source_report" ON "public"."rubber_export_items" USING "btree" ("source_report_item_id") WHERE ("active" = true);
 
 
+
 CREATE INDEX "rubber_export_payment_cancel_pending" ON "public"."rubber_export_payment_cancel_requests" USING "btree" ("location_id", "created_at") WHERE ("request_status" = 'pending'::"text");
+
 
 
 CREATE UNIQUE INDEX "rubber_export_payment_one_cancel" ON "public"."rubber_export_payment_cancel_requests" USING "btree" ("export_id") WHERE ("request_status" = 'pending'::"text");
 
 
+
 CREATE INDEX "rubber_export_payment_pending" ON "public"."rubber_export_payments" USING "btree" ("location_id", "pending_at", "export_id") WHERE ("payment_status" = 'pending'::"text");
+
 
 
 CREATE INDEX "rubber_export_weight_adjustments_export_history" ON "public"."rubber_export_weight_adjustments" USING "btree" ("export_id", "adjusted_at" DESC, "id" DESC);
 
 
+
 CREATE INDEX "rubber_exports_draft_digest" ON "public"."rubber_exports" USING "btree" ("location_id") WHERE ("status" = 'draft'::"text");
+
 
 
 CREATE INDEX "rubber_exports_location_history" ON "public"."rubber_exports" USING "btree" ("location_id", "created_at" DESC, "id" DESC);
 
 
+
 CREATE INDEX "rubber_exports_report_candidates" ON "public"."rubber_exports" USING "btree" ("location_id", "verified_at", "id") WHERE (("status" = 'verified'::"text") AND ("expense_destination" = 'branch'::"text") AND ("work_total" > (0)::numeric));
+
 
 
 CREATE UNIQUE INDEX "stock_entry_approval_requests_pending_entry_idx" ON "public"."stock_entry_approval_requests" USING "btree" ("stock_entry_id") WHERE ("request_status" = 'pending'::"text");
 
 
+
 CREATE UNIQUE INDEX "stock_entry_approval_requests_pending_transfer_idx" ON "public"."stock_entry_approval_requests" USING "btree" ("transfer_bill_no") WHERE (("request_status" = 'pending'::"text") AND ("transfer_bill_no" IS NOT NULL) AND ("tx_type" = 'transfer_out'::"text"));
+
 
 
 CREATE INDEX "stock_entry_approval_requests_status_created_idx" ON "public"."stock_entry_approval_requests" USING "btree" ("request_status", "created_at" DESC);
 
 
+
 CREATE INDEX "stock_entry_approval_retention_idx" ON "public"."stock_entry_approval_requests" USING "btree" (COALESCE("decided_at", "updated_at"), "id") WHERE ("request_status" <> 'pending'::"text");
+
 
 
 CREATE INDEX "stock_entry_delete_pending_source_idx" ON "public"."stock_entry_approval_requests" USING "btree" ("location_id", "created_at", "id") WHERE ("request_status" = 'pending'::"text");
 
 
+
 CREATE INDEX "stock_entry_delete_pending_target_idx" ON "public"."stock_entry_approval_requests" USING "btree" ("target_location_id", "created_at", "id") WHERE (("request_status" = 'pending'::"text") AND ("target_location_id" IS NOT NULL));
+
 
 
 CREATE UNIQUE INDEX "stock_product_approval_requests_pending_create_name_idx" ON "public"."stock_product_approval_requests" USING "btree" ("lower"(TRIM(BOTH FROM "product_name"))) WHERE (("request_status" = 'pending'::"text") AND ("request_type" = 'create_product'::"text"));
 
 
+
 CREATE UNIQUE INDEX "stock_product_approval_requests_pending_delete_product_idx" ON "public"."stock_product_approval_requests" USING "btree" ("product_id") WHERE (("request_status" = 'pending'::"text") AND ("request_type" = 'delete_product'::"text"));
+
 
 
 CREATE INDEX "stock_product_approval_requests_status_created_idx" ON "public"."stock_product_approval_requests" USING "btree" ("request_status", "created_at" DESC);
 
 
+
 CREATE INDEX "stock_product_approval_retention_idx" ON "public"."stock_product_approval_requests" USING "btree" (COALESCE("decided_at", "updated_at"), "id") WHERE ("request_status" <> 'pending'::"text");
+
 
 
 CREATE UNIQUE INDEX "time_payroll_active_period_one_open" ON "public"."time_payroll_active_periods" USING "btree" ("profile_id") WHERE ("end_on" IS NULL);
 
 
+
 CREATE UNIQUE INDEX "time_payroll_active_period_one_scheduled" ON "public"."time_payroll_active_periods" USING "btree" ("profile_id") WHERE ("scheduled_action" IS NOT NULL);
+
 
 
 CREATE INDEX "time_payroll_active_period_profile_dates" ON "public"."time_payroll_active_periods" USING "btree" ("profile_id", "start_on", "end_on");
 
 
+
 CREATE INDEX "time_payroll_attendance_exception_month" ON "public"."time_payroll_attendance_exceptions" USING "btree" ("profile_id", "work_date");
+
 
 
 CREATE UNIQUE INDEX "time_segments_one_active_per_profile" ON "public"."time_segments" USING "btree" ("profile_id") WHERE ("end_time" IS NULL);
 
 
+
 CREATE INDEX "time_tracking_audit_logs_retention_idx" ON "public"."time_tracking_audit_logs" USING "btree" ("created_at", "id");
+
 
 
 CREATE INDEX "time_tracking_resume_schedules_due" ON "public"."time_tracking_resume_schedules" USING "btree" ("resume_at");
 
 
+
 CREATE UNIQUE INDEX "transport_staff_bank_accounts_one_primary" ON "public"."transport_staff_bank_accounts" USING "btree" ("staff_id") WHERE ("is_primary" = true);
+
 
 
 CREATE UNIQUE INDEX "user_locations_one_primary_per_user" ON "public"."user_locations" USING "btree" ("user_id") WHERE ("is_primary" = true);
 
 
+
 CREATE OR REPLACE TRIGGER "broadcast_purchase_queue_change" AFTER INSERT OR UPDATE ON "private"."rubber_queue_jobs" FOR EACH ROW EXECUTE FUNCTION "private"."broadcast_purchase_queue_change"();
+
 
 
 CREATE OR REPLACE TRIGGER "stamp_rubber_command_resolution" BEFORE INSERT OR UPDATE ON "private"."rubber_command_receipts" FOR EACH ROW EXECUTE FUNCTION "private"."stamp_rubber_command_resolution"();
 
 
+
 CREATE OR REPLACE TRIGGER "aa_branch_bonus_history_lock" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."lock_branch_bonus_history_change"();
+
 
 
 CREATE OR REPLACE TRIGGER "archive_terminal_approval_request" BEFORE DELETE ON "public"."income_expense_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."archive_terminal_approval_request"();
 
 
+
 CREATE OR REPLACE TRIGGER "archive_terminal_approval_request" BEFORE DELETE ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."archive_terminal_approval_request"();
+
 
 
 CREATE OR REPLACE TRIGGER "archive_terminal_approval_request" BEFORE DELETE ON "public"."stock_entry_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."archive_terminal_approval_request"();
 
 
+
 CREATE OR REPLACE TRIGGER "archive_terminal_approval_request" BEFORE DELETE ON "public"."stock_product_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."archive_terminal_approval_request"();
+
 
 
 CREATE OR REPLACE TRIGGER "assign_rubber_bill_formula_version" BEFORE INSERT OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."assign_rubber_bill_formula_version"();
 
 
+
 CREATE OR REPLACE TRIGGER "assign_rubber_bill_item_sequence" BEFORE INSERT ON "public"."rubber_bill_items" FOR EACH ROW EXECUTE FUNCTION "private"."assign_rubber_bill_item_sequence"();
+
 
 
 CREATE CONSTRAINT TRIGGER "branch_bonus_history_guard" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "private"."guard_branch_bonus_history"();
 
 
+
 CREATE CONSTRAINT TRIGGER "branch_bonus_history_guard" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_exports" DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "private"."guard_branch_bonus_history"();
+
 
 
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."cash_counts" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
 
 
+
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."financial_transactions" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
+
 
 
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."income_expense" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
 
 
+
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."money_transfer_slips" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
+
 
 
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."money_transfers" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
 
 
+
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."payroll_slips" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
+
 
 
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."rubber_bill_items" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
 
 
+
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."rubber_bills" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
+
 
 
 CREATE OR REPLACE TRIGGER "branch_bonus_truncate" BEFORE TRUNCATE ON "public"."rubber_exports" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_branch_bonus_truncate"();
 
 
+
 CREATE OR REPLACE TRIGGER "capture_currency" BEFORE INSERT ON "public"."cash_count_sessions" FOR EACH ROW EXECUTE FUNCTION "private"."capture_cash_count_currency"();
+
 
 
 CREATE OR REPLACE TRIGGER "capture_currency" BEFORE INSERT ON "public"."cash_counts" FOR EACH ROW EXECUTE FUNCTION "private"."capture_cash_count_currency"();
 
 
+
 CREATE OR REPLACE TRIGGER "capture_locked_purchase_request" BEFORE INSERT OR UPDATE ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."capture_locked_purchase_request"();
+
 
 
 CREATE OR REPLACE TRIGGER "capture_time_payroll_employment_boundary" AFTER INSERT ON "public"."time_tracking_audit_logs" FOR EACH ROW EXECUTE FUNCTION "private"."capture_time_payroll_employment_boundary"();
 
 
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
 
 
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
 
 
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfer_cash_details" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
 
 
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfer_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
 
 
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfer_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
 
 
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
 
 
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
 
 
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
 
 
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
 
 
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_export_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
 
 
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_export_payment_cancel_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
 
 
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_export_payments" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
 
 
+
 CREATE OR REPLACE TRIGGER "cash_count_movement_guard" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cash_count_movement"();
+
 
 
 CREATE OR REPLACE TRIGGER "clear_cash_count_unlock_after_submit" AFTER UPDATE OF "status" ON "public"."cash_count_sessions" FOR EACH ROW WHEN ((("new"."status" = 'submitted'::"text") AND ("old"."status" IS DISTINCT FROM "new"."status"))) EXECUTE FUNCTION "private"."clear_cash_count_unlock_on_submit"();
 
 
+
 CREATE OR REPLACE TRIGGER "clear_weight_evidence_completion_on_bill_change" BEFORE UPDATE OF "revision_no", "record_status" ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."clear_weight_evidence_completion_on_bill_change"();
+
 
 
 CREATE OR REPLACE TRIGGER "currency_payment" BEFORE INSERT OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."apply_currency_payment"();
 
 
+
 CREATE OR REPLACE TRIGGER "currency_payment" BEFORE INSERT OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."apply_currency_payment"();
+
 
 
 CREATE OR REPLACE TRIGGER "dashboard_dirty_financial_transactions" AFTER INSERT OR DELETE OR UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_location_columns"('expense_location_id');
 
 
+
 CREATE OR REPLACE TRIGGER "dashboard_dirty_income_expense" AFTER INSERT OR DELETE OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_location_columns"('location_id');
+
 
 
 CREATE OR REPLACE TRIGGER "dashboard_dirty_money_transfer_cash_details" AFTER INSERT OR DELETE OR UPDATE ON "public"."money_transfer_cash_details" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_money_transfer_dependents"();
 
 
+
 CREATE OR REPLACE TRIGGER "dashboard_dirty_money_transfer_items" AFTER INSERT OR DELETE OR UPDATE ON "public"."money_transfer_items" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_money_transfer_dependents"();
+
 
 
 CREATE OR REPLACE TRIGGER "dashboard_dirty_money_transfers" AFTER INSERT OR DELETE OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_location_columns"('location_id', 'target_location_id');
 
 
+
 CREATE OR REPLACE TRIGGER "dashboard_dirty_payroll_slips" AFTER INSERT OR DELETE OR UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_location_columns"('expense_location_id');
+
 
 
 CREATE OR REPLACE TRIGGER "dashboard_dirty_rubber_bill_items" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_items" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_rubber_bill_items"();
 
 
+
 CREATE OR REPLACE TRIGGER "dashboard_dirty_rubber_bills" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_location_columns"('location_id');
+
 
 
 CREATE OR REPLACE TRIGGER "dashboard_dirty_rubber_exports" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_location_columns"('location_id');
 
 
+
 CREATE OR REPLACE TRIGGER "dashboard_dirty_stock_entries" AFTER INSERT OR DELETE OR UPDATE ON "public"."stock_entries" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_dirty_location_columns"('location_id');
+
 
 
 CREATE OR REPLACE TRIGGER "dashboard_dirty_stock_products" AFTER INSERT OR DELETE OR UPDATE ON "public"."stock_products" FOR EACH STATEMENT EXECUTE FUNCTION "private"."dashboard_dirty_all_active_locations"();
 
 
+
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_cash_details" AFTER INSERT OR DELETE OR UPDATE ON "public"."money_transfer_cash_details" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
+
 
 
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_income_expense" AFTER INSERT OR DELETE OR UPDATE ON "public"."income_expense" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
 
 
+
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_income_sale_lines" AFTER INSERT OR DELETE OR UPDATE ON "public"."income_expense_sale_lines" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
+
 
 
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_money_transfers" AFTER INSERT OR DELETE OR UPDATE ON "public"."money_transfers" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
 
 
+
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_payroll" AFTER INSERT OR DELETE OR UPDATE ON "public"."payroll_slips" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
+
 
 
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_rubber_bill_items" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_items" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
 
 
+
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_rubber_bills" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
+
 
 
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_rubber_exports" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_exports" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
 
 
+
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_withdrawal_delete" AFTER DELETE ON "public"."financial_transactions" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((("old"."type")::"text" = 'WITHDRAWAL'::"text")) EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
+
 
 
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_withdrawal_insert" AFTER INSERT ON "public"."financial_transactions" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((("new"."type")::"text" = 'WITHDRAWAL'::"text")) EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
 
 
+
 CREATE CONSTRAINT TRIGGER "dashboard_money_event_withdrawal_update" AFTER UPDATE ON "public"."financial_transactions" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((("old"."type")::"text" = 'WITHDRAWAL'::"text") OR (("new"."type")::"text" = 'WITHDRAWAL'::"text"))) EXECUTE FUNCTION "private"."capture_dashboard_money_source"();
+
 
 
 CREATE OR REPLACE TRIGGER "dashboard_seed_locations" AFTER INSERT OR UPDATE OF "is_active" ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."dashboard_seed_active_location"();
 
 
+
 CREATE OR REPLACE TRIGGER "default_first_user_location_primary" BEFORE INSERT ON "public"."user_locations" FOR EACH ROW EXECUTE FUNCTION "private"."default_first_user_location_primary"();
+
 
 
 CREATE OR REPLACE TRIGGER "deleted_purchase_product" BEFORE INSERT ON "public"."document_deletion_audits" FOR EACH ROW EXECUTE FUNCTION "private"."assign_deleted_purchase_product"();
 
 
+
 CREATE OR REPLACE TRIGGER "enforce_atomic_money_transfer_delete" BEFORE UPDATE OF "record_status" ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."require_atomic_money_transfer_delete"();
+
 
 
 CREATE CONSTRAINT TRIGGER "enforce_cash_alert_group_not_empty" AFTER INSERT OR DELETE OR UPDATE ON "public"."cash_alert_group_locations" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."assert_cash_alert_group_not_empty"();
 
 
+
 CREATE CONSTRAINT TRIGGER "enforce_cash_alert_group_row_not_empty" AFTER INSERT OR UPDATE ON "public"."cash_alert_groups" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."assert_cash_alert_group_row_not_empty"();
+
 
 
 CREATE OR REPLACE TRIGGER "enforce_financial_transaction_expense_relation" BEFORE UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."enforce_time_tracking_expense_relation"();
 
 
+
 CREATE OR REPLACE TRIGGER "enforce_payroll_slip_expense_relation" BEFORE UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."enforce_time_tracking_expense_relation"();
+
 
 
 CREATE CONSTRAINT TRIGGER "enforce_rubber_approval_group_not_empty" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_approval_group_locations" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."assert_rubber_approval_group_not_empty"();
 
 
+
 CREATE CONSTRAINT TRIGGER "enforce_rubber_approval_group_row_not_empty" AFTER INSERT OR UPDATE ON "public"."rubber_approval_groups" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."assert_rubber_approval_group_row_not_empty"();
+
 
 
 CREATE CONSTRAINT TRIGGER "enforce_rubber_weight_alert_group_not_empty" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_weight_alert_group_locations" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."assert_rubber_weight_alert_group_not_empty"();
 
 
+
 CREATE CONSTRAINT TRIGGER "enforce_rubber_weight_alert_group_row_not_empty" AFTER INSERT OR UPDATE ON "public"."rubber_weight_alert_groups" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."assert_rubber_weight_alert_group_row_not_empty"();
+
 
 
 CREATE OR REPLACE TRIGGER "enforce_stock_product_approval_business_access" BEFORE INSERT OR UPDATE ON "public"."stock_product_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."enforce_business_module_write"();
 
 
+
 CREATE CONSTRAINT TRIGGER "enforce_user_primary_location" AFTER INSERT OR DELETE OR UPDATE ON "public"."user_locations" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."enforce_user_primary_location"();
+
 
 
 CREATE OR REPLACE TRIGGER "export_vehicle_weigh_reservation_complete_guard" BEFORE INSERT OR UPDATE OF "wex_id" ON "public"."export_vehicle_weigh_bill_reservations" FOR EACH ROW EXECUTE FUNCTION "private"."enforce_complete_wex_before_reservation"();
 
 
+
 CREATE OR REPLACE TRIGGER "financial_history_creator" BEFORE INSERT OR UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."capture_financial_history_creator"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_approved_rubber_bill_request_history" BEFORE DELETE OR UPDATE ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_approved_rubber_bill_request_history"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_branch_receipt_bill" BEFORE UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."guard_branch_receipt_bill"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_cancelled_purchase_slip" BEFORE DELETE OR UPDATE ON "public"."money_transfer_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cancelled_purchase_payment"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_cancelled_purchase_transfer" BEFORE DELETE OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_cancelled_purchase_payment"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_fsc_coupon_fields" BEFORE INSERT OR UPDATE ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_fsc_coupon_fields"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_kip_transfer_source" BEFORE INSERT OR UPDATE OF "source_type", "source_id" ON "public"."money_transfer_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_kip_transfer_source"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_payment_bundle_slip" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfer_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_payment_bundle_slip"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_payment_bundle_transfer" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_payment_bundle_transfer"();
+
+
+
+CREATE OR REPLACE TRIGGER "guard_payroll_currency" BEFORE UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."guard_payroll_currency"();
+
+
+
+CREATE OR REPLACE TRIGGER "guard_payroll_currency" BEFORE UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_payroll_currency"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_pending_cash_transfer_delete_request" BEFORE INSERT OR UPDATE OF "request_status" ON "public"."cash_transfer_delete_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_pending_work_request"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_pending_income_expense_request" BEFORE INSERT OR UPDATE OF "request_status" ON "public"."income_expense_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_pending_work_request"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_pending_stock_entry_delete_request" BEFORE INSERT OR UPDATE OF "request_status" ON "public"."stock_entry_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_pending_work_request"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_purchase_cash_returned" BEFORE INSERT OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_cash_returned"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_purchase_fsc" BEFORE INSERT OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_fsc"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_purchase_settlement" BEFORE DELETE OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_settlement"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_purchase_ui_fields" BEFORE INSERT OR UPDATE ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_ui_fields"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_received_rubber_export_delete" BEFORE UPDATE OF "status" ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_received_rubber_export_delete"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_rex_payment_source" BEFORE DELETE OR UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_rex_payment_source"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_rubber_export_state" BEFORE UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_rubber_export_state"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_rubber_export_work_transfer" BEFORE INSERT OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_rubber_export_work_transfer"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_time_payroll_payment_source" BEFORE UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."guard_time_payroll_payment_source"();
+
 
 
 CREATE OR REPLACE TRIGGER "guard_time_payroll_payment_source" BEFORE UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_time_payroll_payment_source"();
 
 
+
 CREATE OR REPLACE TRIGGER "guard_time_payroll_transfer" BEFORE INSERT OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_time_payroll_transfer"();
+
 
 
 CREATE OR REPLACE TRIGGER "handle_updated_at" BEFORE UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "extensions"."moddatetime"('updated_at');
 
 
+
 CREATE OR REPLACE TRIGGER "handle_updated_at" BEFORE UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "extensions"."moddatetime"('updated_at');
+
 
 
 CREATE OR REPLACE TRIGGER "handle_updated_at" BEFORE UPDATE ON "public"."time_segments" FOR EACH ROW EXECUTE FUNCTION "extensions"."moddatetime"('updated_at');
 
 
+
 CREATE OR REPLACE TRIGGER "income_background_approval_outcome" AFTER UPDATE OF "request_status" ON "public"."income_expense_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."capture_income_background_approval_outcome"();
+
 
 
 CREATE OR REPLACE TRIGGER "income_create_approval_outcome" AFTER UPDATE OF "request_status" ON "public"."income_expense_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."capture_income_create_approval_outcome"();
 
 
+
 CREATE OR REPLACE TRIGGER "income_expense_approval_keywords_updated_at" BEFORE UPDATE ON "public"."income_expense_approval_keywords" FOR EACH ROW EXECUTE FUNCTION "private"."stamp_income_expense_keyword_disable"();
+
 
 
 CREATE OR REPLACE TRIGGER "income_expense_approval_settings_updated_at" BEFORE UPDATE ON "public"."income_expense_approval_settings" FOR EACH ROW EXECUTE FUNCTION "extensions"."moddatetime"('updated_at');
 
 
+
 CREATE OR REPLACE TRIGGER "income_expense_lock_location" BEFORE UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "public"."prevent_location_change"();
+
 
 
 CREATE OR REPLACE TRIGGER "income_expense_number_identity" BEFORE INSERT OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."preserve_income_expense_number"();
 
 
+
 CREATE CONSTRAINT TRIGGER "individual_bonus_history_guard" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_bills" DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "private"."guard_individual_bonus_history"();
+
 
 
 CREATE CONSTRAINT TRIGGER "individual_bonus_history_guard" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_exports" DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "private"."guard_individual_bonus_history"();
 
 
+
 CREATE OR REPLACE TRIGGER "individual_bonus_truncate" BEFORE TRUNCATE ON "public"."rubber_bills" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_individual_bonus_truncate"();
+
 
 
 CREATE OR REPLACE TRIGGER "individual_bonus_truncate" BEFORE TRUNCATE ON "public"."rubber_exports" FOR EACH STATEMENT EXECUTE FUNCTION "private"."guard_individual_bonus_truncate"();
 
 
+
 CREATE OR REPLACE TRIGGER "locations_code_immutable" BEFORE UPDATE OF "code" ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."prevent_location_code_change"();
+
 
 
 CREATE OR REPLACE TRIGGER "money_history_creator" BEFORE INSERT ON "public"."dashboard_money_events" FOR EACH ROW EXECUTE FUNCTION "private"."capture_money_history_creator"();
 
 
+
 CREATE OR REPLACE TRIGGER "money_transfer_items_sync_source_fks" BEFORE INSERT OR UPDATE OF "source_type", "source_id", "rubber_bill_id" ON "public"."money_transfer_items" FOR EACH ROW EXECUTE FUNCTION "public"."sync_money_transfer_item_source_fks"();
+
 
 
 CREATE OR REPLACE TRIGGER "payroll_history_creator_name" BEFORE INSERT OR UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."capture_payroll_history_creator_name"();
 
 
+
 CREATE OR REPLACE TRIGGER "pending_rubber_bill_blocks_money_transfer" BEFORE INSERT OR UPDATE ON "public"."money_transfer_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_pending_rubber_bill_relation"();
+
 
 
 CREATE OR REPLACE TRIGGER "pending_rubber_bill_blocks_report" BEFORE INSERT OR UPDATE ON "public"."report_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_pending_rubber_bill_relation"();
 
 
+
 CREATE OR REPLACE TRIGGER "prepare_payroll_slip_adjustment_snapshot" BEFORE INSERT ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."prepare_payroll_slip_adjustment_snapshot"();
+
 
 
 CREATE OR REPLACE TRIGGER "prepare_payroll_slip_outstanding_snapshot" BEFORE INSERT ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."prepare_payroll_slip_outstanding_snapshot"();
 
 
+
 CREATE OR REPLACE TRIGGER "prepare_payroll_slip_source_snapshot" BEFORE INSERT ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."prepare_payroll_slip_source_snapshot"();
+
 
 
 CREATE OR REPLACE TRIGGER "prevent_approved_adjustment_delete" BEFORE DELETE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."prevent_approved_adjustment_delete"();
 
 
+
 CREATE OR REPLACE TRIGGER "prevent_hard_delete_of_linked_financial_transaction" BEFORE DELETE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."prevent_hard_delete_of_linked_time_tracking_source"();
+
 
 
 CREATE OR REPLACE TRIGGER "prevent_hard_delete_of_linked_payroll_slip" BEFORE DELETE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."prevent_hard_delete_of_linked_time_tracking_source"();
 
 
+
 CREATE OR REPLACE TRIGGER "purchase_global_controls_after" AFTER UPDATE ON "public"."rubber_bill_approval_settings" FOR EACH ROW EXECUTE FUNCTION "private"."propagate_purchase_global_controls"();
+
 
 
 CREATE OR REPLACE TRIGGER "purchase_global_controls_before" BEFORE INSERT OR UPDATE ON "public"."rubber_bill_approval_settings" FOR EACH ROW EXECUTE FUNCTION "private"."sync_purchase_global_controls"();
 
 
+
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."export_vehicle_weigh_bill_reservations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_wex_purchase_product"();
+
 
 
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."export_vehicle_weigh_bills" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
 
 
+
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_approval_group_locations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
+
 
 
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_approval_groups" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
 
 
+
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
+
 
 
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
 
 
+
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_export_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
+
 
 
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
 
 
+
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_weight_alert_group_locations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
+
 
 
 CREATE OR REPLACE TRIGGER "purchase_product_guard" BEFORE INSERT OR UPDATE ON "public"."rubber_weight_alert_groups" FOR EACH ROW EXECUTE FUNCTION "private"."guard_purchase_product"();
 
 
+
 CREATE OR REPLACE TRIGGER "reject_expired_approval_request_replay" BEFORE INSERT ON "public"."income_expense_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."reject_expired_approval_request_replay"();
+
 
 
 CREATE OR REPLACE TRIGGER "reject_expired_approval_request_replay" BEFORE INSERT ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."reject_expired_approval_request_replay"();
 
 
+
 CREATE OR REPLACE TRIGGER "reject_expired_approval_request_replay" BEFORE INSERT ON "public"."stock_entry_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."reject_expired_approval_request_replay"();
+
 
 
 CREATE OR REPLACE TRIGGER "reject_expired_approval_request_replay" BEFORE INSERT ON "public"."stock_product_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."reject_expired_approval_request_replay"();
 
 
+
 CREATE OR REPLACE TRIGGER "reject_future_money_transfer_slip" BEFORE INSERT OR UPDATE OF "transaction_date" ON "public"."money_transfer_slips" FOR EACH ROW EXECUTE FUNCTION "private"."reject_future_money_transfer_slip"();
+
 
 
 CREATE OR REPLACE TRIGGER "report_lock_financial_transactions" BEFORE DELETE OR UPDATE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_entity"('financial_transaction');
 
 
+
 CREATE OR REPLACE TRIGGER "report_lock_income_expense" BEFORE DELETE OR UPDATE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_entity"('income_expense');
+
 
 
 CREATE OR REPLACE TRIGGER "report_lock_money_transfer_cash_details" BEFORE DELETE OR UPDATE ON "public"."money_transfer_cash_details" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_cash_details"();
 
 
+
 CREATE OR REPLACE TRIGGER "report_lock_money_transfer_items" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfer_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_transfer_item"();
+
 
 
 CREATE OR REPLACE TRIGGER "report_lock_money_transfer_slips" BEFORE INSERT OR DELETE OR UPDATE ON "public"."money_transfer_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_transfer_child"();
 
 
+
 CREATE OR REPLACE TRIGGER "report_lock_money_transfers" BEFORE DELETE OR UPDATE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_money_transfer"();
+
 
 
 CREATE OR REPLACE TRIGGER "report_lock_payroll_slips" BEFORE DELETE OR UPDATE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_entity"('payroll_slip');
 
 
+
 CREATE OR REPLACE TRIGGER "report_lock_rubber_bill_items" BEFORE INSERT OR DELETE OR UPDATE ON "public"."rubber_bill_items" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_rubber_item"();
+
 
 
 CREATE OR REPLACE TRIGGER "report_lock_rubber_bills" BEFORE DELETE OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_entity"('rubber_bill');
 
 
+
 CREATE OR REPLACE TRIGGER "report_lock_rubber_exports" BEFORE DELETE OR UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_entity"('rubber_export');
+
 
 
 CREATE OR REPLACE TRIGGER "report_lock_stock_entries" BEFORE DELETE OR UPDATE ON "public"."stock_entries" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_entity"('acid_stock_entry');
 
 
+
 CREATE OR REPLACE TRIGGER "report_lock_time_segments" BEFORE DELETE OR UPDATE ON "public"."time_segments" FOR EACH ROW EXECUTE FUNCTION "private"."guard_reported_entity"('time_segment');
+
 
 
 CREATE OR REPLACE TRIGGER "reset_rex_payment_draft" AFTER UPDATE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."reset_rex_payment_draft"();
 
 
+
 CREATE OR REPLACE TRIGGER "revoke_browser_on_manager_promotion" AFTER UPDATE OF "role", "can_access_super_admin_features" ON "public"."profiles" FOR EACH ROW EXECUTE FUNCTION "private"."revoke_browser_on_manager_promotion"();
+
 
 
 CREATE CONSTRAINT TRIGGER "rex_payment_reconcile" AFTER INSERT OR DELETE OR UPDATE ON "public"."rubber_export_payments" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "private"."reconcile_rubber_export_payment"();
 
 
+
 CREATE OR REPLACE TRIGGER "rubber_bill_number_identity" BEFORE INSERT OR UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."preserve_rubber_bill_number"();
+
 
 
 CREATE OR REPLACE TRIGGER "rubber_bill_ocr_sources_enforce_update" BEFORE UPDATE ON "public"."rubber_bill_ocr_sources" FOR EACH ROW EXECUTE FUNCTION "private"."enforce_rubber_bill_ocr_source_update"();
 
 
+
 CREATE OR REPLACE TRIGGER "rubber_bills_lock_location" BEFORE UPDATE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "public"."prevent_location_change"();
+
 
 
 CREATE OR REPLACE TRIGGER "validate_currency_approval_payload" BEFORE INSERT ON "public"."income_expense_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."validate_currency_approval_payload"();
 
 
+
 CREATE OR REPLACE TRIGGER "validate_currency_approval_payload" BEFORE INSERT ON "public"."rubber_bill_approval_requests" FOR EACH ROW EXECUTE FUNCTION "private"."validate_currency_approval_payload"();
+
 
 
 CREATE OR REPLACE TRIGGER "wake_purchase_after_cash_session" AFTER UPDATE OF "status" ON "public"."cash_count_sessions" FOR EACH ROW WHEN ((("old"."status" = 'active'::"text") AND ("new"."status" <> 'active'::"text"))) EXECUTE FUNCTION "private"."wake_cash_paused_purchase_jobs"();
 
 
+
 CREATE OR REPLACE TRIGGER "wake_purchase_after_cash_unlock" AFTER UPDATE OF "unlocked_until" ON "public"."cash_count_alert_members" FOR EACH ROW WHEN ((("new"."unlocked_until" IS DISTINCT FROM "old"."unlocked_until") AND ("new"."unlocked_until" IS NOT NULL))) EXECUTE FUNCTION "private"."wake_cash_paused_purchase_jobs"();
+
 
 
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."cash_counts" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
 
 
+
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."financial_transactions" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
+
 
 
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."income_expense" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
 
 
+
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."money_transfer_slips" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
+
 
 
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."money_transfers" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
 
 
+
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."payroll_slips" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
+
 
 
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."rubber_bill_items" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
 
 
+
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."rubber_bills" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
 
 
+
 CREATE OR REPLACE TRIGGER "z_branch_bonus_source_loss" BEFORE DELETE ON "public"."rubber_exports" FOR EACH ROW EXECUTE FUNCTION "private"."capture_branch_bonus_source_loss"();
+
 
 
 ALTER TABLE ONLY "private"."bill_issuer_device_heads"
     ADD CONSTRAINT "bill_issuer_device_heads_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "private"."bill_issuer_devices"("id");
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_exports"
     ADD CONSTRAINT "branch_bonus_exports_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."branch_bonuses"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "private"."branch_bonus_observations"
     ADD CONSTRAINT "branch_bonus_observations_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."branch_bonuses"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_observations"
     ADD CONSTRAINT "branch_bonus_observations_origin_bonus_id_fkey" FOREIGN KEY ("origin_bonus_id") REFERENCES "public"."branch_bonuses"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "private"."branch_bonus_request_receipts"
     ADD CONSTRAINT "branch_bonus_request_receipts_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."branch_bonuses"("id") ON DELETE SET NULL;
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_source_gaps"
     ADD CONSTRAINT "branch_bonus_source_gaps_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "private"."branch_bonus_sources"
     ADD CONSTRAINT "branch_bonus_sources_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."branch_bonuses"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "private"."branch_bonus_sources"
     ADD CONSTRAINT "branch_bonus_sources_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "private"."branch_bonus_sources"
     ADD CONSTRAINT "branch_bonus_sources_origin_bonus_id_fkey" FOREIGN KEY ("origin_bonus_id") REFERENCES "public"."branch_bonuses"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "private"."browser_approvals"
     ADD CONSTRAINT "browser_approvals_approved_by_fkey" FOREIGN KEY ("approved_by") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
+
 
 
 ALTER TABLE ONLY "private"."browser_approvals"
     ADD CONSTRAINT "browser_approvals_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "private"."browser_session_approvals"
     ADD CONSTRAINT "browser_session_approvals_browser_id_fkey" FOREIGN KEY ("browser_id") REFERENCES "private"."browser_approvals"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "private"."browser_session_approvals"
     ADD CONSTRAINT "browser_session_approvals_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "auth"."sessions"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "private"."document_number_counters"
     ADD CONSTRAINT "document_number_counters_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
-
-ALTER TABLE ONLY "private"."individual_bonus_days"
-    ADD CONSTRAINT "individual_bonus_days_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."individual_bonus_days"
-    ADD CONSTRAINT "individual_bonus_days_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "private"."individual_bonus_days"
-    ADD CONSTRAINT "individual_bonus_days_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "private"."individual_bonus_exports"
-    ADD CONSTRAINT "individual_bonus_exports_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."individual_bonus_receipts"
-    ADD CONSTRAINT "individual_bonus_receipts_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE SET NULL;
-
-
-ALTER TABLE ONLY "private"."kip_rate_history"
-    ADD CONSTRAINT "kip_rate_history_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "private"."kip_rate_history"
-    ADD CONSTRAINT "kip_rate_history_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_cancel_transfers"
-    ADD CONSTRAINT "purchase_cancel_transfers_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_cancel_transfers"
-    ADD CONSTRAINT "purchase_cancel_transfers_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_cancellations"
-    ADD CONSTRAINT "purchase_cancellations_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_cancellations"
-    ADD CONSTRAINT "purchase_cancellations_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_cash_baselines"
-    ADD CONSTRAINT "purchase_cash_baselines_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_correction_results"
-    ADD CONSTRAINT "purchase_correction_results_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_correction_settlements"
-    ADD CONSTRAINT "purchase_correction_settlements_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_correction_settlements"
-    ADD CONSTRAINT "purchase_correction_settlements_income_expense_id_fkey" FOREIGN KEY ("income_expense_id") REFERENCES "public"."income_expense"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
-    ADD CONSTRAINT "purchase_transfer_report_evidence_report_id_fkey" FOREIGN KEY ("report_id") REFERENCES "public"."report_batches"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
-    ADD CONSTRAINT "purchase_transfer_report_evidence_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_transfer_supplements"
-    ADD CONSTRAINT "purchase_transfer_supplements_slip_id_fkey" FOREIGN KEY ("slip_id") REFERENCES "public"."money_transfer_slips"("id");
-
-
-ALTER TABLE ONLY "private"."purchase_transfer_supplements"
-    ADD CONSTRAINT "purchase_transfer_supplements_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
-
-
-ALTER TABLE ONLY "private"."rubber_bill_issuer_heads"
-    ADD CONSTRAINT "rubber_bill_issuer_heads_issuer_id_fkey" FOREIGN KEY ("issuer_id") REFERENCES "private"."rubber_bill_issuers"("id");
-
-
-ALTER TABLE ONLY "private"."rubber_bill_issuers"
-    ADD CONSTRAINT "rubber_bill_issuers_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "private"."bill_issuer_devices"("id");
-
-
-ALTER TABLE ONLY "private"."rubber_command_contexts"
-    ADD CONSTRAINT "rubber_command_contexts_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."rubber_command_receipts"
-    ADD CONSTRAINT "rubber_command_receipts_location_id_client_temp_id_fkey" FOREIGN KEY ("location_id", "client_temp_id") REFERENCES "private"."rubber_command_contexts"("location_id", "client_temp_id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."rubber_queue_execution"
-    ADD CONSTRAINT "rubber_queue_execution_command_id_fkey" FOREIGN KEY ("command_id") REFERENCES "private"."rubber_queue_jobs"("command_id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."rubber_queue_heads"
-    ADD CONSTRAINT "rubber_queue_heads_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."rubber_queue_jobs"
-    ADD CONSTRAINT "rubber_queue_jobs_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."sms_account_security"
-    ADD CONSTRAINT "sms_account_security_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."sms_login_challenges"
-    ADD CONSTRAINT "sms_login_challenges_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "private"."time_payroll_employment_boundaries"
-    ADD CONSTRAINT "time_payroll_employment_boundaries_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."stock_products"
-    ADD CONSTRAINT "acid_products_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."stock_entries"
-    ADD CONSTRAINT "acid_stock_entries_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."stock_entries"
-    ADD CONSTRAINT "acid_stock_entries_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."stock_entries"
-    ADD CONSTRAINT "acid_stock_entries_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "public"."stock_products"("id");
-
-
-ALTER TABLE ONLY "public"."admin_account_audit_logs"
-    ADD CONSTRAINT "admin_account_audit_logs_actor_user_id_fkey" FOREIGN KEY ("actor_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."admin_account_audit_logs"
-    ADD CONSTRAINT "admin_account_audit_logs_target_user_id_fkey" FOREIGN KEY ("target_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."branch_bonuses"
-    ADD CONSTRAINT "branch_bonuses_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
-    ADD CONSTRAINT "branch_transfer_delete_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
-    ADD CONSTRAINT "branch_transfer_delete_requests_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
-    ADD CONSTRAINT "branch_transfer_delete_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
-    ADD CONSTRAINT "branch_transfer_delete_requests_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id") ON DELETE SET NULL;
-
-
-ALTER TABLE ONLY "public"."business_cache_settings"
-    ADD CONSTRAINT "business_cache_settings_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_alert_group_locations"
-    ADD CONSTRAINT "cash_alert_group_locations_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "public"."cash_alert_groups"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."cash_alert_group_locations"
-    ADD CONSTRAINT "cash_alert_group_locations_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."cash_alert_groups"
-    ADD CONSTRAINT "cash_alert_groups_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_count_alert_members"
-    ADD CONSTRAINT "cash_count_alert_members_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "public"."cash_count_alert_groups"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."cash_count_alert_members"
-    ADD CONSTRAINT "cash_count_alert_members_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."cash_count_alert_members"
-    ADD CONSTRAINT "cash_count_alert_members_unlocked_by_user_id_fkey" FOREIGN KEY ("unlocked_by_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
-
-
-ALTER TABLE ONLY "public"."cash_count_bank_evidence"
-    ADD CONSTRAINT "cash_count_bank_evidence_count_id_fkey" FOREIGN KEY ("count_id") REFERENCES "public"."cash_counts"("id");
-
-
-ALTER TABLE ONLY "public"."cash_count_bank_evidence"
-    ADD CONSTRAINT "cash_count_bank_evidence_owner_user_id_fkey" FOREIGN KEY ("owner_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_count_bank_evidence"
-    ADD CONSTRAINT "cash_count_bank_evidence_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "public"."cash_count_sessions"("id");
-
-
-ALTER TABLE ONLY "public"."cash_count_sessions"
-    ADD CONSTRAINT "cash_count_sessions_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."cash_count_sessions"
-    ADD CONSTRAINT "cash_count_sessions_started_by_user_id_fkey" FOREIGN KEY ("started_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_counts"
-    ADD CONSTRAINT "cash_counts_checked_by_user_id_fkey" FOREIGN KEY ("checked_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_counts"
-    ADD CONSTRAINT "cash_counts_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_counts"
-    ADD CONSTRAINT "cash_counts_deleted_by_user_id_fkey" FOREIGN KEY ("deleted_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_counts"
-    ADD CONSTRAINT "cash_counts_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."cash_counts"
-    ADD CONSTRAINT "cash_counts_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "public"."cash_count_sessions"("id");
-
-
-ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
-    ADD CONSTRAINT "cash_transfer_delete_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
-    ADD CONSTRAINT "cash_transfer_delete_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
-    ADD CONSTRAINT "cash_transfer_delete_requests_source_location_id_fkey" FOREIGN KEY ("source_location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
-    ADD CONSTRAINT "cash_transfer_delete_requests_target_location_id_fkey" FOREIGN KEY ("target_location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
-    ADD CONSTRAINT "cash_transfer_delete_requests_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id") ON DELETE SET NULL;
-
-
-ALTER TABLE ONLY "public"."customer_bank_accounts"
-    ADD CONSTRAINT "customer_bank_accounts_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."customer_contacts"
-    ADD CONSTRAINT "customer_contacts_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."customer_farms"
-    ADD CONSTRAINT "customer_farms_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."customers"
-    ADD CONSTRAINT "customers_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."customers"
-    ADD CONSTRAINT "customers_default_location_id_fkey" FOREIGN KEY ("default_location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."customers"
-    ADD CONSTRAINT "customers_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."dashboard_alert_thresholds"
-    ADD CONSTRAINT "dashboard_alert_thresholds_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."dashboard_alert_thresholds"
-    ADD CONSTRAINT "dashboard_alert_thresholds_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."dashboard_branch_snapshots"
-    ADD CONSTRAINT "dashboard_branch_snapshots_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."dashboard_money_events"
-    ADD CONSTRAINT "dashboard_money_events_actor_user_id_fkey" FOREIGN KEY ("actor_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
-
-
-ALTER TABLE ONLY "public"."dashboard_money_events"
-    ADD CONSTRAINT "dashboard_money_events_creator_user_id_fkey" FOREIGN KEY ("creator_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
-
-
-ALTER TABLE ONLY "public"."dashboard_money_events"
-    ADD CONSTRAINT "dashboard_money_events_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."dashboard_refresh_settings"
-    ADD CONSTRAINT "dashboard_refresh_settings_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."dashboard_stock_alert_thresholds"
-    ADD CONSTRAINT "dashboard_stock_alert_thresholds_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."dashboard_stock_alert_thresholds"
-    ADD CONSTRAINT "dashboard_stock_alert_thresholds_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "public"."stock_products"("id") ON DELETE CASCADE;
-
-
-ALTER TABLE ONLY "public"."dashboard_stock_alert_thresholds"
-    ADD CONSTRAINT "dashboard_stock_alert_thresholds_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."document_deletion_audits"
-    ADD CONSTRAINT "document_deletion_audits_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."export_vehicle_weigh_bill_reservations"
-    ADD CONSTRAINT "export_vehicle_weigh_bill_reservations_rubber_export_id_fkey" FOREIGN KEY ("rubber_export_id") REFERENCES "public"."rubber_exports"("id");
-
-
-ALTER TABLE ONLY "public"."export_vehicle_weigh_bill_reservations"
-    ADD CONSTRAINT "export_vehicle_weigh_bill_reservations_wex_id_fkey" FOREIGN KEY ("wex_id") REFERENCES "public"."export_vehicle_weigh_bills"("id");
-
-
-ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
-    ADD CONSTRAINT "export_vehicle_weigh_bills_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
-    ADD CONSTRAINT "export_vehicle_weigh_bills_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
-    ADD CONSTRAINT "export_vehicle_weigh_bills_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."export_vehicle_weigh_lines"
-    ADD CONSTRAINT "export_vehicle_weigh_lines_carrier_id_fkey" FOREIGN KEY ("carrier_id") REFERENCES "public"."transport_staffs"("id");
-
-
-ALTER TABLE ONLY "public"."export_vehicle_weigh_lines"
-    ADD CONSTRAINT "export_vehicle_weigh_lines_wex_id_fkey" FOREIGN KEY ("wex_id") REFERENCES "public"."export_vehicle_weigh_bills"("id");
-
-
-ALTER TABLE ONLY "public"."financial_transactions"
-    ADD CONSTRAINT "financial_transactions_approved_by_fkey" FOREIGN KEY ("approved_by") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."financial_transactions"
-    ADD CONSTRAINT "financial_transactions_cancelled_by_fkey" FOREIGN KEY ("cancelled_by") REFERENCES "public"."profiles"("id");
-
-
-ALTER TABLE ONLY "public"."financial_transactions"
-    ADD CONSTRAINT "financial_transactions_expense_location_id_fkey" FOREIGN KEY ("expense_location_id") REFERENCES "public"."locations"("id");
-
-
-ALTER TABLE ONLY "public"."financial_transactions"
-    ADD CONSTRAINT "financial_transactions_parent_debt_id_fkey" FOREIGN KEY ("parent_debt_id") REFERENCES "public"."financial_transactions"("id");
-
-
-ALTER TABLE ONLY "public"."financial_transactions"
-    ADD CONSTRAINT "financial_transactions_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
 
 
 ALTER TABLE ONLY "private"."history_cleanup_joined_requests"
     ADD CONSTRAINT "history_cleanup_joined_requests_run_id_fkey" FOREIGN KEY ("run_id") REFERENCES "public"."history_cleanup_runs"("id") ON DELETE CASCADE;
 
 
+
+ALTER TABLE ONLY "private"."individual_bonus_days"
+    ADD CONSTRAINT "individual_bonus_days_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_days"
+    ADD CONSTRAINT "individual_bonus_days_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_days"
+    ADD CONSTRAINT "individual_bonus_days_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_exports"
+    ADD CONSTRAINT "individual_bonus_exports_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."individual_bonus_receipts"
+    ADD CONSTRAINT "individual_bonus_receipts_bonus_id_fkey" FOREIGN KEY ("bonus_id") REFERENCES "public"."individual_bonuses"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "private"."kip_rate_history"
+    ADD CONSTRAINT "kip_rate_history_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "private"."kip_rate_history"
+    ADD CONSTRAINT "kip_rate_history_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_cancel_transfers"
+    ADD CONSTRAINT "purchase_cancel_transfers_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_cancel_transfers"
+    ADD CONSTRAINT "purchase_cancel_transfers_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_cancellations"
+    ADD CONSTRAINT "purchase_cancellations_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_cancellations"
+    ADD CONSTRAINT "purchase_cancellations_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_cash_baselines"
+    ADD CONSTRAINT "purchase_cash_baselines_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_results"
+    ADD CONSTRAINT "purchase_correction_results_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_settlements"
+    ADD CONSTRAINT "purchase_correction_settlements_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_correction_settlements"
+    ADD CONSTRAINT "purchase_correction_settlements_income_expense_id_fkey" FOREIGN KEY ("income_expense_id") REFERENCES "public"."income_expense"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
+    ADD CONSTRAINT "purchase_transfer_report_evidence_report_id_fkey" FOREIGN KEY ("report_id") REFERENCES "public"."report_batches"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_report_evidence"
+    ADD CONSTRAINT "purchase_transfer_report_evidence_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_supplements"
+    ADD CONSTRAINT "purchase_transfer_supplements_slip_id_fkey" FOREIGN KEY ("slip_id") REFERENCES "public"."money_transfer_slips"("id");
+
+
+
+ALTER TABLE ONLY "private"."purchase_transfer_supplements"
+    ADD CONSTRAINT "purchase_transfer_supplements_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id");
+
+
+
+ALTER TABLE ONLY "private"."rubber_bill_issuer_heads"
+    ADD CONSTRAINT "rubber_bill_issuer_heads_issuer_id_fkey" FOREIGN KEY ("issuer_id") REFERENCES "private"."rubber_bill_issuers"("id");
+
+
+
+ALTER TABLE ONLY "private"."rubber_bill_issuers"
+    ADD CONSTRAINT "rubber_bill_issuers_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "private"."bill_issuer_devices"("id");
+
+
+
+ALTER TABLE ONLY "private"."rubber_command_contexts"
+    ADD CONSTRAINT "rubber_command_contexts_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."rubber_command_receipts"
+    ADD CONSTRAINT "rubber_command_receipts_location_id_client_temp_id_fkey" FOREIGN KEY ("location_id", "client_temp_id") REFERENCES "private"."rubber_command_contexts"("location_id", "client_temp_id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."rubber_queue_execution"
+    ADD CONSTRAINT "rubber_queue_execution_command_id_fkey" FOREIGN KEY ("command_id") REFERENCES "private"."rubber_queue_jobs"("command_id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."rubber_queue_heads"
+    ADD CONSTRAINT "rubber_queue_heads_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."rubber_queue_jobs"
+    ADD CONSTRAINT "rubber_queue_jobs_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."sms_account_security"
+    ADD CONSTRAINT "sms_account_security_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."sms_login_challenges"
+    ADD CONSTRAINT "sms_login_challenges_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "private"."time_payroll_employment_boundaries"
+    ADD CONSTRAINT "time_payroll_employment_boundaries_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."stock_products"
+    ADD CONSTRAINT "acid_products_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."stock_entries"
+    ADD CONSTRAINT "acid_stock_entries_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."stock_entries"
+    ADD CONSTRAINT "acid_stock_entries_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."stock_entries"
+    ADD CONSTRAINT "acid_stock_entries_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "public"."stock_products"("id");
+
+
+
+ALTER TABLE ONLY "public"."admin_account_audit_logs"
+    ADD CONSTRAINT "admin_account_audit_logs_actor_user_id_fkey" FOREIGN KEY ("actor_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."admin_account_audit_logs"
+    ADD CONSTRAINT "admin_account_audit_logs_target_user_id_fkey" FOREIGN KEY ("target_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."branch_bonuses"
+    ADD CONSTRAINT "branch_bonuses_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
+    ADD CONSTRAINT "branch_transfer_delete_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
+    ADD CONSTRAINT "branch_transfer_delete_requests_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
+    ADD CONSTRAINT "branch_transfer_delete_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."branch_transfer_delete_requests"
+    ADD CONSTRAINT "branch_transfer_delete_requests_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."business_cache_settings"
+    ADD CONSTRAINT "business_cache_settings_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_alert_group_locations"
+    ADD CONSTRAINT "cash_alert_group_locations_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "public"."cash_alert_groups"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."cash_alert_group_locations"
+    ADD CONSTRAINT "cash_alert_group_locations_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_alert_groups"
+    ADD CONSTRAINT "cash_alert_groups_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_count_alert_members"
+    ADD CONSTRAINT "cash_count_alert_members_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "public"."cash_count_alert_groups"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."cash_count_alert_members"
+    ADD CONSTRAINT "cash_count_alert_members_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_count_alert_members"
+    ADD CONSTRAINT "cash_count_alert_members_unlocked_by_user_id_fkey" FOREIGN KEY ("unlocked_by_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."cash_count_bank_evidence"
+    ADD CONSTRAINT "cash_count_bank_evidence_count_id_fkey" FOREIGN KEY ("count_id") REFERENCES "public"."cash_counts"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_count_bank_evidence"
+    ADD CONSTRAINT "cash_count_bank_evidence_owner_user_id_fkey" FOREIGN KEY ("owner_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_count_bank_evidence"
+    ADD CONSTRAINT "cash_count_bank_evidence_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "public"."cash_count_sessions"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_count_sessions"
+    ADD CONSTRAINT "cash_count_sessions_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_count_sessions"
+    ADD CONSTRAINT "cash_count_sessions_started_by_user_id_fkey" FOREIGN KEY ("started_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_counts"
+    ADD CONSTRAINT "cash_counts_checked_by_user_id_fkey" FOREIGN KEY ("checked_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_counts"
+    ADD CONSTRAINT "cash_counts_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_counts"
+    ADD CONSTRAINT "cash_counts_deleted_by_user_id_fkey" FOREIGN KEY ("deleted_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_counts"
+    ADD CONSTRAINT "cash_counts_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_counts"
+    ADD CONSTRAINT "cash_counts_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "public"."cash_count_sessions"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
+    ADD CONSTRAINT "cash_transfer_delete_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
+    ADD CONSTRAINT "cash_transfer_delete_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
+    ADD CONSTRAINT "cash_transfer_delete_requests_source_location_id_fkey" FOREIGN KEY ("source_location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
+    ADD CONSTRAINT "cash_transfer_delete_requests_target_location_id_fkey" FOREIGN KEY ("target_location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."cash_transfer_delete_requests"
+    ADD CONSTRAINT "cash_transfer_delete_requests_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."customer_bank_accounts"
+    ADD CONSTRAINT "customer_bank_accounts_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."customer_contacts"
+    ADD CONSTRAINT "customer_contacts_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."customer_farms"
+    ADD CONSTRAINT "customer_farms_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."customers"
+    ADD CONSTRAINT "customers_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."customers"
+    ADD CONSTRAINT "customers_default_location_id_fkey" FOREIGN KEY ("default_location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."customers"
+    ADD CONSTRAINT "customers_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."dashboard_alert_thresholds"
+    ADD CONSTRAINT "dashboard_alert_thresholds_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."dashboard_alert_thresholds"
+    ADD CONSTRAINT "dashboard_alert_thresholds_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."dashboard_branch_snapshots"
+    ADD CONSTRAINT "dashboard_branch_snapshots_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."dashboard_money_events"
+    ADD CONSTRAINT "dashboard_money_events_actor_user_id_fkey" FOREIGN KEY ("actor_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."dashboard_money_events"
+    ADD CONSTRAINT "dashboard_money_events_creator_user_id_fkey" FOREIGN KEY ("creator_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."dashboard_money_events"
+    ADD CONSTRAINT "dashboard_money_events_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."dashboard_refresh_settings"
+    ADD CONSTRAINT "dashboard_refresh_settings_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."dashboard_stock_alert_thresholds"
+    ADD CONSTRAINT "dashboard_stock_alert_thresholds_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."dashboard_stock_alert_thresholds"
+    ADD CONSTRAINT "dashboard_stock_alert_thresholds_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "public"."stock_products"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."dashboard_stock_alert_thresholds"
+    ADD CONSTRAINT "dashboard_stock_alert_thresholds_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."document_deletion_audits"
+    ADD CONSTRAINT "document_deletion_audits_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."export_vehicle_weigh_bill_reservations"
+    ADD CONSTRAINT "export_vehicle_weigh_bill_reservations_rubber_export_id_fkey" FOREIGN KEY ("rubber_export_id") REFERENCES "public"."rubber_exports"("id");
+
+
+
+ALTER TABLE ONLY "public"."export_vehicle_weigh_bill_reservations"
+    ADD CONSTRAINT "export_vehicle_weigh_bill_reservations_wex_id_fkey" FOREIGN KEY ("wex_id") REFERENCES "public"."export_vehicle_weigh_bills"("id");
+
+
+
+ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
+    ADD CONSTRAINT "export_vehicle_weigh_bills_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
+    ADD CONSTRAINT "export_vehicle_weigh_bills_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."export_vehicle_weigh_bills"
+    ADD CONSTRAINT "export_vehicle_weigh_bills_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."export_vehicle_weigh_lines"
+    ADD CONSTRAINT "export_vehicle_weigh_lines_carrier_id_fkey" FOREIGN KEY ("carrier_id") REFERENCES "public"."transport_staffs"("id");
+
+
+
+ALTER TABLE ONLY "public"."export_vehicle_weigh_lines"
+    ADD CONSTRAINT "export_vehicle_weigh_lines_wex_id_fkey" FOREIGN KEY ("wex_id") REFERENCES "public"."export_vehicle_weigh_bills"("id");
+
+
+
+ALTER TABLE ONLY "public"."financial_transactions"
+    ADD CONSTRAINT "financial_transactions_approved_by_fkey" FOREIGN KEY ("approved_by") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."financial_transactions"
+    ADD CONSTRAINT "financial_transactions_cancelled_by_fkey" FOREIGN KEY ("cancelled_by") REFERENCES "public"."profiles"("id");
+
+
+
+ALTER TABLE ONLY "public"."financial_transactions"
+    ADD CONSTRAINT "financial_transactions_expense_location_id_fkey" FOREIGN KEY ("expense_location_id") REFERENCES "public"."locations"("id");
+
+
+
+ALTER TABLE ONLY "public"."financial_transactions"
+    ADD CONSTRAINT "financial_transactions_parent_debt_id_fkey" FOREIGN KEY ("parent_debt_id") REFERENCES "public"."financial_transactions"("id");
+
+
+
+ALTER TABLE ONLY "public"."financial_transactions"
+    ADD CONSTRAINT "financial_transactions_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
+
+
+
 ALTER TABLE ONLY "public"."history_cleanup_runs"
     ADD CONSTRAINT "history_cleanup_runs_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
+
 
 
 ALTER TABLE ONLY "public"."history_retention_change_audits"
     ADD CONSTRAINT "history_retention_change_audits_actor_user_id_fkey" FOREIGN KEY ("actor_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."history_retention_settings"
     ADD CONSTRAINT "history_retention_settings_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_approval_keywords"
     ADD CONSTRAINT "income_expense_approval_keywords_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense_approval_keywords"
     ADD CONSTRAINT "income_expense_approval_keywords_deleted_by_user_id_fkey" FOREIGN KEY ("deleted_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_request_approved_income_expense_id_fkey" FOREIGN KEY ("approved_income_expense_id") REFERENCES "public"."income_expense"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_requests_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_requests_matched_keyword_id_fkey" FOREIGN KEY ("matched_keyword_id") REFERENCES "public"."income_expense_approval_keywords"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense_approval_requests"
     ADD CONSTRAINT "income_expense_approval_requests_source_income_expense_id_fkey" FOREIGN KEY ("source_income_expense_id") REFERENCES "public"."income_expense"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_approval_settings"
     ADD CONSTRAINT "income_expense_approval_settings_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense"
     ADD CONSTRAINT "income_expense_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense"
     ADD CONSTRAINT "income_expense_income_sale_item_id_fkey" FOREIGN KEY ("income_sale_item_id") REFERENCES "public"."income_sale_items"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense"
     ADD CONSTRAINT "income_expense_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_sale_lines"
     ADD CONSTRAINT "income_expense_sale_lines_income_expense_id_fkey" FOREIGN KEY ("income_expense_id") REFERENCES "public"."income_expense"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."income_expense_sale_lines"
     ADD CONSTRAINT "income_expense_sale_lines_income_sale_item_id_fkey" FOREIGN KEY ("income_sale_item_id") REFERENCES "public"."income_sale_items"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_expense_sale_lines"
     ADD CONSTRAINT "income_expense_sale_lines_stock_product_id_fkey" FOREIGN KEY ("stock_product_id") REFERENCES "public"."stock_products"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_expense"
     ADD CONSTRAINT "income_expense_stock_product_id_fkey" FOREIGN KEY ("stock_product_id") REFERENCES "public"."stock_products"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_sale_items"
     ADD CONSTRAINT "income_sale_items_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."income_sale_items"
     ADD CONSTRAINT "income_sale_items_deleted_by_user_id_fkey" FOREIGN KEY ("deleted_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."income_sale_items"
     ADD CONSTRAINT "income_sale_items_stock_product_id_fkey" FOREIGN KEY ("stock_product_id") REFERENCES "public"."stock_products"("id");
 
 
+
 ALTER TABLE ONLY "public"."individual_bonuses"
     ADD CONSTRAINT "individual_bonuses_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."individual_bonuses"
     ADD CONSTRAINT "individual_bonuses_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."locations"
     ADD CONSTRAINT "locations_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfer_cash_details"
     ADD CONSTRAINT "money_transfer_cash_details_difference_accepted_by_user_id_fkey" FOREIGN KEY ("difference_accepted_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfer_cash_details"
     ADD CONSTRAINT "money_transfer_cash_details_received_by_user_id_fkey" FOREIGN KEY ("received_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfer_cash_details"
     ADD CONSTRAINT "money_transfer_cash_details_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."money_transfer_items"
     ADD CONSTRAINT "money_transfer_items_rubber_bill_fk" FOREIGN KEY ("rubber_bill_id") REFERENCES "public"."rubber_bills"("id") ON DELETE RESTRICT;
+
 
 
 ALTER TABLE ONLY "public"."money_transfer_items"
     ADD CONSTRAINT "money_transfer_items_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."money_transfer_slips"
     ADD CONSTRAINT "money_transfer_slips_transfer_id_fkey" FOREIGN KEY ("transfer_id") REFERENCES "public"."money_transfers"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_branch_received_by_user_id_fkey" FOREIGN KEY ("branch_received_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_bundle_parent_id_fkey" FOREIGN KEY ("bundle_parent_id") REFERENCES "public"."money_transfers"("id") ON DELETE RESTRICT;
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_payroll_slip_id_fkey" FOREIGN KEY ("payroll_slip_id") REFERENCES "public"."payroll_slips"("id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_rubber_export_id_fkey" FOREIGN KEY ("rubber_export_id") REFERENCES "public"."rubber_exports"("id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_target_location_id_fkey" FOREIGN KEY ("target_location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_transport_staff_id_fkey" FOREIGN KEY ("transport_staff_id") REFERENCES "public"."transport_staffs"("id");
 
 
+
 ALTER TABLE ONLY "public"."money_transfers"
     ADD CONSTRAINT "money_transfers_withdrawal_transaction_id_fkey" FOREIGN KEY ("withdrawal_transaction_id") REFERENCES "public"."financial_transactions"("id");
+
 
 
 ALTER TABLE ONLY "public"."payroll_slips"
     ADD CONSTRAINT "payroll_slips_approved_by_fkey" FOREIGN KEY ("approved_by") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."payroll_slips"
     ADD CONSTRAINT "payroll_slips_cancelled_by_fkey" FOREIGN KEY ("cancelled_by") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."payroll_slips"
     ADD CONSTRAINT "payroll_slips_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."payroll_slips"
     ADD CONSTRAINT "payroll_slips_expense_location_id_fkey" FOREIGN KEY ("expense_location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."payroll_slips"
     ADD CONSTRAINT "payroll_slips_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."report_batches"
     ADD CONSTRAINT "report_batches_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."report_batches"
     ADD CONSTRAINT "report_batches_deleted_by_user_id_fkey" FOREIGN KEY ("deleted_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."report_batches"
     ADD CONSTRAINT "report_batches_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."report_batches"
     ADD CONSTRAINT "report_batches_previous_report_id_fkey" FOREIGN KEY ("previous_report_id") REFERENCES "public"."report_batches"("id");
 
 
+
 ALTER TABLE ONLY "public"."report_items"
     ADD CONSTRAINT "report_items_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."report_items"
     ADD CONSTRAINT "report_items_report_id_fkey" FOREIGN KEY ("report_id") REFERENCES "public"."report_batches"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_approval_group_locations"
     ADD CONSTRAINT "rubber_approval_group_locations_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "public"."rubber_approval_groups"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "public"."rubber_approval_group_locations"
     ADD CONSTRAINT "rubber_approval_group_locations_group_id_product_type_fkey" FOREIGN KEY ("group_id", "product_type") REFERENCES "public"."rubber_approval_groups"("id", "product_type") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."rubber_approval_group_locations"
     ADD CONSTRAINT "rubber_approval_group_locations_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_approval_groups"
     ADD CONSTRAINT "rubber_approval_groups_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_approval_requests"
     ADD CONSTRAINT "rubber_bill_approval_requests_approved_by_user_id_fkey" FOREIGN KEY ("approved_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_approval_requests"
     ADD CONSTRAINT "rubber_bill_approval_requests_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_approval_requests"
     ADD CONSTRAINT "rubber_bill_approval_requests_created_bill_id_fkey" FOREIGN KEY ("created_bill_id") REFERENCES "public"."rubber_bills"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_approval_requests"
     ADD CONSTRAINT "rubber_bill_approval_requests_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_approval_requests"
     ADD CONSTRAINT "rubber_bill_approval_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
     ADD CONSTRAINT "rubber_bill_approval_settings_central_price_updated_by_use_fkey" FOREIGN KEY ("central_price_updated_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
     ADD CONSTRAINT "rubber_bill_approval_settings_ungrouped_updated_by_user_id_fkey" FOREIGN KEY ("ungrouped_updated_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
     ADD CONSTRAINT "rubber_bill_approval_settings_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_item_evidence_files"
     ADD CONSTRAINT "rubber_bill_item_evidence_files_bill_item_id_fkey" FOREIGN KEY ("bill_item_id") REFERENCES "public"."rubber_bill_items"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_items"
     ADD CONSTRAINT "rubber_bill_items_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."rubber_bills"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_items"
     ADD CONSTRAINT "rubber_bill_items_stock_product_id_fkey" FOREIGN KEY ("stock_product_id") REFERENCES "public"."stock_products"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_ocr_sources"
     ADD CONSTRAINT "rubber_bill_ocr_sources_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE RESTRICT;
 
 
+
 ALTER TABLE ONLY "public"."rubber_bill_ocr_sources"
     ADD CONSTRAINT "rubber_bill_ocr_sources_owner_user_id_fkey" FOREIGN KEY ("owner_user_id") REFERENCES "public"."profiles"("id") ON DELETE RESTRICT;
+
 
 
 ALTER TABLE ONLY "public"."rubber_bill_approval_settings"
     ADD CONSTRAINT "rubber_bill_settings_max_allowance_actor_fkey" FOREIGN KEY ("max_price_allowance_updated_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_ocr_source_composite_fk" FOREIGN KEY ("ocr_source_id", "location_id", "ocr_image_sha256") REFERENCES "public"."rubber_bill_ocr_sources"("id", "location_id", "image_sha256") ON DELETE RESTRICT;
 
 
+
 ALTER TABLE ONLY "public"."rubber_bills"
     ADD CONSTRAINT "rubber_bills_source_rubber_export_id_fkey" FOREIGN KEY ("source_rubber_export_id") REFERENCES "public"."rubber_exports"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_items"
     ADD CONSTRAINT "rubber_export_items_export_id_fkey" FOREIGN KEY ("export_id") REFERENCES "public"."rubber_exports"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_items"
     ADD CONSTRAINT "rubber_export_items_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_items"
     ADD CONSTRAINT "rubber_export_items_source_bill_id_fkey" FOREIGN KEY ("source_bill_id") REFERENCES "public"."rubber_bills"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_items"
     ADD CONSTRAINT "rubber_export_items_source_report_item_id_fkey" FOREIGN KEY ("source_report_item_id") REFERENCES "public"."report_items"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
     ADD CONSTRAINT "rubber_export_payment_cancel_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
     ADD CONSTRAINT "rubber_export_payment_cancel_requests_export_id_fkey" FOREIGN KEY ("export_id") REFERENCES "public"."rubber_exports"("id") ON DELETE SET NULL;
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
     ADD CONSTRAINT "rubber_export_payment_cancel_requests_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_payment_cancel_requests"
     ADD CONSTRAINT "rubber_export_payment_cancel_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_payments"
     ADD CONSTRAINT "rubber_export_payments_export_id_fkey" FOREIGN KEY ("export_id") REFERENCES "public"."rubber_exports"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_payments"
     ADD CONSTRAINT "rubber_export_payments_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_payments"
     ADD CONSTRAINT "rubber_export_payments_paid_by_user_id_fkey" FOREIGN KEY ("paid_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_export_weight_adjustments"
     ADD CONSTRAINT "rubber_export_weight_adjustments_actor_user_id_fkey" FOREIGN KEY ("actor_user_id") REFERENCES "public"."profiles"("id") ON DELETE SET NULL;
+
 
 
 ALTER TABLE ONLY "public"."rubber_export_weight_adjustments"
     ADD CONSTRAINT "rubber_export_weight_adjustments_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_deleted_by_user_id_fkey" FOREIGN KEY ("deleted_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_sold_out_by_user_id_fkey" FOREIGN KEY ("sold_out_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_exports"
     ADD CONSTRAINT "rubber_exports_verified_by_user_id_fkey" FOREIGN KEY ("verified_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."rubber_weight_alert_group_locations"
     ADD CONSTRAINT "rubber_weight_alert_group_locations_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "public"."rubber_weight_alert_groups"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."rubber_weight_alert_group_locations"
     ADD CONSTRAINT "rubber_weight_alert_group_locations_group_id_product_type_fkey" FOREIGN KEY ("group_id", "product_type") REFERENCES "public"."rubber_weight_alert_groups"("id", "product_type") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "public"."rubber_weight_alert_group_locations"
     ADD CONSTRAINT "rubber_weight_alert_group_locations_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
 
 
+
 ALTER TABLE ONLY "public"."rubber_weight_alert_groups"
     ADD CONSTRAINT "rubber_weight_alert_groups_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "public"."stock_products"("id");
 
 
+
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_stock_entry_id_fkey" FOREIGN KEY ("stock_entry_id") REFERENCES "public"."stock_entries"("id");
 
 
+
 ALTER TABLE ONLY "public"."stock_entry_approval_requests"
     ADD CONSTRAINT "stock_entry_approval_requests_target_location_id_fkey" FOREIGN KEY ("target_location_id") REFERENCES "public"."locations"("id");
+
 
 
 ALTER TABLE ONLY "public"."stock_product_approval_requests"
     ADD CONSTRAINT "stock_product_approval_requests_decided_by_user_id_fkey" FOREIGN KEY ("decided_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."stock_product_approval_requests"
     ADD CONSTRAINT "stock_product_approval_requests_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "public"."stock_products"("id");
+
 
 
 ALTER TABLE ONLY "public"."stock_product_approval_requests"
     ADD CONSTRAINT "stock_product_approval_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."telegram_badge_settings"
     ADD CONSTRAINT "telegram_badge_settings_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."time_payroll_active_periods"
     ADD CONSTRAINT "time_payroll_active_periods_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."time_payroll_active_periods"
     ADD CONSTRAINT "time_payroll_active_periods_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "public"."time_payroll_active_periods"
     ADD CONSTRAINT "time_payroll_active_periods_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."time_payroll_attendance_exceptions"
     ADD CONSTRAINT "time_payroll_attendance_exceptions_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."time_payroll_attendance_exceptions"
     ADD CONSTRAINT "time_payroll_attendance_exceptions_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."time_payroll_attendance_exceptions"
     ADD CONSTRAINT "time_payroll_attendance_exceptions_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."time_payroll_settings"
     ADD CONSTRAINT "time_payroll_settings_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."time_segments"
     ADD CONSTRAINT "time_segments_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."time_tracking_audit_logs"
     ADD CONSTRAINT "time_tracking_audit_logs_admin_id_fkey" FOREIGN KEY ("admin_id") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."time_tracking_resume_schedules"
     ADD CONSTRAINT "time_tracking_resume_schedules_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."time_tracking_resume_schedules"
     ADD CONSTRAINT "time_tracking_resume_schedules_payroll_slip_id_fkey" FOREIGN KEY ("payroll_slip_id") REFERENCES "public"."payroll_slips"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."time_tracking_resume_schedules"
     ADD CONSTRAINT "time_tracking_resume_schedules_profile_id_fkey" FOREIGN KEY ("profile_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "public"."transport_staff_bank_accounts"
     ADD CONSTRAINT "transport_staff_bank_accounts_staff_id_fkey" FOREIGN KEY ("staff_id") REFERENCES "public"."transport_staffs"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."transport_staff_contacts"
     ADD CONSTRAINT "transport_staff_contacts_staff_id_fkey" FOREIGN KEY ("staff_id") REFERENCES "public"."transport_staffs"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE ONLY "public"."transport_staff_plates"
     ADD CONSTRAINT "transport_staff_plates_staff_id_fkey" FOREIGN KEY ("staff_id") REFERENCES "public"."transport_staffs"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."transport_staffs"
     ADD CONSTRAINT "transport_staffs_created_by_user_id_fkey" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."transport_staffs"
     ADD CONSTRAINT "transport_staffs_default_location_id_fkey" FOREIGN KEY ("default_location_id") REFERENCES "public"."locations"("id");
 
 
+
 ALTER TABLE ONLY "public"."transport_staffs"
     ADD CONSTRAINT "transport_staffs_updated_by_user_id_fkey" FOREIGN KEY ("updated_by_user_id") REFERENCES "public"."profiles"("id");
+
 
 
 ALTER TABLE ONLY "public"."user_locations"
     ADD CONSTRAINT "user_locations_assigned_by_fkey" FOREIGN KEY ("assigned_by") REFERENCES "public"."profiles"("id");
 
 
+
 ALTER TABLE ONLY "public"."user_locations"
     ADD CONSTRAINT "user_locations_location_id_fkey" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE CASCADE;
 
 
+
 ALTER TABLE ONLY "public"."user_locations"
     ADD CONSTRAINT "user_locations_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."profiles"("id") ON DELETE CASCADE;
+
 
 
 ALTER TABLE "private"."cash_count_retention_scan" ENABLE ROW LEVEL SECURITY;
@@ -41291,31 +42593,41 @@ ALTER TABLE "private"."scheduler_history_cleanup_status" ENABLE ROW LEVEL SECURI
 CREATE POLICY "Allow all authenticated users to read active items" ON "public"."income_sale_items" FOR SELECT TO "authenticated" USING ((("is_active" = true) AND "private"."can_access_business_modules"()));
 
 
+
 CREATE POLICY "Allow system managers to insert" ON "public"."income_sale_items" FOR INSERT TO "authenticated" WITH CHECK ("public"."can_access_super_admin_features"());
+
 
 
 CREATE POLICY "Allow system managers to read all items" ON "public"."income_sale_items" FOR SELECT TO "authenticated" USING ("public"."can_access_super_admin_features"());
 
 
+
 CREATE POLICY "Allow system managers to update" ON "public"."income_sale_items" FOR UPDATE TO "authenticated" USING ("public"."can_access_super_admin_features"()) WITH CHECK ("public"."can_access_super_admin_features"());
+
 
 
 CREATE POLICY "acid_products_active_read" ON "public"."stock_products" FOR SELECT TO "authenticated" USING ((("is_active" = true) AND "private"."can_access_business_modules"()));
 
 
+
 CREATE POLICY "acid_products_system_manager_insert" ON "public"."stock_products" FOR INSERT TO "authenticated" WITH CHECK ("public"."can_access_super_admin_features"());
+
 
 
 CREATE POLICY "acid_products_system_manager_read" ON "public"."stock_products" FOR SELECT TO "authenticated" USING ("public"."can_access_super_admin_features"());
 
 
+
 CREATE POLICY "acid_products_system_manager_update" ON "public"."stock_products" FOR UPDATE TO "authenticated" USING ("public"."can_access_super_admin_features"()) WITH CHECK ("public"."can_access_super_admin_features"());
+
 
 
 CREATE POLICY "acid_stock_entries_location_read" ON "public"."stock_entries" FOR SELECT TO "authenticated" USING ("public"."can_access_location"("location_id"));
 
 
+
 CREATE POLICY "active users read rubber bill approval settings" ON "public"."rubber_bill_approval_settings" FOR SELECT USING ("private"."can_access_business_modules"());
+
 
 
 ALTER TABLE "public"."admin_account_audit_logs" ENABLE ROW LEVEL SECURITY;
@@ -41324,10 +42636,12 @@ ALTER TABLE "public"."admin_account_audit_logs" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "branch transfer delete requests read" ON "public"."branch_transfer_delete_requests" FOR SELECT TO "authenticated" USING ((("private"."can_access_super_admin_features"() OR ("requested_by_user_id" = "auth"."uid"())) AND "private"."history_terminal_row_visible"("request_status", COALESCE("decided_at", "updated_at"))));
 
 
+
 ALTER TABLE "public"."branch_bonuses" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "branch_bonuses_manager_read" ON "public"."branch_bonuses" FOR SELECT TO "authenticated" USING ("public"."can_access_super_admin_features"());
+
 
 
 ALTER TABLE "public"."branch_create_guard_settings" ENABLE ROW LEVEL SECURITY;
@@ -41342,12 +42656,15 @@ ALTER TABLE "public"."business_cache_settings" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "cash counts manager select" ON "public"."cash_counts" FOR SELECT TO "authenticated" USING ("private"."can_delete_reports"());
 
 
+
 CREATE POLICY "cash details source or target select" ON "public"."money_transfer_cash_details" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
    FROM "public"."money_transfers" "t"
   WHERE (("t"."id" = "money_transfer_cash_details"."transfer_id") AND ("private"."can_access_location"("t"."location_id") OR "private"."can_access_location"("t"."target_location_id"))))));
 
 
+
 CREATE POLICY "cash transfer delete requests read" ON "public"."cash_transfer_delete_requests" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND ("private"."can_access_super_admin_features"() OR ("requested_by_user_id" = "auth"."uid"()) OR "private"."can_access_location"("source_location_id")) AND "private"."history_terminal_row_visible"("request_status", COALESCE("decided_at", "updated_at"))));
+
 
 
 ALTER TABLE "public"."cash_alert_group_locations" ENABLE ROW LEVEL SECURITY;
@@ -41356,10 +42673,12 @@ ALTER TABLE "public"."cash_alert_group_locations" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "cash_alert_group_locations_manager_read" ON "public"."cash_alert_group_locations" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_super_admin_features"()));
 
 
+
 ALTER TABLE "public"."cash_alert_groups" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "cash_alert_groups_manager_read" ON "public"."cash_alert_groups" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_super_admin_features"()));
+
 
 
 ALTER TABLE "public"."cash_count_alert_groups" ENABLE ROW LEVEL SECURITY;
@@ -41390,9 +42709,11 @@ CREATE POLICY "customer_bank_accounts_parent_scope" ON "public"."customer_bank_a
   WHERE (("c"."id" = "customer_bank_accounts"."customer_id") AND "private"."can_access_optional_location"("c"."default_location_id")))));
 
 
+
 CREATE POLICY "customer_bank_accounts_select_legacy_global" ON "public"."customer_bank_accounts" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND (EXISTS ( SELECT 1
    FROM "public"."customers" "c"
   WHERE (("c"."id" = "customer_bank_accounts"."customer_id") AND ("c"."default_location_id" IS NULL))))));
+
 
 
 ALTER TABLE "public"."customer_contacts" ENABLE ROW LEVEL SECURITY;
@@ -41405,9 +42726,11 @@ CREATE POLICY "customer_contacts_parent_scope" ON "public"."customer_contacts" T
   WHERE (("c"."id" = "customer_contacts"."customer_id") AND "private"."can_access_optional_location"("c"."default_location_id")))));
 
 
+
 CREATE POLICY "customer_contacts_select_legacy_global" ON "public"."customer_contacts" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND (EXISTS ( SELECT 1
    FROM "public"."customers" "c"
   WHERE (("c"."id" = "customer_contacts"."customer_id") AND ("c"."default_location_id" IS NULL))))));
+
 
 
 ALTER TABLE "public"."customer_farms" ENABLE ROW LEVEL SECURITY;
@@ -41420,9 +42743,11 @@ CREATE POLICY "customer_farms_parent_scope" ON "public"."customer_farms" TO "aut
   WHERE (("c"."id" = "customer_farms"."customer_id") AND "private"."can_access_optional_location"("c"."default_location_id")))));
 
 
+
 CREATE POLICY "customer_farms_select_legacy_global" ON "public"."customer_farms" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND (EXISTS ( SELECT 1
    FROM "public"."customers" "c"
   WHERE (("c"."id" = "customer_farms"."customer_id") AND ("c"."default_location_id" IS NULL))))));
+
 
 
 ALTER TABLE "public"."customers" ENABLE ROW LEVEL SECURITY;
@@ -41431,16 +42756,21 @@ ALTER TABLE "public"."customers" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "customers_delete_location" ON "public"."customers" FOR DELETE TO "authenticated" USING ("private"."can_access_optional_location"("default_location_id"));
 
 
+
 CREATE POLICY "customers_insert_location" ON "public"."customers" FOR INSERT TO "authenticated" WITH CHECK ("private"."can_access_optional_location"("default_location_id"));
+
 
 
 CREATE POLICY "customers_select_legacy_global" ON "public"."customers" FOR SELECT TO "authenticated" USING ((("default_location_id" IS NULL) AND "private"."can_access_business_modules"()));
 
 
+
 CREATE POLICY "customers_select_location" ON "public"."customers" FOR SELECT TO "authenticated" USING ("private"."can_access_optional_location"("default_location_id"));
 
 
+
 CREATE POLICY "customers_update_location" ON "public"."customers" FOR UPDATE TO "authenticated" USING ("private"."can_access_optional_location"("default_location_id")) WITH CHECK ("private"."can_access_optional_location"("default_location_id"));
+
 
 
 ALTER TABLE "public"."dashboard_alert_thresholds" ENABLE ROW LEVEL SECURITY;
@@ -41455,6 +42785,7 @@ ALTER TABLE "public"."dashboard_money_events" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "dashboard_money_events_select_scope" ON "public"."dashboard_money_events" FOR SELECT TO "authenticated" USING (("public"."can_access_location"("location_id") AND ("event_date" >= "private"."history_retention_cutoff_date"())));
 
 
+
 ALTER TABLE "public"."dashboard_refresh_settings" ENABLE ROW LEVEL SECURITY;
 
 
@@ -41467,6 +42798,7 @@ ALTER TABLE "public"."document_deletion_audits" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "document_deletion_audits_select_manager_only" ON "public"."document_deletion_audits" FOR SELECT TO "authenticated" USING ((("private"."can_delete_reports"() AND "private"."can_manage_reports"("location_id")) OR (("document_kind" = 'rubber_export'::"text") AND "private"."can_manage_rubber_exports"("location_id"))));
 
 
+
 ALTER TABLE "public"."export_vehicle_weigh_bill_reservations" ENABLE ROW LEVEL SECURITY;
 
 
@@ -41475,10 +42807,12 @@ CREATE POLICY "export_vehicle_weigh_bill_reservations_scoped_read" ON "public"."
   WHERE (("w"."id" = "export_vehicle_weigh_bill_reservations"."wex_id") AND "private"."can_manage_reports"("w"."location_id")))));
 
 
+
 ALTER TABLE "public"."export_vehicle_weigh_bills" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "export_vehicle_weigh_bills_scoped_read" ON "public"."export_vehicle_weigh_bills" FOR SELECT TO "authenticated" USING ("private"."can_manage_reports"("location_id"));
+
 
 
 ALTER TABLE "public"."export_vehicle_weigh_lines" ENABLE ROW LEVEL SECURITY;
@@ -41489,10 +42823,12 @@ CREATE POLICY "export_vehicle_weigh_lines_scoped_read" ON "public"."export_vehic
   WHERE (("w"."id" = "export_vehicle_weigh_lines"."wex_id") AND "private"."can_manage_reports"("w"."location_id")))));
 
 
+
 ALTER TABLE "public"."financial_transactions" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "financial_transactions_read_self_or_manager" ON "public"."financial_transactions" FOR SELECT TO "authenticated" USING ((("profile_id" = "auth"."uid"()) OR "private"."can_manage_time_payroll_profile"("profile_id")));
+
 
 
 ALTER TABLE "public"."history_cleanup_runs" ENABLE ROW LEVEL SECURITY;
@@ -41501,16 +42837,19 @@ ALTER TABLE "public"."history_cleanup_runs" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "history_cleanup_runs_manager_read" ON "public"."history_cleanup_runs" FOR SELECT TO "authenticated" USING (("private"."can_access_super_admin_features"() AND (("status" = 'running'::"text") OR (COALESCE("completed_at", "started_at") >= ( SELECT (("private"."history_retention_cutoff_date"())::timestamp without time zone AT TIME ZONE 'Asia/Bangkok'::"text") AS "timezone")))));
 
 
+
 ALTER TABLE "public"."history_retention_change_audits" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "history_retention_change_audits_manager_read" ON "public"."history_retention_change_audits" FOR SELECT TO "authenticated" USING ("private"."can_access_super_admin_features"());
 
 
+
 ALTER TABLE "public"."history_retention_settings" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "history_retention_settings_manager_read" ON "public"."history_retention_settings" FOR SELECT TO "authenticated" USING ("private"."can_access_super_admin_features"());
+
 
 
 ALTER TABLE "public"."income_expense" ENABLE ROW LEVEL SECURITY;
@@ -41522,13 +42861,17 @@ ALTER TABLE "public"."income_expense_approval_keywords" ENABLE ROW LEVEL SECURIT
 CREATE POLICY "income_expense_approval_keywords_manager_read" ON "public"."income_expense_approval_keywords" FOR SELECT TO "authenticated" USING ("public"."can_access_super_admin_features"());
 
 
+
 CREATE POLICY "income_expense_approval_keywords_read" ON "public"."income_expense_approval_keywords" FOR SELECT TO "authenticated" USING ((("is_active" = true) AND "private"."can_access_business_modules"()));
+
 
 
 CREATE POLICY "income_expense_approval_keywords_super_admin_insert" ON "public"."income_expense_approval_keywords" FOR INSERT TO "authenticated" WITH CHECK ("public"."is_super_admin"());
 
 
+
 CREATE POLICY "income_expense_approval_keywords_super_admin_update" ON "public"."income_expense_approval_keywords" FOR UPDATE TO "authenticated" USING ("public"."is_super_admin"()) WITH CHECK ("public"."is_super_admin"());
+
 
 
 ALTER TABLE "public"."income_expense_approval_requests" ENABLE ROW LEVEL SECURITY;
@@ -41537,16 +42880,20 @@ ALTER TABLE "public"."income_expense_approval_requests" ENABLE ROW LEVEL SECURIT
 CREATE POLICY "income_expense_approval_requests_read" ON "public"."income_expense_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND ("public"."can_access_super_admin_features"() OR ("requested_by_user_id" = "auth"."uid"()) OR "public"."can_access_location"("location_id")) AND "private"."history_terminal_row_visible"("request_status", COALESCE("decided_at", "updated_at"))));
 
 
+
 ALTER TABLE "public"."income_expense_approval_settings" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "income_expense_approval_settings_read" ON "public"."income_expense_approval_settings" FOR SELECT TO "authenticated" USING ("private"."can_access_business_modules"());
 
 
+
 CREATE POLICY "income_expense_approval_settings_super_admin_insert" ON "public"."income_expense_approval_settings" FOR INSERT TO "authenticated" WITH CHECK ("public"."is_super_admin"());
 
 
+
 CREATE POLICY "income_expense_approval_settings_super_admin_update" ON "public"."income_expense_approval_settings" FOR UPDATE TO "authenticated" USING ("public"."is_super_admin"()) WITH CHECK ("public"."is_super_admin"());
+
 
 
 ALTER TABLE "public"."income_expense_sale_lines" ENABLE ROW LEVEL SECURITY;
@@ -41557,7 +42904,9 @@ CREATE POLICY "income_expense_sale_lines_location_read" ON "public"."income_expe
   WHERE (("ie"."id" = "income_expense_sale_lines"."income_expense_id") AND "public"."can_access_location"("ie"."location_id")))));
 
 
+
 CREATE POLICY "income_expense_select_location_scope" ON "public"."income_expense" FOR SELECT TO "authenticated" USING ("public"."can_access_location"("location_id"));
+
 
 
 ALTER TABLE "public"."income_sale_items" ENABLE ROW LEVEL SECURITY;
@@ -41569,16 +42918,20 @@ ALTER TABLE "public"."individual_bonuses" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "individual_bonuses_manager_read" ON "public"."individual_bonuses" FOR SELECT TO "authenticated" USING ("public"."can_access_super_admin_features"());
 
 
+
 ALTER TABLE "public"."locations" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "locations_manage_super_admin" ON "public"."locations" TO "authenticated" USING ("private"."is_super_admin"()) WITH CHECK ("private"."is_super_admin"());
 
 
+
 CREATE POLICY "locations_select_active_for_branch_transfer" ON "public"."locations" FOR SELECT TO "authenticated" USING ((("is_active" = true) AND "private"."can_access_business_modules"()));
 
 
+
 CREATE POLICY "locations_select_assigned" ON "public"."locations" FOR SELECT TO "authenticated" USING ("private"."can_access_location"("id"));
+
 
 
 ALTER TABLE "public"."money_transfer_cash_details" ENABLE ROW LEVEL SECURITY;
@@ -41592,9 +42945,11 @@ CREATE POLICY "money_transfer_items_delete_module_scope" ON "public"."money_tran
   WHERE (("t"."id" = "money_transfer_items"."transfer_id") AND "private"."can_access_location"("t"."location_id"))))));
 
 
+
 CREATE POLICY "money_transfer_items_insert_module_scope" ON "public"."money_transfer_items" FOR INSERT TO "authenticated" WITH CHECK (("private"."can_access_money_transfer_module"() AND (EXISTS ( SELECT 1
    FROM "public"."money_transfers" "t"
   WHERE (("t"."id" = "money_transfer_items"."transfer_id") AND "private"."can_access_location"("t"."location_id"))))));
+
 
 
 CREATE POLICY "money_transfer_items_select_parent_scope" ON "public"."money_transfer_items" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
@@ -41602,11 +42957,13 @@ CREATE POLICY "money_transfer_items_select_parent_scope" ON "public"."money_tran
   WHERE (("t"."id" = "money_transfer_items"."transfer_id") AND "private"."can_access_location"("t"."location_id")))));
 
 
+
 CREATE POLICY "money_transfer_items_update_module_scope" ON "public"."money_transfer_items" FOR UPDATE TO "authenticated" USING (("private"."can_access_money_transfer_module"() AND (EXISTS ( SELECT 1
    FROM "public"."money_transfers" "t"
   WHERE (("t"."id" = "money_transfer_items"."transfer_id") AND "private"."can_access_location"("t"."location_id")))))) WITH CHECK (("private"."can_access_money_transfer_module"() AND (EXISTS ( SELECT 1
    FROM "public"."money_transfers" "t"
   WHERE (("t"."id" = "money_transfer_items"."transfer_id") AND "private"."can_access_location"("t"."location_id"))))));
+
 
 
 ALTER TABLE "public"."money_transfer_slips" ENABLE ROW LEVEL SECURITY;
@@ -41617,14 +42974,17 @@ CREATE POLICY "money_transfer_slips_delete_module_scope" ON "public"."money_tran
   WHERE (("t"."id" = "money_transfer_slips"."transfer_id") AND "private"."can_access_location"("t"."location_id"))))));
 
 
+
 CREATE POLICY "money_transfer_slips_insert_module_scope" ON "public"."money_transfer_slips" FOR INSERT TO "authenticated" WITH CHECK (("private"."can_access_money_transfer_module"() AND (EXISTS ( SELECT 1
    FROM "public"."money_transfers" "t"
   WHERE (("t"."id" = "money_transfer_slips"."transfer_id") AND "private"."can_access_location"("t"."location_id"))))));
 
 
+
 CREATE POLICY "money_transfer_slips_select_parent_scope" ON "public"."money_transfer_slips" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
    FROM "public"."money_transfers" "t"
   WHERE (("t"."id" = "money_transfer_slips"."transfer_id") AND "private"."can_access_location"("t"."location_id")))));
+
 
 
 CREATE POLICY "money_transfer_slips_update_module_scope" ON "public"."money_transfer_slips" FOR UPDATE TO "authenticated" USING (("private"."can_access_money_transfer_module"() AND (EXISTS ( SELECT 1
@@ -41634,25 +42994,32 @@ CREATE POLICY "money_transfer_slips_update_module_scope" ON "public"."money_tran
   WHERE (("t"."id" = "money_transfer_slips"."transfer_id") AND "private"."can_access_location"("t"."location_id"))))));
 
 
+
 ALTER TABLE "public"."money_transfers" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "money_transfers_branch_target_select_scope" ON "public"."money_transfers" FOR SELECT TO "authenticated" USING ((("transfer_type" = 'branch'::"text") AND ("target_location_id" IS NOT NULL) AND "private"."can_access_location"("target_location_id")));
 
 
+
 CREATE POLICY "money_transfers_cash_target_select_scope" ON "public"."money_transfers" FOR SELECT TO "authenticated" USING ((("transfer_type" = 'cash'::"text") AND ("target_location_id" IS NOT NULL) AND "private"."can_access_location"("target_location_id")));
+
 
 
 CREATE POLICY "money_transfers_delete_module_scope" ON "public"."money_transfers" FOR DELETE TO "authenticated" USING (("private"."can_access_money_transfer_module"() AND "private"."can_access_location"("location_id")));
 
 
+
 CREATE POLICY "money_transfers_insert_module_scope" ON "public"."money_transfers" FOR INSERT TO "authenticated" WITH CHECK (("private"."can_access_money_transfer_module"() AND "private"."can_access_location"("location_id")));
+
 
 
 CREATE POLICY "money_transfers_select_location_scope" ON "public"."money_transfers" FOR SELECT TO "authenticated" USING ("private"."can_access_location"("location_id"));
 
 
+
 CREATE POLICY "money_transfers_update_module_scope" ON "public"."money_transfers" FOR UPDATE TO "authenticated" USING (("private"."can_access_money_transfer_module"() AND "private"."can_access_location"("location_id"))) WITH CHECK (("private"."can_access_money_transfer_module"() AND "private"."can_access_location"("location_id")));
+
 
 
 ALTER TABLE "public"."payroll_slips" ENABLE ROW LEVEL SECURITY;
@@ -41661,21 +43028,26 @@ ALTER TABLE "public"."payroll_slips" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "payroll_slips_read_self_or_manager" ON "public"."payroll_slips" FOR SELECT TO "authenticated" USING ((("profile_id" = "auth"."uid"()) OR "private"."can_manage_time_payroll_profile"("profile_id")));
 
 
+
 ALTER TABLE "public"."profiles" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "profiles_select_authorized" ON "public"."profiles" FOR SELECT TO "authenticated" USING ("private"."can_view_profile"("id"));
 
 
+
 CREATE POLICY "profiles_update_super_admin" ON "public"."profiles" FOR UPDATE TO "authenticated" USING ("private"."is_super_admin"()) WITH CHECK ("private"."is_super_admin"());
+
 
 
 CREATE POLICY "report batches scoped read" ON "public"."report_batches" FOR SELECT TO "authenticated" USING ("private"."can_manage_reports"("location_id"));
 
 
+
 CREATE POLICY "report items scoped read" ON "public"."report_items" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
    FROM "public"."report_batches" "b"
   WHERE (("b"."id" = "report_items"."report_id") AND "private"."can_manage_reports"("b"."location_id")))));
+
 
 
 ALTER TABLE "public"."report_batches" ENABLE ROW LEVEL SECURITY;
@@ -41687,10 +43059,13 @@ ALTER TABLE "public"."report_items" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "rex_payment_cancel_read" ON "public"."rubber_export_payment_cancel_requests" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_location"("location_id") AND "private"."history_terminal_row_visible"("request_status", "decided_at")));
 
 
+
 CREATE POLICY "rex_payment_read" ON "public"."rubber_export_payments" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_location"("location_id")));
 
 
+
 CREATE POLICY "rubber approvers read assigned requests" ON "public"."rubber_bill_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_approve_rubber_bills"("location_id") AND "private"."history_terminal_row_visible"("request_status", COALESCE("approved_at", "requested_at"))));
+
 
 
 CREATE POLICY "rubber bill items select scoped through bill" ON "public"."rubber_bill_items" FOR SELECT USING ((EXISTS ( SELECT 1
@@ -41698,7 +43073,9 @@ CREATE POLICY "rubber bill items select scoped through bill" ON "public"."rubber
   WHERE (("b"."id" = "rubber_bill_items"."bill_id") AND "public"."can_access_location"("b"."location_id")))));
 
 
+
 CREATE POLICY "rubber bills location scoped" ON "public"."rubber_bills" FOR SELECT USING ("public"."can_access_location"("location_id"));
+
 
 
 CREATE POLICY "rubber export items scoped read" ON "public"."rubber_export_items" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
@@ -41706,7 +43083,9 @@ CREATE POLICY "rubber export items scoped read" ON "public"."rubber_export_items
   WHERE (("e"."id" = "rubber_export_items"."export_id") AND "private"."can_manage_reports"("e"."location_id")))));
 
 
+
 CREATE POLICY "rubber exports scoped read" ON "public"."rubber_exports" FOR SELECT TO "authenticated" USING ("private"."can_manage_reports"("location_id"));
+
 
 
 ALTER TABLE "public"."rubber_approval_group_locations" ENABLE ROW LEVEL SECURITY;
@@ -41715,10 +43094,12 @@ ALTER TABLE "public"."rubber_approval_group_locations" ENABLE ROW LEVEL SECURITY
 CREATE POLICY "rubber_approval_group_locations_manager_read" ON "public"."rubber_approval_group_locations" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_super_admin_features"()));
 
 
+
 ALTER TABLE "public"."rubber_approval_groups" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "rubber_approval_groups_manager_read" ON "public"."rubber_approval_groups" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_super_admin_features"()));
+
 
 
 ALTER TABLE "public"."rubber_bill_approval_requests" ENABLE ROW LEVEL SECURITY;
@@ -41734,6 +43115,7 @@ CREATE POLICY "rubber_bill_item_evidence_files_parent_scope" ON "public"."rubber
    FROM ("public"."rubber_bill_items" "i"
      JOIN "public"."rubber_bills" "b" ON (("b"."id" = "i"."bill_id")))
   WHERE (("i"."id" = "rubber_bill_item_evidence_files"."bill_item_id") AND "public"."can_access_location"("b"."location_id")))));
+
 
 
 ALTER TABLE "public"."rubber_bill_items" ENABLE ROW LEVEL SECURITY;
@@ -41760,6 +43142,7 @@ ALTER TABLE "public"."rubber_export_weight_adjustments" ENABLE ROW LEVEL SECURIT
 CREATE POLICY "rubber_export_weight_adjustments_scoped_read" ON "public"."rubber_export_weight_adjustments" FOR SELECT TO "authenticated" USING ("private"."can_manage_rubber_exports"("location_id"));
 
 
+
 ALTER TABLE "public"."rubber_exports" ENABLE ROW LEVEL SECURITY;
 
 
@@ -41769,223 +43152,296 @@ ALTER TABLE "public"."rubber_weight_alert_group_locations" ENABLE ROW LEVEL SECU
 CREATE POLICY "rubber_weight_alert_group_locations_manager_read" ON "public"."rubber_weight_alert_group_locations" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_super_admin_features"()));
 
 
+
 ALTER TABLE "public"."rubber_weight_alert_groups" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "rubber_weight_alert_groups_manager_read" ON "public"."rubber_weight_alert_groups" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "private"."can_access_super_admin_features"()));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."admin_account_audit_logs" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."branch_create_guard_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."branch_transfer_delete_requests" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."cash_alert_group_locations" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."cash_alert_groups" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."cash_count_alert_groups" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."cash_count_alert_members" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."cash_count_bank_evidence" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."cash_count_sessions" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."cash_counts" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."cash_transfer_delete_requests" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."customer_bank_accounts" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."customer_contacts" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."customer_farms" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."customers" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."dashboard_alert_thresholds" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."dashboard_branch_snapshots" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."dashboard_money_events" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."dashboard_refresh_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."dashboard_stock_alert_thresholds" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."document_deletion_audits" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."export_vehicle_weigh_bill_reservations" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."export_vehicle_weigh_bills" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."export_vehicle_weigh_lines" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."financial_transactions" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."history_cleanup_runs" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."history_retention_change_audits" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."history_retention_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."income_expense" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."income_expense_approval_keywords" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."income_expense_approval_requests" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."income_expense_approval_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."income_expense_sale_lines" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."income_sale_items" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."locations" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."money_transfer_cash_details" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."money_transfer_items" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."money_transfer_slips" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."money_transfers" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."payroll_slips" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."profiles" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."report_batches" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."report_items" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."rubber_approval_group_locations" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."rubber_approval_groups" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_approval_requests" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_approval_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_item_evidence_files" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_items" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."rubber_bill_ocr_sources" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."rubber_bills" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."rubber_export_items" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."rubber_exports" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."rubber_weight_alert_group_locations" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."rubber_weight_alert_groups" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."stock_entries" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."stock_entry_approval_requests" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."stock_product_approval_requests" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."stock_products" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."telegram_badge_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."time_payroll_active_periods" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."time_payroll_attendance_exceptions" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."time_payroll_settings" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."time_segments" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."time_tracking_audit_logs" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."time_tracking_resume_schedules" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."transport_staff_bank_accounts" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."transport_staff_contacts" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."transport_staff_plates" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 CREATE POLICY "sms_session_gate" ON "public"."transport_staffs" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
 
 
+
 CREATE POLICY "sms_session_gate" ON "public"."user_locations" AS RESTRICTIVE TO "authenticated" USING (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed")) WITH CHECK (( SELECT "private"."sms_access_allowed"() AS "sms_access_allowed"));
+
 
 
 ALTER TABLE "public"."stock_entries" ENABLE ROW LEVEL SECURITY;
@@ -41997,16 +43453,19 @@ ALTER TABLE "public"."stock_entry_approval_requests" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "stock_entry_approval_requests_read" ON "public"."stock_entry_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND ("public"."can_access_super_admin_features"() OR ("requested_by_user_id" = "auth"."uid"()) OR "public"."can_access_location"("location_id") OR (("target_location_id" IS NOT NULL) AND "public"."can_access_location"("target_location_id"))) AND "private"."history_terminal_row_visible"("request_status", COALESCE("decided_at", "updated_at"))));
 
 
+
 ALTER TABLE "public"."stock_product_approval_requests" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "stock_product_approval_requests_read" ON "public"."stock_product_approval_requests" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND ("public"."can_access_super_admin_features"() OR ("requested_by_user_id" = "auth"."uid"())) AND "private"."history_terminal_row_visible"("request_status", COALESCE("decided_at", "updated_at"))));
 
 
+
 ALTER TABLE "public"."stock_products" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "system managers read telegram badge settings" ON "public"."telegram_badge_settings" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND "public"."can_access_super_admin_features"()));
+
 
 
 ALTER TABLE "public"."telegram_badge_settings" ENABLE ROW LEVEL SECURITY;
@@ -42018,10 +43477,12 @@ ALTER TABLE "public"."time_payroll_active_periods" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "time_payroll_active_periods_read_self_or_manager" ON "public"."time_payroll_active_periods" FOR SELECT TO "authenticated" USING ((("profile_id" = "auth"."uid"()) OR "private"."can_manage_time_payroll_profile"("profile_id")));
 
 
+
 ALTER TABLE "public"."time_payroll_attendance_exceptions" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "time_payroll_attendance_exceptions_read_self_or_manager" ON "public"."time_payroll_attendance_exceptions" FOR SELECT TO "authenticated" USING ((("profile_id" = "auth"."uid"()) OR "private"."can_manage_time_payroll_profile"("profile_id")));
+
 
 
 ALTER TABLE "public"."time_payroll_settings" ENABLE ROW LEVEL SECURITY;
@@ -42030,10 +43491,12 @@ ALTER TABLE "public"."time_payroll_settings" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "time_payroll_settings_read_authenticated" ON "public"."time_payroll_settings" FOR SELECT TO "authenticated" USING ("private"."is_active_user"());
 
 
+
 ALTER TABLE "public"."time_segments" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "time_segments_read_self_or_manager" ON "public"."time_segments" FOR SELECT TO "authenticated" USING ((("profile_id" = "auth"."uid"()) OR "private"."can_manage_time_payroll_profile"("profile_id")));
+
 
 
 ALTER TABLE "public"."time_tracking_audit_logs" ENABLE ROW LEVEL SECURITY;
@@ -42042,10 +43505,12 @@ ALTER TABLE "public"."time_tracking_audit_logs" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "time_tracking_audit_logs_read_global_manager" ON "public"."time_tracking_audit_logs" FOR SELECT TO "authenticated" USING (("private"."is_global_time_payroll_manager"() AND ((("created_at" AT TIME ZONE 'Asia/Bangkok'::"text"))::"date" >= "private"."history_retention_cutoff_date"())));
 
 
+
 ALTER TABLE "public"."time_tracking_resume_schedules" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "time_tracking_resume_schedules_read_self_or_manager" ON "public"."time_tracking_resume_schedules" FOR SELECT TO "authenticated" USING ((("profile_id" = "auth"."uid"()) OR "private"."can_manage_time_payroll_profile"("profile_id")));
+
 
 
 ALTER TABLE "public"."transport_staff_bank_accounts" ENABLE ROW LEVEL SECURITY;
@@ -42058,9 +43523,11 @@ CREATE POLICY "transport_staff_bank_accounts_parent_scope" ON "public"."transpor
   WHERE (("s"."id" = "transport_staff_bank_accounts"."staff_id") AND "private"."can_access_optional_location"("s"."default_location_id")))));
 
 
+
 CREATE POLICY "transport_staff_bank_accounts_select_legacy_global" ON "public"."transport_staff_bank_accounts" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND (EXISTS ( SELECT 1
    FROM "public"."transport_staffs" "s"
   WHERE (("s"."id" = "transport_staff_bank_accounts"."staff_id") AND ("s"."default_location_id" IS NULL))))));
+
 
 
 ALTER TABLE "public"."transport_staff_contacts" ENABLE ROW LEVEL SECURITY;
@@ -42073,9 +43540,11 @@ CREATE POLICY "transport_staff_contacts_parent_scope" ON "public"."transport_sta
   WHERE (("s"."id" = "transport_staff_contacts"."staff_id") AND "private"."can_access_optional_location"("s"."default_location_id")))));
 
 
+
 CREATE POLICY "transport_staff_contacts_select_legacy_global" ON "public"."transport_staff_contacts" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND (EXISTS ( SELECT 1
    FROM "public"."transport_staffs" "s"
   WHERE (("s"."id" = "transport_staff_contacts"."staff_id") AND ("s"."default_location_id" IS NULL))))));
+
 
 
 ALTER TABLE "public"."transport_staff_plates" ENABLE ROW LEVEL SECURITY;
@@ -42088,9 +43557,11 @@ CREATE POLICY "transport_staff_plates_parent_scope" ON "public"."transport_staff
   WHERE (("s"."id" = "transport_staff_plates"."staff_id") AND "private"."can_access_optional_location"("s"."default_location_id")))));
 
 
+
 CREATE POLICY "transport_staff_plates_select_legacy_global" ON "public"."transport_staff_plates" FOR SELECT TO "authenticated" USING (("private"."can_access_business_modules"() AND (EXISTS ( SELECT 1
    FROM "public"."transport_staffs" "s"
   WHERE (("s"."id" = "transport_staff_plates"."staff_id") AND ("s"."default_location_id" IS NULL))))));
+
 
 
 ALTER TABLE "public"."transport_staffs" ENABLE ROW LEVEL SECURITY;
@@ -42099,7 +43570,9 @@ ALTER TABLE "public"."transport_staffs" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "transport_staffs_location_scope" ON "public"."transport_staffs" TO "authenticated" USING ("private"."can_access_optional_location"("default_location_id")) WITH CHECK ("private"."can_access_optional_location"("default_location_id"));
 
 
+
 CREATE POLICY "transport_staffs_select_legacy_global" ON "public"."transport_staffs" FOR SELECT TO "authenticated" USING ((("default_location_id" IS NULL) AND "private"."can_access_business_modules"()));
+
 
 
 ALTER TABLE "public"."user_locations" ENABLE ROW LEVEL SECURITY;
@@ -42108,16 +43581,36 @@ ALTER TABLE "public"."user_locations" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "user_locations_delete_scoped_admin" ON "public"."user_locations" FOR DELETE TO "authenticated" USING (("private"."can_manage_location"("location_id") AND "private"."can_manage_profile"("user_id")));
 
 
+
 CREATE POLICY "user_locations_insert_scoped_admin" ON "public"."user_locations" FOR INSERT TO "authenticated" WITH CHECK (("private"."can_manage_location"("location_id") AND "private"."can_manage_profile"("user_id")));
+
 
 
 CREATE POLICY "user_locations_select_authorized" ON "public"."user_locations" FOR SELECT TO "authenticated" USING (("private"."is_active_user"() AND (("user_id" = "auth"."uid"()) OR "private"."can_view_profile"("user_id"))));
 
 
+
 CREATE POLICY "user_locations_update_scoped_admin" ON "public"."user_locations" FOR UPDATE TO "authenticated" USING (("private"."can_manage_location"("location_id") AND "private"."can_manage_profile"("user_id"))) WITH CHECK (("private"."can_manage_location"("location_id") AND "private"."can_manage_profile"("user_id")));
 
 
+
+
+
+ALTER PUBLICATION "supabase_realtime" OWNER TO "postgres";
+
+
+
+
+
+
+
+
+
+
+
+
 GRANT USAGE ON SCHEMA "private" TO "authenticated";
+
 
 
 GRANT USAGE ON SCHEMA "public" TO "postgres";
@@ -42126,292 +43619,1128 @@ GRANT USAGE ON SCHEMA "public" TO "authenticated";
 GRANT USAGE ON SCHEMA "public" TO "service_role";
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 REVOKE ALL ON FUNCTION "private"."allocate_income_expense_suffix"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."allocate_rubber_bill_suffix"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."append_dashboard_money_event"("p_source_type" "text", "p_source_id" "uuid", "p_action" "text", "p_payload" "jsonb", "p_actor_user_id" "uuid", "p_actor_name" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."apply_currency_payment"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."purchase_product"() FROM PUBLIC;
+
 
 
 GRANT ALL ON TABLE "public"."rubber_bills" TO "service_role";
 
 
+
 GRANT SELECT("id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("client_temp_id") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("local_bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("server_bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("idempotency_key") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("sync_status") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("record_status") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("location_id") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("bill_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("bill_date") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("customer_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("customer_name") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("bill_type") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("deduct_weight") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("weight") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("rubber_value") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("average_price") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("deduction_total") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("net_total") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("acid_pack_count") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("locked_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("client_recorded_at") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("client_created_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("server_received_at") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("revision_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("deleted_at") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("deleted_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("deleted_by_phone") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("created_by_user_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("created_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("created_by_phone") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("created_at") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("updated_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("configured_price_snapshot") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("approval_state") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("approved_by_name") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("approval_revision_no") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("net_weight") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("net_rubber_value") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("payable_before_rounding") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("source_rubber_export_id") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("source_export_no") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("received_at") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("received_age_hours") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("received_age_is_estimated") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("evidence_completion_id") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("evidence_manual_correction_count") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("formula_version") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("input_method") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("has_ocr_source_image") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("product_type") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 GRANT SELECT("currency_payment") ON TABLE "public"."rubber_bills" TO "authenticated";
 
 
+
 GRANT SELECT("purchase_fsc") ON TABLE "public"."rubber_bills" TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."apply_purchase_cash_difference"("request" "uuid", "bill" "public"."rubber_bills") FROM PUBLIC;
 
 
-REVOKE ALL ON FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean, "p_audit_comment" "text") FROM PUBLIC;
+
+REVOKE ALL ON FUNCTION "private"."apply_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean, "p_comment" "text") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."apply_time_payroll_payment_before_currency"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_require_unlocked" boolean, "p_audit_comment" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."apply_time_tracking_deductions"("p_profile_id" "uuid", "p_through_month" "date") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."archive_terminal_approval_request"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_attendance_month_open"("p_profile_id" "uuid", "p_month" "text") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_attendance_range_open"("p_profile_id" "uuid", "p_start_date" "date", "p_end_date" "date") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_attendance_range_without_payroll_slip"("p_profile_id" "uuid", "p_start_date" "date", "p_end_date" "date") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_cash_alert_group_not_empty"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_cash_alert_group_row_not_empty"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_fsc_purchase"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_income_expense_numbering"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_purchase_export_scope"("p_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_purchase_payload"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_purchase_wex_scope"("p_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_report_creation_unblocked"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_rubber_approval_group_not_empty"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_rubber_approval_group_row_not_empty"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_rubber_approval_price"("p_request_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_rubber_bill_numbering"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assert_rubber_weight_alert_group_not_empty"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assert_rubber_weight_alert_group_row_not_empty"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."assign_deleted_purchase_product"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."assign_rubber_bill_formula_version"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."bill_device_reset_snapshot"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."bind_currency_submission"("domain" "text", "payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."branch_bonus_batch_calculate"("p_location" "uuid", "p_review" "text", "p_periods" "jsonb", "p_as_of" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."branch_bonus_calculate"("p_location" "uuid", "p_input" "jsonb", "p_as_of" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."branch_bonus_changes"("p_location" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."branch_bonus_history"("p_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."branch_bonus_page_fingerprint"("p_snapshot" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."branch_bonus_present"("p_snapshot" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."branch_bonus_reference"("p_location" "uuid", "p_periods" "jsonb", "p_excluded" "uuid"[]) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."branch_bonus_require_manager"("p_location" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."branch_bonus_review"("p_location" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."broadcast_purchase_queue_change"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."calculate_dashboard_summary"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."calculate_dashboard_summary_before_currency"("p_location_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_access_business_modules"() FROM PUBLIC;
@@ -42419,320 +44748,424 @@ GRANT ALL ON FUNCTION "private"."can_access_business_modules"() TO "authenticate
 GRANT ALL ON FUNCTION "private"."can_access_business_modules"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_access_location"("target_location" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_access_location"("target_location" "uuid") TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_access_money_transfer_module"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_access_money_transfer_module"() TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_access_optional_location"("target_location" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_access_optional_location"("target_location" "uuid") TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_access_super_admin_features"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_access_super_admin_features"() TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_approve_browser"("p_actor" "uuid", "p_target" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_approve_rubber_bills"("p_location" "uuid") TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_manage_location"("target_location" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_manage_location"("target_location" "uuid") TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_manage_master_data"("p_location" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_manage_master_data"("p_location" "uuid") TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_manage_profile"("target_user" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_manage_profile"("target_user" "uuid") TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_manage_rubber_exports"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_manage_rubber_exports"("p_location_id" "uuid") TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_manage_time_payroll_profile"("target_profile_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_manage_time_payroll_profile"("target_profile_id" "uuid") TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_receive_purchase_queue_topic"("p_topic" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_receive_purchase_queue_topic"("p_topic" "text") TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_request_dashboard_refresh"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."can_use_cash_count"("p_location_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."can_view_profile"("target_user" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."can_view_profile"("target_user" "uuid") TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."capture_branch_bonus_source_loss"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."capture_cash_count_currency"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."capture_dashboard_money_source"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."capture_financial_history_creator"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."capture_income_background_approval_outcome"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."capture_income_create_approval_outcome"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."capture_locked_purchase_request"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."capture_money_history_creator"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."capture_payroll_history_creator_name"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."capture_time_payroll_employment_boundary"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."cash_count_counts_valid"("p_counts" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."cash_count_counts_valid"("p_counts" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."cash_count_due_date"("p_location_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."cash_count_kip_total"("p_counts" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."cash_count_lock_state"("p_location_id" "uuid", "p_now" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."cash_count_retention_has_work"("p_days" integer) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."cash_count_start_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."cash_count_start_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."cash_count_total"("p_counts" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."cash_count_total"("p_counts" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."claim_dashboard_branch"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."cleanup_abandoned_cash_count_rounds"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."cleanup_history_retention"("p_batch_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."cleanup_rex_payment_cancel_history"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."cleanup_scheduler_history"("p_batch_size" integer) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."clear_cash_count_unlock_on_submit"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."clear_weight_evidence_completion_on_bill_change"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."compact_purchase_change_history"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."compact_rubber_queue_history"("p_days" integer, "p_batch_size" integer) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."complete_purchase_cancellation"("p_request_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."create_branch_rubber_receipt"("p_destination_location_id" "uuid", "p_source_rubber_export_id" "uuid", "p_remaining_yard_weight" numeric) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."create_income_expense_approval_request_20260805080000"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."create_report_batch_at"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone, "p_actor_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."currency_correction_requires_approval"("payload" "jsonb", "purchase" boolean) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."currency_effects"("p" "jsonb", "base" numeric, "tx_type" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."current_user_role"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."current_user_role"() TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."dashboard_dirty_all_active_locations"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."dashboard_dirty_location_columns"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."dashboard_dirty_money_transfer_dependents"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."dashboard_dirty_rubber_bill_items"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."dashboard_money_event_entry"("p_event_key" "text", "p_location_id" "uuid", "p_kind" "text", "p_number" "text", "p_title" "text", "p_direction" "text", "p_amount" numeric, "p_fingerprint" "jsonb", "p_actor_user_id" "uuid", "p_actor_name" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."dashboard_money_source_entries"("p_source_type" "text", "p_source_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."dashboard_money_source_entries_before_creator_snapshot"("p_source_type" "text", "p_source_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."dashboard_money_source_entries_before_time_payroll_payment"("p_source_type" "text", "p_source_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."dashboard_require_manager"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."dashboard_require_refresh_access"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."dashboard_retry_delay"("p_failure_count" integer) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."dashboard_rollover_if_needed"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."dashboard_seed_active_location"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."delete_money_transfer"("p_transfer_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."delete_time_payroll_transfer_for_source"("p_source_type" "text", "p_source_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."delete_withdrawal_adjustment"("p_adjustment_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."effective_rubber_approval_settings"("p_location_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."effective_time_payroll_settings"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."enforce_business_module_write"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."enforce_complete_wex_before_reservation"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."enforce_rubber_bill_ocr_source_update"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."enforce_time_tracking_expense_relation"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."exception_attendance_summary"("p_profile_id" "uuid", "p_period_start" timestamp with time zone, "p_period_end" timestamp with time zone, "p_now" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."finish_currency_submission"("p_domain" "text", "payload" "jsonb", "result" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."get_income_expense_feed_before_numbering_20261101"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."get_income_expense_feed_before_numbering_20261101"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."get_money_weight_threshold_alert_check"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."get_money_weight_threshold_alert_check"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_branch_bonus_history"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_branch_bonus_truncate"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_cancelled_purchase_payment"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_cash_count_movement"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_fsc_coupon_fields"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_individual_bonus_history"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_individual_bonus_truncate"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_kip_transfer_source"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_payment_bundle_slip"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_payment_bundle_transfer"() FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."guard_payroll_currency"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_pending_work_request"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_purchase_cash_returned"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_purchase_fsc"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_purchase_settlement"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_purchase_ui_fields"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_reported_entity"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_rex_payment_source"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_rubber_export_work_transfer"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."guard_sms_phone_change"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_time_payroll_payment_source"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."guard_time_payroll_transfer"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."has_time_payroll_manager_access"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."has_time_payroll_manager_access"() TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."has_zero_reference_currency"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."history_cleanup_summary"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."history_retention_cutoff_date"("p_days" integer) FROM PUBLIC;
@@ -42740,18 +45173,23 @@ GRANT ALL ON FUNCTION "private"."history_retention_cutoff_date"("p_days" integer
 GRANT ALL ON FUNCTION "private"."history_retention_cutoff_date"("p_days" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."history_retention_days"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."history_retention_days"() TO "authenticated";
 GRANT ALL ON FUNCTION "private"."history_retention_days"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."history_retention_has_work"("p_days" integer) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."history_retention_preview_rows"("p_days" integer) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."history_scheduler_preview"("p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."history_terminal_row_visible"("p_status" "text", "p_completed_at" timestamp with time zone) FROM PUBLIC;
@@ -42759,93 +45197,126 @@ GRANT ALL ON FUNCTION "private"."history_terminal_row_visible"("p_status" "text"
 GRANT ALL ON FUNCTION "private"."history_terminal_row_visible"("p_status" "text", "p_completed_at" timestamp with time zone) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."income_expense_feed_row_sort_key"("p_row" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."income_expense_operational_row"("p_location_id" "uuid", "p_source_kind" "text", "p_source_id" "uuid", "p_source_date" "date") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."income_expense_operational_row_before_currency"("p_location_id" "uuid", "p_source_kind" "text", "p_source_id" "uuid", "p_source_date" "date") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."income_expense_operational_row_before_payroll_currency"("p_location_id" "uuid", "p_source_kind" "text", "p_source_id" "uuid", "p_source_date" "date") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."income_expense_pending_fields"("p_location_id" "uuid", "p_row" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."income_expense_submission_fingerprint"("p_payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."individual_bonus_calculate"("p_input" "jsonb", "p_as_of" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."individual_bonus_calculate_before_dried"("p_input" "jsonb", "p_as_of" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."individual_bonus_calculate_before_products"("p_input" "jsonb", "p_as_of" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."individual_bonus_input"("p_input" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."individual_bonus_input_before_dried"("p_input" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."individual_bonus_input_before_products"("p_input" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."individual_bonus_loss_tier"("p_sources" "jsonb", "p_target" numeric, "p_actual" numeric) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."individual_bonus_product_calculate"("p_input" "jsonb", "p_as_of" timestamp with time zone, "p_product" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."individual_bonus_require_manager"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."individual_bonus_tier"("p_relative" numeric) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."is_active_user"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."is_active_user"() TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."is_global_time_payroll_manager"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."is_global_time_payroll_manager"() TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."is_super_admin"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."is_super_admin"() TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."is_time_payroll_manager"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."is_time_payroll_manager"() TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "private"."is_time_payroll_month_closed"("p_profile_id" "uuid", "p_month" "text") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."latest_withdrawal_target"("p_withdrawal_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."lock_branch_bonus_history_change"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."lock_report_locations"("p_location_ids" "uuid"[]) FROM PUBLIC;
+
 
 
 GRANT ALL ON TABLE "public"."rubber_export_payments" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_export_payments" TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."lock_rubber_export_payment"("p_export_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."mark_branch_bonus_source_gap"("p_location" "uuid", "p_day" "date", "p_kind" "text") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."mark_dashboard_dirty"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."money_history_source_creator"("p_type" "text", "p_id" "uuid") FROM PUBLIC;
+
 
 
 GRANT ALL ON TABLE "public"."money_transfers" TO "anon";
@@ -42853,396 +45324,538 @@ GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."money_trans
 GRANT ALL ON TABLE "public"."money_transfers" TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."money_transfer_is_financially_effective"("p_transfer" "public"."money_transfers") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."money_transfer_ocr_fingerprint"("p_reference_number" "text", "p_amount" numeric, "p_transaction_date" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."money_transfer_source_relations"("p_location_id" "uuid", "p_source_type" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."next_document_sequence"("p_document_kind" "text", "p_location_id" "uuid", "p_document_date" "date") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."next_master_member_id"("p_kind" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."normalize_income_sale_lines"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."normalize_rubber_bill_calculation_payload"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."normalized_export_vehicle_weigh_lines"("p_location_id" "uuid", "p_lines" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."payment_bundle_mutation_enabled"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."payment_bundle_summary"("p_bundle_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."plan_time_tracking_deductions"("p_profile_id" "uuid", "p_daily_wage" numeric, "p_through_month" "date", "p_rebuild_open" boolean) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."preflight_income_sale_stock"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."prepare_payroll_slip_adjustment_snapshot"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."prepare_payroll_slip_outstanding_snapshot"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."prepare_payroll_slip_source_snapshot"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."preserve_income_expense_number"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."preserve_rubber_bill_number"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."prevent_approved_adjustment_delete"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."prevent_location_code_change"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."process_dashboard_refresh_tick"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."process_rubber_queue"("p_limit" integer) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."process_rubber_queue_batch"("p_limit" integer, "p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."purchase_admitted_before_cash_lock"("p_location" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."purchase_bill_locked"("bill" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."purchase_correction_allowed"("kind" "text", "entity" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."purchase_daily_source_id"("p_product" "text", "p_date" "date") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."purchase_dashboard_metrics"("p_location_id" "uuid", "p_product" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rebuild_active_report_balance_chain"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rebuild_dashboard_branch"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rebuild_dashboard_branch_automatic"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rebuild_dashboard_branch_target"("p_location_id" "uuid", "p_claimed_version" bigint) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rebuild_open_deductions_after_attendance"("p_profile_id" "uuid", "p_actor" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rebuild_open_deductions_for_adjustment"("p_profile_id" "uuid", "p_actor" "uuid", "p_adjustment_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rebuild_open_time_payroll_deductions"("p_profile_id" "uuid", "p_actor" "uuid", "p_cause" "text") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rebuild_open_withdrawal_deductions"("p_profile_id" "uuid", "p_actor" "uuid", "p_withdrawal_id" "uuid", "p_adjustment_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."reconcile_dashboard_money_source"("p_source_type" "text", "p_source_id" "uuid", "p_actor_user_id" "uuid", "p_actor_name" "text", "p_emit_events" boolean) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."reconcile_rubber_export_payment"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."reject_expired_approval_request_replay"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."replace_time_payroll_attendance_exceptions"("p_profile_id" "uuid", "p_month" "text", "p_selections" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."report_creation_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."report_creation_blockers_before_rex_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."report_income_expense_period_rows"("p_report_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."report_income_expense_period_rows_before_currency"("p_report_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."report_income_expense_period_rows_before_time_payroll_payment"("p_report_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."report_income_expense_period_rows_before_withdrawal_adjustments"("p_report_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."report_native_currency_rows"("p_report_id" "uuid") FROM PUBLIC;
 
 
+
+REVOKE ALL ON FUNCTION "private"."report_native_currency_rows_before_payroll_currency"("p_report_id" "uuid") FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."reportable_items"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."reportable_items_before_cancellation"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."reportable_items_before_payment_bundles"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."reportable_items_before_purchase_corrections"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."reportable_items_before_time_payroll_payment"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."require_atomic_money_transfer_delete"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."reserve_rubber_bill_ocr_source"("p_payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."reset_rex_payment_draft"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."reset_rubber_price_allowances"("p_now" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."resolve_bill_number_issuer"("p_id" "uuid", "p_location" "uuid", "p_base" "text") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."resolve_rubber_bill_price_policy_before_queue"("p_location_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."resolve_rubber_bill_price_policy_without_quota"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."restate_purchase_exports"("source_bill" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."restate_purchase_transfer"("source_bill" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."revoke_browser_on_manager_promotion"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."revoke_browser_on_password_change"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_actor_active"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_actor_approves_request"("p_request" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_actor_can_approve"("p_location" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_actor_location"("p_location" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_actor_manager"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_bill_current_work_items"("p_location_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_bill_is_branch_receipt_reportable"("p_bill_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_bill_is_export_reportable"("p_bill_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_bill_is_payable"("p_bill_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_bill_report_blockers"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_bill_report_blockers_before_queue"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_bill_submission_decision"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_bill_submission_fingerprint"("p_payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_evaluation_time"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_execution_actor"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_execution_job"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_export_candidates"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_export_candidates"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[], "p_current_export_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_queue_acid_balance"("p_location_id" "uuid", "p_product_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."rubber_queue_history_finished_at"("j" "private"."rubber_queue_jobs") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_queue_view"("j" "private"."rubber_queue_jobs") FROM PUBLIC;
+
 
 
 GRANT ALL ON TABLE "public"."rubber_bill_approval_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_bill_approval_requests" TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."rubber_request_max_price"("r" "public"."rubber_bill_approval_requests") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."save_customer_master_data_base"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."save_master_data"("p_kind" "text", "payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."save_transport_staff_master_data_base"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."scheduler_history_cleanup_summary"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."set_purchase_approval_context"("p_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."shared_create_rubber_weight_alert_group"("p_location_ids" "uuid"[], "p_threshold_kg" integer) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."shared_delete_rubber_weight_alert_group"("p_group_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."shared_list_rubber_weight_alert_groups"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."shared_update_rubber_weight_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_kg" integer) FROM PUBLIC;
+
 
 
 GRANT ALL ON FUNCTION "private"."sms_access_allowed"() TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "private"."stamp_income_expense_keyword_disable"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."stamp_rubber_command_resolution"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."sync_income_expense_before_numbering_20261101"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."sync_income_expense_before_numbering_20261101"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "private"."sync_income_expense_dispatch_20260805020000"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."sync_income_sale_bill"("payload" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."sync_rubber_bill_approval_20260823010000"("payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."telegram_badge_latest_slot"("p_now" timestamp with time zone, "p_start_time" time without time zone, "p_end_time" time without time zone, "p_interval_minutes" integer) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."telegram_badge_require_manager"() FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."time_payroll_attendance_revision"("p_profile_id" "uuid", "p_month" "text") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."time_payroll_branch_paid_amount"("p_source_amount" numeric, "p_contract_version" smallint, "p_channel" "text", "p_transfer_amount" numeric, "p_expense_location_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."time_payroll_day_earned_at"("p_now" timestamp with time zone, "p_workday_end_time" time without time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."time_payroll_missing_slip_badge_counts"("p_now" timestamp with time zone) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."time_payroll_missing_slip_months"("p_now" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."time_payroll_slip_outstanding_snapshot"("p_profile_id" "uuid", "p_month" "text", "p_as_of" timestamp with time zone, "p_deducted_this_slip" numeric) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."time_payroll_slip_source_snapshot"("p_profile_id" "uuid", "p_month" "text", "p_as_of" timestamp with time zone) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."try_rubber_bill_submission_fingerprint"("p_payload" "jsonb") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."valid_fsc_notice"("n" "jsonb") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."validate_cash_alert_group_input"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_amount" numeric) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."validate_currency_approval_payload"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."validate_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."validate_purchase_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb", "purchase" boolean) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."validate_rubber_approval_group_v2_input"("p_location_ids" "uuid"[], "p_edit_window_minutes" integer, "p_price_allowance" numeric) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."validate_rubber_effective_price_cap"("p_central_price" numeric, "p_price_allowance" numeric) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."validate_rubber_export_selection"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."validate_rubber_export_selection"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[], "p_current_export_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."validate_rubber_price_allowance"("p_price_allowance" numeric) FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."validate_rubber_weight_alert_group_input"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_kg" integer) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."validate_time_payroll_payment"("p_payment" "jsonb", "p_source_amount" numeric) FROM PUBLIC;
 
 
+
+REVOKE ALL ON FUNCTION "private"."validate_time_payroll_payment_before_currency"("p_payment" "jsonb", "p_source_amount" numeric) FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."validate_wex_rubber_exports"("p_location_id" "uuid", "p_wex_id" "uuid", "p_rubber_export_ids" "uuid"[]) FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "private"."wake_cash_paused_purchase_jobs"() FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."withdrawal_adjustment_blocking_slip"("p_adjustment_id" "uuid") FROM PUBLIC;
 
 
+
 REVOKE ALL ON FUNCTION "private"."withdrawal_closed_floor"("p_withdrawal_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "public"."activate_exception_attendance"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."activate_exception_attendance"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."adjust_rubber_export_weight"("p_export_id" "uuid", "p_current_weight" numeric, "p_expected_current_weight" numeric, "p_note" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."adjust_rubber_export_weight"("p_export_id" "uuid", "p_current_weight" numeric, "p_expected_current_weight" numeric, "p_note" "text") TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slip" "jsonb") FROM PUBLIC;
@@ -43250,9 +45863,11 @@ GRANT ALL ON FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "
 GRANT ALL ON FUNCTION "public"."append_purchase_transfer_slip"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slip" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."apply_purchase_advance"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_bill_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."apply_purchase_advance"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_bill_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."apply_purchase_advance"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_bill_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_approval_request"("p_request_id" "uuid") FROM PUBLIC;
@@ -43260,20 +45875,25 @@ GRANT ALL ON FUNCTION "public"."approve_rubber_bill_approval_request"("p_request
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_approval_request"("p_request_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_before_cancellation"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_before_cancellation"("p_request_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_before_commands_20261028010000"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_before_commands_20261028010000"("p_request_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_before_currency"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_before_currency"("p_request_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."approve_rubber_bill_before_locked_correction"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."approve_rubber_bill_before_locked_correction"("p_request_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."begin_admin_password_reset"("p_target_user_id" "uuid", "p_request_id" "uuid") FROM PUBLIC;
@@ -43281,8 +45901,10 @@ GRANT ALL ON FUNCTION "public"."begin_admin_password_reset"("p_target_user_id" "
 GRANT ALL ON FUNCTION "public"."begin_admin_password_reset"("p_target_user_id" "uuid", "p_request_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."bootstrap_browser_approval"("p_user" "uuid", "p_session" "uuid", "p_hash" "text", "p_label" "text", "p_request" boolean, "p_resubmit" boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."bootstrap_browser_approval"("p_user" "uuid", "p_session" "uuid", "p_hash" "text", "p_label" "text", "p_request" boolean, "p_resubmit" boolean) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."calculate_paid_work_days"("p_profile_id" "uuid", "p_period_start" timestamp with time zone, "p_period_end" timestamp with time zone) FROM PUBLIC;
@@ -43290,9 +45912,11 @@ GRANT ALL ON FUNCTION "public"."calculate_paid_work_days"("p_profile_id" "uuid",
 GRANT ALL ON FUNCTION "public"."calculate_paid_work_days"("p_profile_id" "uuid", "p_period_start" timestamp with time zone, "p_period_end" timestamp with time zone) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."calculate_time_segment_paid_days"("p_start_time" timestamp with time zone, "p_end_time" timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."calculate_time_segment_paid_days"("p_start_time" timestamp with time zone, "p_end_time" timestamp with time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."calculate_time_segment_paid_days"("p_start_time" timestamp with time zone, "p_end_time" timestamp with time zone) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."can_access_location"("target_location" "uuid") FROM PUBLIC;
@@ -43300,9 +45924,11 @@ GRANT ALL ON FUNCTION "public"."can_access_location"("target_location" "uuid") T
 GRANT ALL ON FUNCTION "public"."can_access_location"("target_location" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."can_access_super_admin_features"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."can_access_super_admin_features"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."can_access_super_admin_features"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."cancel_cash_count_session"("p_session_id" "uuid") FROM PUBLIC;
@@ -43310,9 +45936,11 @@ GRANT ALL ON FUNCTION "public"."cancel_cash_count_session"("p_session_id" "uuid"
 GRANT ALL ON FUNCTION "public"."cancel_cash_count_session"("p_session_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."cancel_time_payroll_active_period_schedule"("p_profile_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."cancel_time_payroll_active_period_schedule"("p_profile_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."cancel_time_payroll_active_period_schedule"("p_profile_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."change_time_tracking_expense_location"("p_source_type" "text", "p_source_id" "uuid", "p_expense_location_id" "uuid", "p_comment" "text") FROM PUBLIC;
@@ -43320,9 +45948,11 @@ GRANT ALL ON FUNCTION "public"."change_time_tracking_expense_location"("p_source
 GRANT ALL ON FUNCTION "public"."change_time_tracking_expense_location"("p_source_type" "text", "p_source_id" "uuid", "p_expense_location_id" "uuid", "p_comment" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."change_time_tracking_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_comment" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."change_time_tracking_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_comment" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."change_time_tracking_payment"("p_source_type" "text", "p_source_id" "uuid", "p_payment" "jsonb", "p_comment" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."check_cash_count"("p_count_id" "uuid") FROM PUBLIC;
@@ -43330,9 +45960,11 @@ GRANT ALL ON FUNCTION "public"."check_cash_count"("p_count_id" "uuid") TO "authe
 GRANT ALL ON FUNCTION "public"."check_cash_count"("p_count_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."check_sms_access"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."check_sms_access"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."check_sms_access"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."claim_dashboard_refresh_now"("p_location_id" "uuid", "p_requested_version" bigint) FROM PUBLIC;
@@ -43340,12 +45972,15 @@ GRANT ALL ON FUNCTION "public"."claim_dashboard_refresh_now"("p_location_id" "uu
 GRANT ALL ON FUNCTION "public"."claim_dashboard_refresh_now"("p_location_id" "uuid", "p_requested_version" bigint) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."claim_sms_ip_budget"("p_hash" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."claim_sms_ip_budget"("p_hash" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."claim_telegram_badge_dispatch"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."claim_telegram_badge_dispatch"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") FROM PUBLIC;
@@ -43353,9 +45988,11 @@ GRANT ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "u
 GRANT ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_manual_correction_count" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_manual_correction_count" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."claim_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_manual_correction_count" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."commit_time_tracking_wage_recalculation"("p_profile_id" "uuid", "p_daily_wage" numeric, "p_expected_digest" "text") FROM PUBLIC;
@@ -43363,16 +46000,20 @@ GRANT ALL ON FUNCTION "public"."commit_time_tracking_wage_recalculation"("p_prof
 GRANT ALL ON FUNCTION "public"."commit_time_tracking_wage_recalculation"("p_profile_id" "uuid", "p_daily_wage" numeric, "p_expected_digest" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."complete_admin_password_reset"("p_audit_id" "uuid", "p_status" "text", "p_error_code" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."complete_admin_password_reset"("p_audit_id" "uuid", "p_status" "text", "p_error_code" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."complete_telegram_badge_dispatch"("p_claim_token" "uuid", "p_outcome" "text", "p_error" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."complete_telegram_badge_dispatch"("p_claim_token" "uuid", "p_outcome" "text", "p_error" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."configure_telegram_badge_dispatcher"("p_edge_url" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."configure_telegram_badge_dispatcher"("p_edge_url" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."confirm_branch_bonus"("p_location" "uuid", "p_id" "uuid", "p_input" "jsonb", "p_expected" "text", "p_final_amount" numeric) FROM PUBLIC;
@@ -43380,9 +46021,11 @@ GRANT ALL ON FUNCTION "public"."confirm_branch_bonus"("p_location" "uuid", "p_id
 GRANT ALL ON FUNCTION "public"."confirm_branch_bonus"("p_location" "uuid", "p_id" "uuid", "p_input" "jsonb", "p_expected" "text", "p_final_amount" numeric) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."confirm_branch_bonus_batch"("p_location" "uuid", "p_id" "uuid", "p_review" "text", "p_periods" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."confirm_branch_bonus_batch"("p_location" "uuid", "p_id" "uuid", "p_review" "text", "p_periods" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."confirm_branch_bonus_batch"("p_location" "uuid", "p_id" "uuid", "p_review" "text", "p_periods" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_input" "jsonb", "p_expected" "text") FROM PUBLIC;
@@ -43390,9 +46033,11 @@ GRANT ALL ON FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_inpu
 GRANT ALL ON FUNCTION "public"."confirm_individual_bonus"("p_id" "uuid", "p_input" "jsonb", "p_expected" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."confirm_rubber_export_payment"("p_export_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."confirm_rubber_export_payment"("p_export_id" "uuid", "p_expected_revision" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."confirm_rubber_export_payment"("p_export_id" "uuid", "p_expected_revision" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") FROM PUBLIC;
@@ -43400,9 +46045,11 @@ GRANT ALL ON FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id
 GRANT ALL ON FUNCTION "public"."correct_time_payroll_period_start"("p_profile_id" "uuid", "p_period_id" "uuid", "p_start_on" "date") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."correct_time_payroll_resume_start"("p_profile_id" "uuid", "p_start_on" "date") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."correct_time_payroll_resume_start"("p_profile_id" "uuid", "p_start_on" "date") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."correct_time_payroll_resume_start"("p_profile_id" "uuid", "p_start_on" "date") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_admin_user_profile"("p_user_id" "uuid", "p_phone" "text", "p_name" "text", "p_role" "text", "p_location_ids" "uuid"[], "p_password_plaintext" "text", "p_password_auth_version" "uuid") FROM PUBLIC;
@@ -43410,9 +46057,11 @@ GRANT ALL ON FUNCTION "public"."create_admin_user_profile"("p_user_id" "uuid", "
 GRANT ALL ON FUNCTION "public"."create_admin_user_profile"("p_user_id" "uuid", "p_phone" "text", "p_name" "text", "p_role" "text", "p_location_ids" "uuid"[], "p_password_plaintext" "text", "p_password_auth_version" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_cash_alert_group"("p_location_ids" "uuid"[], "p_threshold_amount" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_cash_alert_group"("p_location_ids" "uuid"[], "p_threshold_amount" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_cash_alert_group"("p_location_ids" "uuid"[], "p_threshold_amount" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_cash_branch_transfer"("payload" "jsonb") FROM PUBLIC;
@@ -43420,13 +46069,16 @@ GRANT ALL ON FUNCTION "public"."create_cash_branch_transfer"("payload" "jsonb") 
 GRANT ALL ON FUNCTION "public"."create_cash_branch_transfer"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_export_vehicle_weigh_bill"("p_location_id" "uuid", "p_lines" "jsonb", "p_rubber_export_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_export_vehicle_weigh_bill"("p_location_id" "uuid", "p_lines" "jsonb", "p_rubber_export_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_export_vehicle_weigh_bill"("p_location_id" "uuid", "p_lines" "jsonb", "p_rubber_export_ids" "uuid"[]) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_income_expense_approval_before_currency"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_income_expense_approval_before_currency"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_income_expense_approval_request"("payload" "jsonb") FROM PUBLIC;
@@ -43434,9 +46086,11 @@ GRANT ALL ON FUNCTION "public"."create_income_expense_approval_request"("payload
 GRANT ALL ON FUNCTION "public"."create_income_expense_approval_request"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_or_update_payment_bundle"("p_location_id" "uuid", "p_bundle_type" "text", "p_customer_id" "uuid", "p_account_number" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_or_update_payment_bundle"("p_location_id" "uuid", "p_bundle_type" "text", "p_customer_id" "uuid", "p_account_number" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_or_update_payment_bundle"("p_location_id" "uuid", "p_bundle_type" "text", "p_customer_id" "uuid", "p_account_number" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_report_batch"("p_location_id" "uuid") FROM PUBLIC;
@@ -43444,9 +46098,11 @@ GRANT ALL ON FUNCTION "public"."create_report_batch"("p_location_id" "uuid") TO 
 GRANT ALL ON FUNCTION "public"."create_report_batch"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_rubber_approval_group_v2"("p_location_ids" "uuid"[], "p_edit_window_minutes" integer, "p_price_allowance" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_rubber_approval_group_v2"("p_location_ids" "uuid"[], "p_edit_window_minutes" integer, "p_price_allowance" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_rubber_approval_group_v2"("p_location_ids" "uuid"[], "p_edit_window_minutes" integer, "p_price_allowance" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) FROM PUBLIC;
@@ -43454,9 +46110,11 @@ GRANT ALL ON FUNCTION "public"."create_rubber_export"("p_location_id" "uuid", "p
 GRANT ALL ON FUNCTION "public"."create_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_rubber_weight_alert_group"("p_location_ids" "uuid"[], "p_threshold_kg" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_rubber_weight_alert_group"("p_location_ids" "uuid"[], "p_threshold_kg" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_rubber_weight_alert_group"("p_location_ids" "uuid"[], "p_threshold_kg" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_stock_entry_delete_approval_request"("payload" "jsonb") FROM PUBLIC;
@@ -43464,13 +46122,16 @@ GRANT ALL ON FUNCTION "public"."create_stock_entry_delete_approval_request"("pay
 GRANT ALL ON FUNCTION "public"."create_stock_entry_delete_approval_request"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_stock_product_approval_request"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_stock_product_approval_request"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_stock_product_approval_request"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_stock_product_with_sale_item"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_stock_product_with_sale_item"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean) FROM PUBLIC;
@@ -43478,13 +46139,21 @@ GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip"("p_profile_id
 GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_expense_location_id" "uuid", "p_comment" "text", "p_expected_net_pay" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_expense_location_id" "uuid", "p_comment" "text", "p_expected_net_pay" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_expense_location_id" "uuid", "p_comment" "text", "p_expected_net_pay" numeric) TO "service_role";
 
 
+
+REVOKE ALL ON FUNCTION "public"."create_time_tracking_payroll_slip_before_retry"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_payment" "jsonb", "p_comment" "text", "p_expected_net_pay" numeric) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip_before_retry"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_payment" "jsonb", "p_comment" "text", "p_expected_net_pay" numeric) TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_payroll_slip_internal_20260901"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip_internal_20260901"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_payroll_slip_with_payment"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_payment" "jsonb", "p_comment" "text", "p_expected_net_pay" numeric) FROM PUBLIC;
@@ -43492,9 +46161,11 @@ GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip_with_payment"(
 GRANT ALL ON FUNCTION "public"."create_time_tracking_payroll_slip_with_payment"("p_profile_id" "uuid", "p_month" "text", "p_auto_start_next_month" boolean, "p_payment" "jsonb", "p_comment" "text", "p_expected_net_pay" numeric) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_transaction"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_time_tracking_transaction"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_time_tracking_transaction"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_transaction"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_expense_location_id" "uuid", "p_comment" "text") FROM PUBLIC;
@@ -43502,8 +46173,15 @@ GRANT ALL ON FUNCTION "public"."create_time_tracking_transaction"("p_profile_id"
 GRANT ALL ON FUNCTION "public"."create_time_tracking_transaction"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_expense_location_id" "uuid", "p_comment" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_transaction_internal_20260829"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_time_tracking_transaction_internal_20260829"("p_profile_id" "uuid", "p_type" "text", "p_amount" numeric, "p_effective_date" "date", "p_description" "text") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."create_time_tracking_withdrawal_before_currency"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."create_time_tracking_withdrawal_before_currency"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."create_time_tracking_withdrawal_with_payment"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text") FROM PUBLIC;
@@ -43511,13 +46189,16 @@ GRANT ALL ON FUNCTION "public"."create_time_tracking_withdrawal_with_payment"("p
 GRANT ALL ON FUNCTION "public"."create_time_tracking_withdrawal_with_payment"("p_profile_id" "uuid", "p_amount" numeric, "p_effective_date" "date", "p_description" "text", "p_payment" "jsonb", "p_comment" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."current_profile_id"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."current_profile_id"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."current_profile_id"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."cutoff_time_tracking"("p_profile_id" "uuid", "p_cutoff_time" timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."cutoff_time_tracking"("p_profile_id" "uuid", "p_cutoff_time" timestamp with time zone) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."decide_branch_transfer_delete_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") FROM PUBLIC;
@@ -43525,9 +46206,11 @@ GRANT ALL ON FUNCTION "public"."decide_branch_transfer_delete_request"("p_reques
 GRANT ALL ON FUNCTION "public"."decide_branch_transfer_delete_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."decide_cash_transfer_delete_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."decide_cash_transfer_delete_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."decide_cash_transfer_delete_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") FROM PUBLIC;
@@ -43535,9 +46218,11 @@ GRANT ALL ON FUNCTION "public"."decide_income_expense_approval_request"("p_reque
 GRANT ALL ON FUNCTION "public"."decide_income_expense_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."decide_rubber_export_payment_cancel"("p_request_id" "uuid", "p_decision" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."decide_rubber_export_payment_cancel"("p_request_id" "uuid", "p_decision" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."decide_rubber_export_payment_cancel"("p_request_id" "uuid", "p_decision" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."decide_stock_entry_delete_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") FROM PUBLIC;
@@ -43545,9 +46230,11 @@ GRANT ALL ON FUNCTION "public"."decide_stock_entry_delete_approval_request"("p_r
 GRANT ALL ON FUNCTION "public"."decide_stock_entry_delete_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."decide_stock_product_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."decide_stock_product_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."decide_stock_product_approval_request"("p_request_id" "uuid", "p_decision" "text", "p_comment" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."decide_time_tracking_approval"("p_source_type" "text", "p_source_id" "uuid", "p_decision" "text", "p_comment" "text", "p_expense_location_id" "uuid") FROM PUBLIC;
@@ -43555,8 +46242,10 @@ GRANT ALL ON FUNCTION "public"."decide_time_tracking_approval"("p_source_type" "
 GRANT ALL ON FUNCTION "public"."decide_time_tracking_approval"("p_source_type" "text", "p_source_id" "uuid", "p_decision" "text", "p_comment" "text", "p_expense_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."decide_time_tracking_approval_internal_20260829"("p_source_type" "text", "p_source_id" "uuid", "p_decision" "text", "p_comment" "text", "p_expense_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."decide_time_tracking_approval_internal_20260829"("p_source_type" "text", "p_source_id" "uuid", "p_decision" "text", "p_comment" "text", "p_expense_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."decide_time_tracking_approval_with_payment"("p_source_type" "text", "p_source_id" "uuid", "p_decision" "text", "p_comment" "text", "p_payment" "jsonb") FROM PUBLIC;
@@ -43564,13 +46253,16 @@ GRANT ALL ON FUNCTION "public"."decide_time_tracking_approval_with_payment"("p_s
 GRANT ALL ON FUNCTION "public"."decide_time_tracking_approval_with_payment"("p_source_type" "text", "p_source_id" "uuid", "p_decision" "text", "p_comment" "text", "p_payment" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."decide_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid", "p_decision" "text", "p_expense_location_id" "uuid", "p_comment" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."decide_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid", "p_decision" "text", "p_expense_location_id" "uuid", "p_comment" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."decide_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid", "p_decision" "text", "p_expense_location_id" "uuid", "p_comment" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."deduct_debts_daily"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."deduct_debts_daily"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_branch_bonus"("p_location" "uuid", "p_id" "uuid") FROM PUBLIC;
@@ -43578,9 +46270,11 @@ GRANT ALL ON FUNCTION "public"."delete_branch_bonus"("p_location" "uuid", "p_id"
 GRANT ALL ON FUNCTION "public"."delete_branch_bonus"("p_location" "uuid", "p_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_cash_alert_group"("p_group_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_cash_alert_group"("p_group_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_cash_alert_group"("p_group_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_cash_branch_transfer"("p_transfer_id" "uuid") FROM PUBLIC;
@@ -43588,9 +46282,11 @@ GRANT ALL ON FUNCTION "public"."delete_cash_branch_transfer"("p_transfer_id" "uu
 GRANT ALL ON FUNCTION "public"."delete_cash_branch_transfer"("p_transfer_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_cash_count"("p_cash_count_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_cash_count"("p_cash_count_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_cash_count"("p_cash_count_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_cash_count_alert_group"("p_group_id" "uuid") FROM PUBLIC;
@@ -43598,9 +46294,11 @@ GRANT ALL ON FUNCTION "public"."delete_cash_count_alert_group"("p_group_id" "uui
 GRANT ALL ON FUNCTION "public"."delete_cash_count_alert_group"("p_group_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_individual_bonus"("p_id" "uuid") FROM PUBLIC;
@@ -43608,12 +46306,15 @@ GRANT ALL ON FUNCTION "public"."delete_individual_bonus"("p_id" "uuid") TO "auth
 GRANT ALL ON FUNCTION "public"."delete_individual_bonus"("p_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_master_data"("p_kind" "text", "p_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_master_data"("p_kind" "text", "p_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_master_data"("p_kind" "text", "p_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_money_transfer"("p_transfer_id" "uuid") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_money_transfer"("p_transfer_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
@@ -43621,8 +46322,10 @@ GRANT ALL ON FUNCTION "public"."delete_money_transfer"("p_transfer_id" "uuid", "
 GRANT ALL ON FUNCTION "public"."delete_money_transfer"("p_transfer_id" "uuid", "p_expected_revision" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_money_transfer_before_branch_receipt"("p_transfer_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_money_transfer_before_branch_receipt"("p_transfer_id" "uuid", "p_expected_revision" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_report_batch"("p_report_id" "uuid") FROM PUBLIC;
@@ -43630,9 +46333,11 @@ GRANT ALL ON FUNCTION "public"."delete_report_batch"("p_report_id" "uuid") TO "a
 GRANT ALL ON FUNCTION "public"."delete_report_batch"("p_report_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_rubber_approval_group_v2"("p_group_id" "uuid", "p_expected_revision" bigint) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_rubber_approval_group_v2"("p_group_id" "uuid", "p_expected_revision" bigint) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_rubber_approval_group_v2"("p_group_id" "uuid", "p_expected_revision" bigint) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_rubber_bill_approval_request"("p_request_id" "uuid") FROM PUBLIC;
@@ -43640,8 +46345,10 @@ GRANT ALL ON FUNCTION "public"."delete_rubber_bill_approval_request"("p_request_
 GRANT ALL ON FUNCTION "public"."delete_rubber_bill_approval_request"("p_request_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_rubber_bill_before_commands_20261028010000"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_rubber_bill_before_commands_20261028010000"("p_request_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_rubber_export"("p_export_id" "uuid") FROM PUBLIC;
@@ -43649,9 +46356,11 @@ GRANT ALL ON FUNCTION "public"."delete_rubber_export"("p_export_id" "uuid") TO "
 GRANT ALL ON FUNCTION "public"."delete_rubber_export"("p_export_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."delete_rubber_weight_alert_group"("p_group_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_rubber_weight_alert_group"("p_group_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_rubber_weight_alert_group"("p_group_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") FROM PUBLIC;
@@ -43659,12 +46368,15 @@ GRANT ALL ON FUNCTION "public"."delete_time_tracking_source_permanently"("p_sour
 GRANT ALL ON FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."deliver_sms_challenge"("p_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."deliver_sms_challenge"("p_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."dispatch_telegram_badge_tick"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."dispatch_telegram_badge_tick"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."dissolve_payment_bundle"("p_bundle_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
@@ -43672,8 +46384,18 @@ GRANT ALL ON FUNCTION "public"."dissolve_payment_bundle"("p_bundle_id" "uuid", "
 GRANT ALL ON FUNCTION "public"."dissolve_payment_bundle"("p_bundle_id" "uuid", "p_expected_revision" integer) TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."financial_transactions" TO "service_role";
 GRANT SELECT ON TABLE "public"."financial_transactions" TO "authenticated";
+
+
+
+GRANT SELECT("currency_payment") ON TABLE "public"."financial_transactions" TO "authenticated";
+
+
+
+GRANT SELECT("payment_revision") ON TABLE "public"."financial_transactions" TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "public"."expense_location_name"("source_row" "public"."financial_transactions") FROM PUBLIC;
@@ -43681,8 +46403,18 @@ GRANT ALL ON FUNCTION "public"."expense_location_name"("source_row" "public"."fi
 GRANT ALL ON FUNCTION "public"."expense_location_name"("source_row" "public"."financial_transactions") TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."payroll_slips" TO "service_role";
 GRANT SELECT ON TABLE "public"."payroll_slips" TO "authenticated";
+
+
+
+GRANT SELECT("currency_payment") ON TABLE "public"."payroll_slips" TO "authenticated";
+
+
+
+GRANT SELECT("payment_revision") ON TABLE "public"."payroll_slips" TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "public"."expense_location_name"("source_row" "public"."payroll_slips") FROM PUBLIC;
@@ -43690,9 +46422,11 @@ GRANT ALL ON FUNCTION "public"."expense_location_name"("source_row" "public"."pa
 GRANT ALL ON FUNCTION "public"."expense_location_name"("source_row" "public"."payroll_slips") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_acid_stock_balance"("p_location_id" "uuid", "p_product_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_acid_stock_balance"("p_location_id" "uuid", "p_product_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_acid_stock_balance"("p_location_id" "uuid", "p_product_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts"() FROM PUBLIC;
@@ -43700,28 +46434,35 @@ GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts"() TO "authenticated
 GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_branch_receipt"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts_before_branch_receipt"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_missing_payroll_slips"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts_before_missing_payroll_slips"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_payment_bundles"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts_before_payment_bundles"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_rex_payment"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts_before_rex_payment"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_rubber_queue"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts_before_rubber_queue"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_actionable_badge_counts_before_withdrawal_adjustments"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_actionable_badge_counts_before_withdrawal_adjustments"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_branch_bonus"("p_location" "uuid", "p_id" "uuid") FROM PUBLIC;
@@ -43729,9 +46470,11 @@ GRANT ALL ON FUNCTION "public"."get_branch_bonus"("p_location" "uuid", "p_id" "u
 GRANT ALL ON FUNCTION "public"."get_branch_bonus"("p_location" "uuid", "p_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_branch_bonus_batch"("p_location" "uuid", "p_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_branch_bonus_batch"("p_location" "uuid", "p_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_branch_bonus_batch"("p_location" "uuid", "p_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_branch_bonus_candidates"("p_location" "uuid", "p_before" timestamp with time zone, "p_before_id" "uuid") FROM PUBLIC;
@@ -43739,9 +46482,11 @@ GRANT ALL ON FUNCTION "public"."get_branch_bonus_candidates"("p_location" "uuid"
 GRANT ALL ON FUNCTION "public"."get_branch_bonus_candidates"("p_location" "uuid", "p_before" timestamp with time zone, "p_before_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_branch_bonus_changes"("p_location" "uuid", "p_offset" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_branch_bonus_changes"("p_location" "uuid", "p_offset" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_branch_bonus_changes"("p_location" "uuid", "p_offset" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_branch_bonus_source_page"("p_location" "uuid", "p_input" "jsonb", "p_section" "text", "p_offset" integer, "p_bonus_id" "uuid") FROM PUBLIC;
@@ -43749,9 +46494,11 @@ GRANT ALL ON FUNCTION "public"."get_branch_bonus_source_page"("p_location" "uuid
 GRANT ALL ON FUNCTION "public"."get_branch_bonus_source_page"("p_location" "uuid", "p_input" "jsonb", "p_section" "text", "p_offset" integer, "p_bonus_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_branch_create_confirmation_minutes"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_branch_create_confirmation_minutes"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_branch_create_confirmation_minutes"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_branch_money_transfer_detail"("p_transfer_id" "uuid") FROM PUBLIC;
@@ -43759,9 +46506,11 @@ GRANT ALL ON FUNCTION "public"."get_branch_money_transfer_detail"("p_transfer_id
 GRANT ALL ON FUNCTION "public"."get_branch_money_transfer_detail"("p_transfer_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_branch_threshold_alert_check"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_branch_threshold_alert_check"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_branch_threshold_alert_check"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_business_cache_settings"() FROM PUBLIC;
@@ -43769,9 +46518,11 @@ GRANT ALL ON FUNCTION "public"."get_business_cache_settings"() TO "authenticated
 GRANT ALL ON FUNCTION "public"."get_business_cache_settings"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_cash_branch_transfer_detail"("p_transfer_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_cash_branch_transfer_detail"("p_transfer_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_cash_branch_transfer_detail"("p_transfer_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_cash_branch_transfer_pending_summary"("p_location_id" "uuid") FROM PUBLIC;
@@ -43779,9 +46530,11 @@ GRANT ALL ON FUNCTION "public"."get_cash_branch_transfer_pending_summary"("p_loc
 GRANT ALL ON FUNCTION "public"."get_cash_branch_transfer_pending_summary"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_cash_count_overdue_status"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_cash_count_overdue_status"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_cash_count_overdue_status"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_cash_count_session"("p_location_id" "uuid") FROM PUBLIC;
@@ -43789,8 +46542,10 @@ GRANT ALL ON FUNCTION "public"."get_cash_count_session"("p_location_id" "uuid") 
 GRANT ALL ON FUNCTION "public"."get_cash_count_session"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_cash_count_session_before_currency"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_cash_count_session_before_currency"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_dashboard_alert_thresholds"("p_location_id" "uuid") FROM PUBLIC;
@@ -43798,9 +46553,11 @@ GRANT ALL ON FUNCTION "public"."get_dashboard_alert_thresholds"("p_location_id" 
 GRANT ALL ON FUNCTION "public"."get_dashboard_alert_thresholds"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_dashboard_branch_summaries"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_dashboard_branch_summaries"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_dashboard_branch_summaries"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_dashboard_money_history"("p_location_id" "uuid", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) FROM PUBLIC;
@@ -43808,9 +46565,11 @@ GRANT ALL ON FUNCTION "public"."get_dashboard_money_history"("p_location_id" "uu
 GRANT ALL ON FUNCTION "public"."get_dashboard_money_history"("p_location_id" "uuid", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_dashboard_money_history"("p_page" integer, "p_location_id" "uuid", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_dashboard_money_history"("p_page" integer, "p_location_id" "uuid", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_dashboard_money_history"("p_page" integer, "p_location_id" "uuid", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_dashboard_overview"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone, "p_cursor_key" "text", "p_page_size" integer) FROM PUBLIC;
@@ -43818,9 +46577,16 @@ GRANT ALL ON FUNCTION "public"."get_dashboard_overview"("p_location_id" "uuid", 
 GRANT ALL ON FUNCTION "public"."get_dashboard_overview"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone, "p_cursor_key" "text", "p_page_size" integer) TO "service_role";
 
 
+
+REVOKE ALL ON FUNCTION "public"."get_dashboard_overview_before_payroll_currency"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone, "p_cursor_key" "text", "p_page_size" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_dashboard_overview_before_payroll_currency"("p_location_id" "uuid", "p_cursor_at" timestamp with time zone, "p_cursor_key" "text", "p_page_size" integer) TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."get_dashboard_refresh_settings"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_dashboard_refresh_settings"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_dashboard_refresh_settings"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_dashboard_snapshot"("p_location_id" "uuid") FROM PUBLIC;
@@ -43828,9 +46594,11 @@ GRANT ALL ON FUNCTION "public"."get_dashboard_snapshot"("p_location_id" "uuid") 
 GRANT ALL ON FUNCTION "public"."get_dashboard_snapshot"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_effective_rubber_approval_settings"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_effective_rubber_approval_settings"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_effective_rubber_approval_settings"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_export_vehicle_weigh_bill_detail"("p_wex_id" "uuid") FROM PUBLIC;
@@ -43838,9 +46606,11 @@ GRANT ALL ON FUNCTION "public"."get_export_vehicle_weigh_bill_detail"("p_wex_id"
 GRANT ALL ON FUNCTION "public"."get_export_vehicle_weigh_bill_detail"("p_wex_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_export_vehicle_weigh_bill_options"("p_location_id" "uuid", "p_wex_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_export_vehicle_weigh_bill_options"("p_location_id" "uuid", "p_wex_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_export_vehicle_weigh_bill_options"("p_location_id" "uuid", "p_wex_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_history_cleanup_status"() FROM PUBLIC;
@@ -43848,9 +46618,11 @@ GRANT ALL ON FUNCTION "public"."get_history_cleanup_status"() TO "authenticated"
 GRANT ALL ON FUNCTION "public"."get_history_cleanup_status"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_history_retention_overview"("p_retention_days" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_history_retention_overview"("p_retention_days" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_history_retention_overview"("p_retention_days" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_income_expense_feed"("p_location_id" "uuid", "p_from_date" "date", "p_to_date" "date", "p_cursor_date" "date", "p_cursor_key" "text", "p_page_size" integer) FROM PUBLIC;
@@ -43858,8 +46630,10 @@ GRANT ALL ON FUNCTION "public"."get_income_expense_feed"("p_location_id" "uuid",
 GRANT ALL ON FUNCTION "public"."get_income_expense_feed"("p_location_id" "uuid", "p_from_date" "date", "p_to_date" "date", "p_cursor_date" "date", "p_cursor_key" "text", "p_page_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_income_expense_feed_before_withdrawal_adjustments"("p_location_id" "uuid", "p_from_date" "date", "p_to_date" "date", "p_cursor_date" "date", "p_cursor_key" "text", "p_page_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_income_expense_feed_before_withdrawal_adjustments"("p_location_id" "uuid", "p_from_date" "date", "p_to_date" "date", "p_cursor_date" "date", "p_cursor_key" "text", "p_page_size" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_income_expense_operational_feed"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") FROM PUBLIC;
@@ -43867,8 +46641,10 @@ GRANT ALL ON FUNCTION "public"."get_income_expense_operational_feed"("p_location
 GRANT ALL ON FUNCTION "public"."get_income_expense_operational_feed"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_income_expense_operational_feed_20260907010000_base"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_income_expense_operational_feed_20260907010000_base"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_income_expense_operational_feed_before_time_payroll_payment"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") FROM PUBLIC;
@@ -43876,12 +46652,15 @@ GRANT ALL ON FUNCTION "public"."get_income_expense_operational_feed_before_time_
 GRANT ALL ON FUNCTION "public"."get_income_expense_operational_feed_before_time_payroll_payment"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_income_expense_operational_feed_before_wadj"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_income_expense_operational_feed_before_wadj"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_income_expense_operational_feed_on_demand"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_income_expense_operational_feed_on_demand"("p_location_id" "uuid", "p_mode" "text", "p_search" "text", "p_cursor" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_individual_bonus"("p_id" "uuid") FROM PUBLIC;
@@ -43889,9 +46668,11 @@ GRANT ALL ON FUNCTION "public"."get_individual_bonus"("p_id" "uuid") TO "authent
 GRANT ALL ON FUNCTION "public"."get_individual_bonus"("p_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_individual_bonus_context"("p_profile" "uuid", "p_month" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_individual_bonus_context"("p_profile" "uuid", "p_month" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_individual_bonus_context"("p_profile" "uuid", "p_month" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_money_transfer_detail"("p_transfer_id" "uuid") FROM PUBLIC;
@@ -43899,13 +46680,16 @@ GRANT ALL ON FUNCTION "public"."get_money_transfer_detail"("p_transfer_id" "uuid
 GRANT ALL ON FUNCTION "public"."get_money_transfer_detail"("p_transfer_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_money_transfer_list"("p_location_id" "uuid", "p_status" "text", "p_search" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_kind" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_money_transfer_list"("p_location_id" "uuid", "p_status" "text", "p_search" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_kind" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_money_transfer_list"("p_location_id" "uuid", "p_status" "text", "p_search" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_kind" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_money_transfer_list_before_payment_bundles"("p_location_id" "uuid", "p_status" "text", "p_search" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_money_transfer_list_before_payment_bundles"("p_location_id" "uuid", "p_status" "text", "p_search" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_money_transfer_receipt_source_details"("p_transfer_id" "uuid") FROM PUBLIC;
@@ -43913,9 +46697,11 @@ GRANT ALL ON FUNCTION "public"."get_money_transfer_receipt_source_details"("p_tr
 GRANT ALL ON FUNCTION "public"."get_money_transfer_receipt_source_details"("p_transfer_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_money_transfer_source_locks"("p_location_id" "uuid", "p_source_type" "text", "p_source_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_money_transfer_source_locks"("p_location_id" "uuid", "p_source_type" "text", "p_source_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_money_transfer_source_locks"("p_location_id" "uuid", "p_source_type" "text", "p_source_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_money_transfer_sources"("p_location_id" "uuid", "p_source_type" "text", "p_search" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_selected_ids" "uuid"[]) FROM PUBLIC;
@@ -43923,9 +46709,11 @@ GRANT ALL ON FUNCTION "public"."get_money_transfer_sources"("p_location_id" "uui
 GRANT ALL ON FUNCTION "public"."get_money_transfer_sources"("p_location_id" "uuid", "p_source_type" "text", "p_search" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_selected_ids" "uuid"[]) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_my_effective_active_location_scope"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_my_effective_active_location_scope"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_my_effective_active_location_scope"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_operator_money_history"("p_actor_key" "text", "p_location_id" "uuid", "p_route" "text", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid") FROM PUBLIC;
@@ -43933,9 +46721,11 @@ GRANT ALL ON FUNCTION "public"."get_operator_money_history"("p_actor_key" "text"
 GRANT ALL ON FUNCTION "public"."get_operator_money_history"("p_actor_key" "text", "p_location_id" "uuid", "p_route" "text", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_operator_money_history"("p_page" integer, "p_actor_key" "text", "p_location_id" "uuid", "p_route" "text", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_operator_money_history"("p_page" integer, "p_actor_key" "text", "p_location_id" "uuid", "p_route" "text", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_operator_money_history"("p_page" integer, "p_actor_key" "text", "p_location_id" "uuid", "p_route" "text", "p_event_date" "date", "p_action" "text", "p_cursor_at" timestamp with time zone, "p_cursor_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_payment_bundle_candidates"("p_location_id" "uuid", "p_bundle_type" "text", "p_customer_id" "uuid", "p_account_number" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) FROM PUBLIC;
@@ -43943,9 +46733,11 @@ GRANT ALL ON FUNCTION "public"."get_payment_bundle_candidates"("p_location_id" "
 GRANT ALL ON FUNCTION "public"."get_payment_bundle_candidates"("p_location_id" "uuid", "p_bundle_type" "text", "p_customer_id" "uuid", "p_account_number" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_payment_bundle_customer_options"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_payment_bundle_customer_options"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_payment_bundle_customer_options"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_payment_bundle_detail"("p_bundle_id" "uuid", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) FROM PUBLIC;
@@ -43953,9 +46745,11 @@ GRANT ALL ON FUNCTION "public"."get_payment_bundle_detail"("p_bundle_id" "uuid",
 GRANT ALL ON FUNCTION "public"."get_payment_bundle_detail"("p_bundle_id" "uuid", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_pending_branch_money_transfers"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_pending_branch_money_transfers"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_pending_branch_money_transfers"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_pending_branch_money_transfers"("p_location_id" "uuid", "p_limit" integer) FROM PUBLIC;
@@ -43963,9 +46757,11 @@ GRANT ALL ON FUNCTION "public"."get_pending_branch_money_transfers"("p_location_
 GRANT ALL ON FUNCTION "public"."get_pending_branch_money_transfers"("p_location_id" "uuid", "p_limit" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_purchase_cancellation_report"("p_report_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_purchase_cancellation_report"("p_report_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_purchase_cancellation_report"("p_report_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_purchase_cancellation_review"("p_bill_id" "uuid") FROM PUBLIC;
@@ -43973,9 +46769,11 @@ GRANT ALL ON FUNCTION "public"."get_purchase_cancellation_review"("p_bill_id" "u
 GRANT ALL ON FUNCTION "public"."get_purchase_cancellation_review"("p_bill_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_purchase_correction_review"("p_request_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_purchase_pending_approval_counts"("p_location_ids" "uuid"[]) FROM PUBLIC;
@@ -43983,9 +46781,11 @@ GRANT ALL ON FUNCTION "public"."get_purchase_pending_approval_counts"("p_locatio
 GRANT ALL ON FUNCTION "public"."get_purchase_pending_approval_counts"("p_location_ids" "uuid"[]) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_purchase_product_capabilities"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_purchase_product_capabilities"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_purchase_product_capabilities"() TO "service_role";
+
 
 
 GRANT ALL ON FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report_id" "uuid") TO "anon";
@@ -43993,9 +46793,11 @@ GRANT ALL ON FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report
 GRANT ALL ON FUNCTION "public"."get_purchase_report_transfer_evidence"("p_report_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_receivable_rubber_exports"("p_destination_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_receivable_rubber_exports"("p_destination_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_receivable_rubber_exports"("p_destination_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_receivable_rubber_exports_page"("p_destination_location_id" "uuid", "p_search" "text", "p_cursor_same_location" boolean, "p_cursor_verified_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) FROM PUBLIC;
@@ -44003,9 +46805,11 @@ GRANT ALL ON FUNCTION "public"."get_receivable_rubber_exports_page"("p_destinati
 GRANT ALL ON FUNCTION "public"."get_receivable_rubber_exports_page"("p_destination_location_id" "uuid", "p_search" "text", "p_cursor_same_location" boolean, "p_cursor_verified_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_report_income_expense_rows"("p_report_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_report_income_expense_rows"("p_report_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_report_income_expense_rows"("p_report_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_report_income_expense_rows_json"("p_report_id" "uuid") FROM PUBLIC;
@@ -44013,9 +46817,11 @@ GRANT ALL ON FUNCTION "public"."get_report_income_expense_rows_json"("p_report_i
 GRANT ALL ON FUNCTION "public"."get_report_income_expense_rows_json"("p_report_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_report_stock_balances"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_report_stock_balances"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_report_stock_balances"("p_location_id" "uuid", "p_cutoff_at" timestamp with time zone) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_approval_controls"() FROM PUBLIC;
@@ -44023,9 +46829,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_approval_controls"() TO "authenticate
 GRANT ALL ON FUNCTION "public"."get_rubber_approval_controls"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_approval_price_access"("p_request_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_approval_price_access"("p_request_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_approval_price_access"("p_request_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_approver_history"("p_page" integer, "p_actor" "uuid", "p_location_id" "uuid", "p_date" "date", "p_action" "text", "p_search" "text") FROM PUBLIC;
@@ -44033,9 +46841,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_approver_history"("p_page" integer, "
 GRANT ALL ON FUNCTION "public"."get_rubber_approver_history"("p_page" integer, "p_actor" "uuid", "p_location_id" "uuid", "p_date" "date", "p_action" "text", "p_search" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_cache_rows"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_cache_rows"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_cache_rows"("p_location_id" "uuid", "p_bill_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_command_context"("p_location_id" "uuid", "p_client_temp_id" "text") FROM PUBLIC;
@@ -44043,12 +46853,15 @@ GRANT ALL ON FUNCTION "public"."get_rubber_bill_command_context"("p_location_id"
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_command_context"("p_location_id" "uuid", "p_client_temp_id" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_context_before_queue"("p_location_id" "uuid", "p_client_temp_id" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_context_before_queue"("p_location_id" "uuid", "p_client_temp_id" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_feed_before_currency"("p_location_id" "uuid", "p_mode" "text", "p_document_status" "text", "p_search" "text", "p_cursor_sort_at" timestamp with time zone, "p_cursor_work_identity" "text", "p_page_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_feed_before_currency"("p_location_id" "uuid", "p_mode" "text", "p_document_status" "text", "p_search" "text", "p_cursor_sort_at" timestamp with time zone, "p_cursor_work_identity" "text", "p_page_size" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_operational_feed_v2"("p_location_id" "uuid", "p_mode" "text", "p_document_status" "text", "p_search" "text", "p_cursor_sort_at" timestamp with time zone, "p_cursor_work_identity" "text", "p_page_size" integer) FROM PUBLIC;
@@ -44056,9 +46869,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_bill_operational_feed_v2"("p_location
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_operational_feed_v2"("p_location_id" "uuid", "p_mode" "text", "p_document_status" "text", "p_search" "text", "p_cursor_sort_at" timestamp with time zone, "p_cursor_work_identity" "text", "p_page_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_bill_work_counts"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_work_counts"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_bill_work_counts"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_age_detail"("p_export_id" "uuid") FROM PUBLIC;
@@ -44066,9 +46881,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_export_age_detail"("p_export_id" "uui
 GRANT ALL ON FUNCTION "public"."get_rubber_export_age_detail"("p_export_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_age_summaries"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_export_age_summaries"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_export_age_summaries"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_age_summaries_for_ids"("p_location_id" "uuid", "p_export_ids" "uuid"[]) FROM PUBLIC;
@@ -44076,9 +46893,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_export_age_summaries_for_ids"("p_loca
 GRANT ALL ON FUNCTION "public"."get_rubber_export_age_summaries_for_ids"("p_location_id" "uuid", "p_export_ids" "uuid"[]) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_available_bills"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_export_available_bills"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_export_available_bills"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_page_ids"("p_location_id" "uuid", "p_view" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_search" "text", "p_subfilter" "text") FROM PUBLIC;
@@ -44086,9 +46905,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_export_page_ids"("p_location_id" "uui
 GRANT ALL ON FUNCTION "public"."get_rubber_export_page_ids"("p_location_id" "uuid", "p_view" "text", "p_cursor_created_at" timestamp with time zone, "p_cursor_id" "uuid", "p_page_size" integer, "p_search" "text", "p_subfilter" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_payment_detail"("p_export_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_export_payment_detail"("p_export_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_export_payment_detail"("p_export_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_payment_workspace"("p_location_id" "uuid", "p_page" integer) FROM PUBLIC;
@@ -44096,9 +46917,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_export_payment_workspace"("p_location
 GRANT ALL ON FUNCTION "public"."get_rubber_export_payment_workspace"("p_location_id" "uuid", "p_page" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_export_work_transfer_ids"("p_export_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_export_work_transfer_ids"("p_export_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_export_work_transfer_ids"("p_export_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_queue"("p_location_id" "uuid", "p_command_id" "uuid", "p_limit" integer, "p_before" timestamp with time zone) FROM PUBLIC;
@@ -44106,9 +46929,11 @@ GRANT ALL ON FUNCTION "public"."get_rubber_queue"("p_location_id" "uuid", "p_com
 GRANT ALL ON FUNCTION "public"."get_rubber_queue"("p_location_id" "uuid", "p_command_id" "uuid", "p_limit" integer, "p_before" timestamp with time zone) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_queue_draft"("p_command_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_queue_draft"("p_command_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_queue_draft"("p_command_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_rubber_weight_alert_check"() FROM PUBLIC;
@@ -44116,13 +46941,16 @@ GRANT ALL ON FUNCTION "public"."get_rubber_weight_alert_check"() TO "authenticat
 GRANT ALL ON FUNCTION "public"."get_rubber_weight_alert_check"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_rubber_weight_alert_config"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_rubber_weight_alert_config"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_rubber_weight_alert_config"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_sms_required"("p_users" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_sms_required"("p_users" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_stock_balance"("p_location_id" "uuid", "p_product_id" "uuid") FROM PUBLIC;
@@ -44130,9 +46958,11 @@ GRANT ALL ON FUNCTION "public"."get_stock_balance"("p_location_id" "uuid", "p_pr
 GRANT ALL ON FUNCTION "public"."get_stock_balance"("p_location_id" "uuid", "p_product_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_stock_balances"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_stock_balances"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_stock_balances"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_stock_movement_page"("p_location_id" "uuid", "p_search" "text", "p_type" "text", "p_from_date" "date", "p_to_date" "date", "p_cursor_tx_date" "date", "p_cursor_created_at" timestamp with time zone, "p_cursor_movement_id" "text", "p_page_size" integer) FROM PUBLIC;
@@ -44140,17 +46970,21 @@ GRANT ALL ON FUNCTION "public"."get_stock_movement_page"("p_location_id" "uuid",
 GRANT ALL ON FUNCTION "public"."get_stock_movement_page"("p_location_id" "uuid", "p_search" "text", "p_type" "text", "p_from_date" "date", "p_to_date" "date", "p_cursor_tx_date" "date", "p_cursor_created_at" timestamp with time zone, "p_cursor_movement_id" "text", "p_page_size" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_telegram_badge_config"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_telegram_badge_config"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_telegram_badge_config"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_telegram_badge_delivery_credentials"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_telegram_badge_delivery_credentials"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_telegram_cash_alerts"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_telegram_cash_alerts"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_attendance_month"("p_profile_id" "uuid", "p_month" "text") FROM PUBLIC;
@@ -44158,9 +46992,11 @@ GRANT ALL ON FUNCTION "public"."get_time_payroll_attendance_month"("p_profile_id
 GRANT ALL ON FUNCTION "public"."get_time_payroll_attendance_month"("p_profile_id" "uuid", "p_month" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_debt_totals"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_time_payroll_debt_totals"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_time_payroll_debt_totals"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_manager_overview"() FROM PUBLIC;
@@ -44168,13 +47004,16 @@ GRANT ALL ON FUNCTION "public"."get_time_payroll_manager_overview"() TO "authent
 GRANT ALL ON FUNCTION "public"."get_time_payroll_manager_overview"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_payment_locations"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_time_payroll_payment_locations"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_time_payroll_payment_locations"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_preflight"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_time_payroll_preflight"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_settings"() FROM PUBLIC;
@@ -44182,9 +47021,11 @@ GRANT ALL ON FUNCTION "public"."get_time_payroll_settings"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_time_payroll_settings"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."get_time_payroll_user_totals"("p_profile_id" "uuid", "p_month" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_time_payroll_user_totals"("p_profile_id" "uuid", "p_month" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_time_payroll_user_totals"("p_profile_id" "uuid", "p_month" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."get_withdrawal_adjustment_summaries"("p_profile_id" "uuid") FROM PUBLIC;
@@ -44192,9 +47033,11 @@ GRANT ALL ON FUNCTION "public"."get_withdrawal_adjustment_summaries"("p_profile_
 GRANT ALL ON FUNCTION "public"."get_withdrawal_adjustment_summaries"("p_profile_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."income_expense_background_context"("p_server_id" "uuid", "p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."income_expense_background_context"("p_server_id" "uuid", "p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."income_expense_background_context"("p_server_id" "uuid", "p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."is_current_auth_session_active"() FROM PUBLIC;
@@ -44202,9 +47045,11 @@ GRANT ALL ON FUNCTION "public"."is_current_auth_session_active"() TO "authentica
 GRANT ALL ON FUNCTION "public"."is_current_auth_session_active"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."is_super_admin"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."is_super_admin"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."is_super_admin"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."list_branch_bonuses"("p_location" "uuid", "p_before" timestamp with time zone, "p_before_id" "uuid") FROM PUBLIC;
@@ -44212,8 +47057,10 @@ GRANT ALL ON FUNCTION "public"."list_branch_bonuses"("p_location" "uuid", "p_bef
 GRANT ALL ON FUNCTION "public"."list_branch_bonuses"("p_location" "uuid", "p_before" timestamp with time zone, "p_before_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."list_browser_approvals"("p_actor" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."list_browser_approvals"("p_actor" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."list_cash_alert_groups"() FROM PUBLIC;
@@ -44221,9 +47068,11 @@ GRANT ALL ON FUNCTION "public"."list_cash_alert_groups"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."list_cash_alert_groups"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."list_cash_count_alert_groups"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."list_cash_count_alert_groups"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."list_cash_count_alert_groups"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."list_individual_bonuses"("p_before" timestamp with time zone, "p_before_id" "uuid") FROM PUBLIC;
@@ -44231,9 +47080,11 @@ GRANT ALL ON FUNCTION "public"."list_individual_bonuses"("p_before" timestamp wi
 GRANT ALL ON FUNCTION "public"."list_individual_bonuses"("p_before" timestamp with time zone, "p_before_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."list_rubber_approval_groups"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."list_rubber_approval_groups"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."list_rubber_approval_groups"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."list_rubber_bill_issuers"("p_location_id" "uuid", "p_search" "text", "p_offset" integer, "p_limit" integer, "p_status" "text") FROM PUBLIC;
@@ -44241,9 +47092,11 @@ GRANT ALL ON FUNCTION "public"."list_rubber_bill_issuers"("p_location_id" "uuid"
 GRANT ALL ON FUNCTION "public"."list_rubber_bill_issuers"("p_location_id" "uuid", "p_search" "text", "p_offset" integer, "p_limit" integer, "p_status" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."list_rubber_queue"("p_location_id" "uuid", "p_history" boolean, "p_before" timestamp with time zone, "p_before_id" "uuid", "p_limit" integer, "p_search" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."list_rubber_queue"("p_location_id" "uuid", "p_history" boolean, "p_before" timestamp with time zone, "p_before_id" "uuid", "p_limit" integer, "p_search" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."list_rubber_queue"("p_location_id" "uuid", "p_history" boolean, "p_before" timestamp with time zone, "p_before_id" "uuid", "p_limit" integer, "p_search" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."list_rubber_weight_alert_groups"() FROM PUBLIC;
@@ -44251,8 +47104,10 @@ GRANT ALL ON FUNCTION "public"."list_rubber_weight_alert_groups"() TO "authentic
 GRANT ALL ON FUNCTION "public"."list_rubber_weight_alert_groups"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."manage_browser_approval"("p_actor" "uuid", "p_target" "uuid", "p_action" "text", "p_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."manage_browser_approval"("p_actor" "uuid", "p_target" "uuid", "p_action" "text", "p_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."manage_rubber_queue"("p_command_id" "uuid", "p_version" bigint, "p_action" "text") FROM PUBLIC;
@@ -44260,13 +47115,16 @@ GRANT ALL ON FUNCTION "public"."manage_rubber_queue"("p_command_id" "uuid", "p_v
 GRANT ALL ON FUNCTION "public"."manage_rubber_queue"("p_command_id" "uuid", "p_version" bigint, "p_action" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."move_master_data"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."move_master_data"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."move_master_data"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."prepare_sms_phone_change"("p_actor" "uuid", "p_target" "uuid", "p_phone" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."prepare_sms_phone_change"("p_actor" "uuid", "p_target" "uuid", "p_phone" "text") TO "service_role";
+
 
 
 GRANT ALL ON FUNCTION "public"."prevent_location_change"() TO "anon";
@@ -44274,9 +47132,11 @@ GRANT ALL ON FUNCTION "public"."prevent_location_change"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."prevent_location_change"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."preview_bill_device_reset"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."preview_bill_device_reset"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."preview_bill_device_reset"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."preview_branch_bonus"("p_location" "uuid", "p_input" "jsonb") FROM PUBLIC;
@@ -44284,9 +47144,11 @@ GRANT ALL ON FUNCTION "public"."preview_branch_bonus"("p_location" "uuid", "p_in
 GRANT ALL ON FUNCTION "public"."preview_branch_bonus"("p_location" "uuid", "p_input" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."preview_branch_bonus_batch"("p_location" "uuid", "p_review" "text", "p_periods" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."preview_branch_bonus_batch"("p_location" "uuid", "p_review" "text", "p_periods" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."preview_branch_bonus_batch"("p_location" "uuid", "p_review" "text", "p_periods" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."preview_individual_bonus"("p_input" "jsonb") FROM PUBLIC;
@@ -44294,9 +47156,11 @@ GRANT ALL ON FUNCTION "public"."preview_individual_bonus"("p_input" "jsonb") TO 
 GRANT ALL ON FUNCTION "public"."preview_individual_bonus"("p_input" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."preview_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."preview_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."preview_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."preview_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[], "p_current_export_id" "uuid") FROM PUBLIC;
@@ -44304,9 +47168,11 @@ GRANT ALL ON FUNCTION "public"."preview_rubber_export"("p_location_id" "uuid", "
 GRANT ALL ON FUNCTION "public"."preview_rubber_export"("p_location_id" "uuid", "p_selected_report_item_ids" "uuid"[], "p_current_export_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."preview_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."preview_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."preview_time_tracking_payroll_slip"("p_profile_id" "uuid", "p_month" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."preview_time_tracking_wage_recalculation"("p_profile_id" "uuid", "p_daily_wage" numeric) FROM PUBLIC;
@@ -44314,9 +47180,11 @@ GRANT ALL ON FUNCTION "public"."preview_time_tracking_wage_recalculation"("p_pro
 GRANT ALL ON FUNCTION "public"."preview_time_tracking_wage_recalculation"("p_profile_id" "uuid", "p_daily_wage" numeric) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."provision_location"("p_request_id" "uuid", "p_name" "text", "p_code" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."provision_location"("p_request_id" "uuid", "p_name" "text", "p_code" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."provision_location"("p_request_id" "uuid", "p_name" "text", "p_code" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."queue_dashboard_refresh"("p_location_id" "uuid") FROM PUBLIC;
@@ -44324,9 +47192,11 @@ GRANT ALL ON FUNCTION "public"."queue_dashboard_refresh"("p_location_id" "uuid")
 GRANT ALL ON FUNCTION "public"."queue_dashboard_refresh"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."rebuild_dashboard_refresh_now"("p_location_id" "uuid", "p_claimed_version" bigint) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."rebuild_dashboard_refresh_now"("p_location_id" "uuid", "p_claimed_version" bigint) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."rebuild_dashboard_refresh_now"("p_location_id" "uuid", "p_claimed_version" bigint) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."receive_branch_money_transfer"("p_transfer_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
@@ -44334,9 +47204,11 @@ GRANT ALL ON FUNCTION "public"."receive_branch_money_transfer"("p_transfer_id" "
 GRANT ALL ON FUNCTION "public"."receive_branch_money_transfer"("p_transfer_id" "uuid", "p_expected_revision" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."receive_cash_branch_transfer"("p_transfer_id" "uuid", "payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."receive_cash_branch_transfer"("p_transfer_id" "uuid", "payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."receive_cash_branch_transfer"("p_transfer_id" "uuid", "payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."receive_rubber_export"("p_destination_location_id" "uuid", "p_source_rubber_export_id" "uuid") FROM PUBLIC;
@@ -44344,9 +47216,11 @@ GRANT ALL ON FUNCTION "public"."receive_rubber_export"("p_destination_location_i
 GRANT ALL ON FUNCTION "public"."receive_rubber_export"("p_destination_location_id" "uuid", "p_source_rubber_export_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."receive_same_branch_yard_remainder"("p_destination_location_id" "uuid", "p_source_rubber_export_id" "uuid", "p_remaining_yard_weight" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."receive_same_branch_yard_remainder"("p_destination_location_id" "uuid", "p_source_rubber_export_id" "uuid", "p_remaining_yard_weight" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."receive_same_branch_yard_remainder"("p_destination_location_id" "uuid", "p_source_rubber_export_id" "uuid", "p_remaining_yard_weight" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."record_weight_evidence_backup"("p_bill_id" "uuid", "p_row_id" "uuid", "p_role" "text", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_evidence_key" "text", "p_drive_file_id" "text", "p_web_view_url" "text") FROM PUBLIC;
@@ -44354,9 +47228,11 @@ GRANT ALL ON FUNCTION "public"."record_weight_evidence_backup"("p_bill_id" "uuid
 GRANT ALL ON FUNCTION "public"."record_weight_evidence_backup"("p_bill_id" "uuid", "p_row_id" "uuid", "p_role" "text", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid", "p_evidence_key" "text", "p_drive_file_id" "text", "p_web_view_url" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."register_rubber_bill_issuer"("p_location_id" "uuid", "p_installation_id" "uuid", "p_generation_id" "uuid", "p_browser" "text", "p_platform" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."register_rubber_bill_issuer"("p_location_id" "uuid", "p_installation_id" "uuid", "p_generation_id" "uuid", "p_browser" "text", "p_platform" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."register_rubber_bill_issuer"("p_location_id" "uuid", "p_installation_id" "uuid", "p_generation_id" "uuid", "p_browser" "text", "p_platform" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."release_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") FROM PUBLIC;
@@ -44364,9 +47240,11 @@ GRANT ALL ON FUNCTION "public"."release_weight_evidence_completion"("p_bill_id" 
 GRANT ALL ON FUNCTION "public"."release_weight_evidence_completion"("p_bill_id" "uuid", "p_location_id" "uuid", "p_revision_no" integer, "p_completion_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."replace_rubber_export_items"("p_export_id" "uuid", "p_selected_report_item_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."replace_rubber_export_items"("p_export_id" "uuid", "p_selected_report_item_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."replace_rubber_export_items"("p_export_id" "uuid", "p_selected_report_item_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."replace_time_payroll_attendance_exceptions"("p_profile_id" "uuid", "p_month" "text", "p_selections" "jsonb", "p_expected_revision" "text") FROM PUBLIC;
@@ -44374,15 +47252,19 @@ GRANT ALL ON FUNCTION "public"."replace_time_payroll_attendance_exceptions"("p_p
 GRANT ALL ON FUNCTION "public"."replace_time_payroll_attendance_exceptions"("p_profile_id" "uuid", "p_month" "text", "p_selections" "jsonb", "p_expected_revision" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."replace_time_tracking_segments"("p_profile_id" "uuid", "p_selections" "jsonb", "p_full_snapshot" "jsonb", "p_comment" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."replace_time_tracking_segments"("p_profile_id" "uuid", "p_selections" "jsonb", "p_full_snapshot" "jsonb", "p_comment" "text") TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."rubber_exports" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_exports" TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "private"."rubber_export_financial_source") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."financial_transactions") FROM PUBLIC;
@@ -44390,11 +47272,14 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."financial
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."financial_transactions") TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."income_expense" TO "service_role";
 GRANT SELECT ON TABLE "public"."income_expense" TO "authenticated";
 
 
+
 GRANT SELECT("currency_payment") ON TABLE "public"."income_expense" TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."income_expense") FROM PUBLIC;
@@ -44402,9 +47287,11 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."income_ex
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."income_expense") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."money_transfers") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."money_transfers") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."money_transfers") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."payroll_slips") FROM PUBLIC;
@@ -44412,9 +47299,11 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."payroll_s
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."payroll_slips") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_bills") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_exports") FROM PUBLIC;
@@ -44422,8 +47311,10 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_ex
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."rubber_exports") TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."stock_entries" TO "service_role";
 GRANT SELECT ON TABLE "public"."stock_entries" TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."stock_entries") FROM PUBLIC;
@@ -44431,8 +47322,10 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."stock_ent
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."stock_entries") TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."time_segments" TO "service_role";
 GRANT SELECT ON TABLE "public"."time_segments" TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."time_segments") FROM PUBLIC;
@@ -44440,9 +47333,11 @@ GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."time_segm
 GRANT ALL ON FUNCTION "public"."report_lock_no"("source_row" "public"."time_segments") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."request_branch_money_transfer_delete"("p_transfer_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."request_branch_money_transfer_delete"("p_transfer_id" "uuid", "p_expected_revision" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."request_branch_money_transfer_delete"("p_transfer_id" "uuid", "p_expected_revision" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") FROM PUBLIC;
@@ -44450,9 +47345,11 @@ GRANT ALL ON FUNCTION "public"."request_history_retention_cleanup"("p_request_id
 GRANT ALL ON FUNCTION "public"."request_history_retention_cleanup"("p_request_id" "uuid", "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."request_purchase_cancellation"("p_bill_id" "uuid", "p_expected_revision" integer, "p_reason" "text", "p_fingerprint" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."request_purchase_cancellation"("p_bill_id" "uuid", "p_expected_revision" integer, "p_reason" "text", "p_fingerprint" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."request_purchase_cancellation"("p_bill_id" "uuid", "p_expected_revision" integer, "p_reason" "text", "p_fingerprint" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."request_rubber_export_payment_cancel"("p_export_id" "uuid", "p_expected_revision" integer) FROM PUBLIC;
@@ -44460,9 +47357,11 @@ GRANT ALL ON FUNCTION "public"."request_rubber_export_payment_cancel"("p_export_
 GRANT ALL ON FUNCTION "public"."request_rubber_export_payment_cancel"("p_export_id" "uuid", "p_expected_revision" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."request_time_tracking_withdrawal"("p_amount" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal"("p_amount" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal"("p_amount" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text") FROM PUBLIC;
@@ -44470,8 +47369,10 @@ GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment"("p_
 GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."reserve_sms_challenge"("p_user" "uuid", "p_session" "uuid", "p_id" "uuid", "p_digest" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."reserve_sms_challenge"("p_user" "uuid", "p_session" "uuid", "p_id" "uuid", "p_digest" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text") FROM PUBLIC;
@@ -44479,9 +47380,11 @@ GRANT ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "
 GRANT ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text") TO "authenticated";
 
 
+
 REVOKE ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text", "p_mode" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text", "p_mode" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."reset_all_bill_devices"("p_request_id" "uuid", "p_snapshot" "text", "p_confirmation" "text", "p_mode" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."retire_rubber_bill_issuer"("p_id" "uuid") FROM PUBLIC;
@@ -44489,9 +47392,11 @@ GRANT ALL ON FUNCTION "public"."retire_rubber_bill_issuer"("p_id" "uuid") TO "au
 GRANT ALL ON FUNCTION "public"."retire_rubber_bill_issuer"("p_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."revert_rubber_export_to_draft"("p_export_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."revert_rubber_export_to_draft"("p_export_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."revert_rubber_export_to_draft"("p_export_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."review_branch_bonus"("p_location" "uuid") FROM PUBLIC;
@@ -44499,8 +47404,10 @@ GRANT ALL ON FUNCTION "public"."review_branch_bonus"("p_location" "uuid") TO "au
 GRANT ALL ON FUNCTION "public"."review_branch_bonus"("p_location" "uuid") TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."report_batches" TO "service_role";
 GRANT SELECT ON TABLE "public"."report_batches" TO "authenticated";
+
 
 
 REVOKE ALL ON FUNCTION "public"."rubber_export_lock_no"("source_row" "public"."report_batches") FROM PUBLIC;
@@ -44508,12 +47415,15 @@ GRANT ALL ON FUNCTION "public"."rubber_export_lock_no"("source_row" "public"."re
 GRANT ALL ON FUNCTION "public"."rubber_export_lock_no"("source_row" "public"."report_batches") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."run_time_tracking_auto_start"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."run_time_tracking_auto_start"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."run_time_tracking_daily_cutoff"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."run_time_tracking_daily_cutoff"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_branch_create_confirmation_minutes"("p_confirmation_minutes" integer) FROM PUBLIC;
@@ -44521,9 +47431,11 @@ GRANT ALL ON FUNCTION "public"."save_branch_create_confirmation_minutes"("p_conf
 GRANT ALL ON FUNCTION "public"."save_branch_create_confirmation_minutes"("p_confirmation_minutes" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_business_cache_settings"("p_interval_minutes" integer, "p_expected_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_business_cache_settings"("p_interval_minutes" integer, "p_expected_revision" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_business_cache_settings"("p_interval_minutes" integer, "p_expected_revision" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) FROM PUBLIC;
@@ -44531,9 +47443,11 @@ GRANT ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid"
 GRANT ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer, "p_lock_enabled" boolean, "p_grace_hours" integer, "p_unlock_hours" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer, "p_lock_enabled" boolean, "p_grace_hours" integer, "p_unlock_hours" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer, "p_lock_enabled" boolean, "p_grace_hours" integer, "p_unlock_hours" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer, "p_lock_enabled" boolean, "p_grace_hours" integer, "p_unlock_hours" integer, "p_update_discrepancy_threshold" boolean, "p_discrepancy_threshold" numeric) FROM PUBLIC;
@@ -44541,9 +47455,11 @@ GRANT ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid"
 GRANT ALL ON FUNCTION "public"."save_cash_count_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer, "p_lock_enabled" boolean, "p_grace_hours" integer, "p_unlock_hours" integer, "p_update_discrepancy_threshold" boolean, "p_discrepancy_threshold" numeric) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_customer_master_data"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_customer_master_data"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_customer_master_data"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_dashboard_alert_thresholds"("p_location_id" "uuid", "p_purchase_average_min" numeric, "p_net_cash_min" numeric) FROM PUBLIC;
@@ -44551,9 +47467,17 @@ GRANT ALL ON FUNCTION "public"."save_dashboard_alert_thresholds"("p_location_id"
 GRANT ALL ON FUNCTION "public"."save_dashboard_alert_thresholds"("p_location_id" "uuid", "p_purchase_average_min" numeric, "p_net_cash_min" numeric) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_dashboard_manager_config"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_dashboard_manager_config"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_dashboard_manager_config"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."save_dashboard_manager_config_with_snapshot"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."save_dashboard_manager_config_with_snapshot"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."save_dashboard_manager_config_with_snapshot"("p_location_id" "uuid", "p_interval_minutes" integer, "p_purchase_average_min" numeric, "p_net_cash_min" numeric, "p_stock_items" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_dashboard_refresh_interval"("p_interval_minutes" integer) FROM PUBLIC;
@@ -44561,9 +47485,11 @@ GRANT ALL ON FUNCTION "public"."save_dashboard_refresh_interval"("p_interval_min
 GRANT ALL ON FUNCTION "public"."save_dashboard_refresh_interval"("p_interval_minutes" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_dashboard_stock_alert_threshold"("p_location_id" "uuid", "p_product_id" "uuid", "p_minimum_balance" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_dashboard_stock_alert_threshold"("p_location_id" "uuid", "p_product_id" "uuid", "p_minimum_balance" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_dashboard_stock_alert_threshold"("p_location_id" "uuid", "p_product_id" "uuid", "p_minimum_balance" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid", "p_enabled" boolean, "p_revision" integer, "p_mode" "text", "p_rate" numeric, "p_notice" "jsonb") FROM PUBLIC;
@@ -44571,9 +47497,11 @@ GRANT ALL ON FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid"
 GRANT ALL ON FUNCTION "public"."save_fsc_coupon_settings"("p_location_id" "uuid", "p_enabled" boolean, "p_revision" integer, "p_mode" "text", "p_rate" numeric, "p_notice" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") FROM PUBLIC;
@@ -44581,9 +47509,11 @@ GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_da
 GRANT ALL ON FUNCTION "public"."save_history_retention_settings"("p_retention_days" integer, "p_expected_updated_at" timestamp with time zone, "p_expected_cutoff_date" "date") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_kip_settings"("p_location_id" "uuid", "p_visible" boolean, "p_rate" numeric, "p_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_kip_settings"("p_location_id" "uuid", "p_visible" boolean, "p_rate" numeric, "p_revision" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_kip_settings"("p_location_id" "uuid", "p_visible" boolean, "p_rate" numeric, "p_revision" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_money_transfer"("p_payload" "jsonb") FROM PUBLIC;
@@ -44591,12 +47521,15 @@ GRANT ALL ON FUNCTION "public"."save_money_transfer"("p_payload" "jsonb") TO "au
 GRANT ALL ON FUNCTION "public"."save_money_transfer"("p_payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_money_transfer_before_branch_receipt"("p_payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_money_transfer_before_branch_receipt"("p_payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_money_transfer_before_customer_name_validation"("p_payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_money_transfer_before_customer_name_validation"("p_payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_payment_bundle"("p_bundle_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb", "p_branch_pays_remaining" boolean) FROM PUBLIC;
@@ -44604,9 +47537,11 @@ GRANT ALL ON FUNCTION "public"."save_payment_bundle"("p_bundle_id" "uuid", "p_ex
 GRANT ALL ON FUNCTION "public"."save_payment_bundle"("p_bundle_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb", "p_branch_pays_remaining" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_purchase_ui_visibility"("p_location_id" "uuid", "p_rubber" boolean, "p_cassava" boolean, "p_expected_revision" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_purchase_ui_visibility"("p_location_id" "uuid", "p_rubber" boolean, "p_cassava" boolean, "p_expected_revision" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_purchase_ui_visibility"("p_location_id" "uuid", "p_rubber" boolean, "p_cassava" boolean, "p_expected_revision" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_purchase_ui_visibility"("p_location_id" "uuid", "p_rubber" boolean, "p_cassava" boolean, "p_expected_revision" integer, "p_dried_cassava" boolean) FROM PUBLIC;
@@ -44614,13 +47549,16 @@ GRANT ALL ON FUNCTION "public"."save_purchase_ui_visibility"("p_location_id" "uu
 GRANT ALL ON FUNCTION "public"."save_purchase_ui_visibility"("p_location_id" "uuid", "p_rubber" boolean, "p_cassava" boolean, "p_expected_revision" integer, "p_dried_cassava" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_rubber_approval_control"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_rubber_approval_control"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_rubber_approval_control"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_rubber_approval_control_before_products"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_rubber_approval_control_before_products"("p_kind" "text", "p_value" numeric, "p_expected_revision" bigint) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_rubber_bill_date_approval_setting"("p_non_current_date_requires_approval" boolean) FROM PUBLIC;
@@ -44628,9 +47566,11 @@ GRANT ALL ON FUNCTION "public"."save_rubber_bill_date_approval_setting"("p_non_c
 GRANT ALL ON FUNCTION "public"."save_rubber_bill_date_approval_setting"("p_non_current_date_requires_approval" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_rubber_central_price"("p_central_price" numeric, "p_expected_revision" bigint) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_rubber_central_price"("p_central_price" numeric, "p_expected_revision" bigint) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_rubber_central_price"("p_central_price" numeric, "p_expected_revision" bigint) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_rubber_export_work_transfer_slips"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb") FROM PUBLIC;
@@ -44638,9 +47578,11 @@ GRANT ALL ON FUNCTION "public"."save_rubber_export_work_transfer_slips"("p_trans
 GRANT ALL ON FUNCTION "public"."save_rubber_export_work_transfer_slips"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_rubber_max_price_allowance"("p_max_price_allowance" numeric, "p_expected_max_price_allowance" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_rubber_max_price_allowance"("p_max_price_allowance" numeric, "p_expected_max_price_allowance" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_rubber_max_price_allowance"("p_max_price_allowance" numeric, "p_expected_max_price_allowance" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_rubber_price_allowance_auto_reset"("p_enabled" boolean, "p_expected_enabled" boolean) FROM PUBLIC;
@@ -44648,9 +47590,11 @@ GRANT ALL ON FUNCTION "public"."save_rubber_price_allowance_auto_reset"("p_enabl
 GRANT ALL ON FUNCTION "public"."save_rubber_price_allowance_auto_reset"("p_enabled" boolean, "p_expected_enabled" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_rubber_price_allowance_auto_reset_lock"("p_scope" "text", "p_group_id" "uuid", "p_locked" boolean, "p_expected_locked" boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_rubber_price_allowance_auto_reset_lock"("p_scope" "text", "p_group_id" "uuid", "p_locked" boolean, "p_expected_locked" boolean) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_rubber_price_allowance_auto_reset_lock"("p_scope" "text", "p_group_id" "uuid", "p_locked" boolean, "p_expected_locked" boolean) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_rubber_ungrouped_defaults"("p_edit_window_minutes" integer, "p_price_allowance" numeric, "p_expected_revision" bigint) FROM PUBLIC;
@@ -44658,9 +47602,11 @@ GRANT ALL ON FUNCTION "public"."save_rubber_ungrouped_defaults"("p_edit_window_m
 GRANT ALL ON FUNCTION "public"."save_rubber_ungrouped_defaults"("p_edit_window_minutes" integer, "p_price_allowance" numeric, "p_expected_revision" bigint) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_rubber_weight_alert_config"("p_threshold_kg" integer, "p_interval_minutes" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_rubber_weight_alert_config"("p_threshold_kg" integer, "p_interval_minutes" integer) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_rubber_weight_alert_config"("p_threshold_kg" integer, "p_interval_minutes" integer) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_rubber_weight_alert_interval"("p_interval_minutes" integer) FROM PUBLIC;
@@ -44668,9 +47614,11 @@ GRANT ALL ON FUNCTION "public"."save_rubber_weight_alert_interval"("p_interval_m
 GRANT ALL ON FUNCTION "public"."save_rubber_weight_alert_interval"("p_interval_minutes" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_source_owned_money_transfer_slips"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_source_owned_money_transfer_slips"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_source_owned_money_transfer_slips"("p_transfer_id" "uuid", "p_expected_revision" integer, "p_slips" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."save_telegram_badge_config"("payload" "jsonb") FROM PUBLIC;
@@ -44678,9 +47626,11 @@ GRANT ALL ON FUNCTION "public"."save_telegram_badge_config"("payload" "jsonb") T
 GRANT ALL ON FUNCTION "public"."save_telegram_badge_config"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."save_transport_staff_master_data"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."save_transport_staff_master_data"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."save_transport_staff_master_data"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."set_master_data_access"("p_user" "uuid", "p_enabled" boolean) FROM PUBLIC;
@@ -44688,9 +47638,11 @@ GRANT ALL ON FUNCTION "public"."set_master_data_access"("p_user" "uuid", "p_enab
 GRANT ALL ON FUNCTION "public"."set_master_data_access"("p_user" "uuid", "p_enabled" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."set_rubber_approval_access"("p_user_id" "uuid", "p_enabled" boolean) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."set_rubber_export_sold_out"("p_export_id" "uuid", "p_sold_out" boolean) FROM PUBLIC;
@@ -44698,21 +47650,26 @@ GRANT ALL ON FUNCTION "public"."set_rubber_export_sold_out"("p_export_id" "uuid"
 GRANT ALL ON FUNCTION "public"."set_rubber_export_sold_out"("p_export_id" "uuid", "p_sold_out" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."set_time_payroll_active_period"("p_profile_id" "uuid", "p_action" "text", "p_effective_date" "date") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."set_time_payroll_active_period"("p_profile_id" "uuid", "p_action" "text", "p_effective_date" "date") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."set_time_payroll_active_period"("p_profile_id" "uuid", "p_action" "text", "p_effective_date" "date") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."set_time_tracking_status"("p_profile_id" "uuid", "p_status" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."set_time_tracking_status"("p_profile_id" "uuid", "p_status" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."set_user_sms_required"("p_actor" "uuid", "p_target" "uuid", "p_required" boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."set_user_sms_required"("p_actor" "uuid", "p_target" "uuid", "p_required" boolean) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sms_ip_retry_after"("p_hash" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sms_ip_retry_after"("p_hash" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sms_login_status"() FROM PUBLIC;
@@ -44720,8 +47677,10 @@ GRANT ALL ON FUNCTION "public"."sms_login_status"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."sms_login_status"() TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sms_send_usage"("p_user" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sms_send_usage"("p_user" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."start_cash_count_session"("p_location_id" "uuid") FROM PUBLIC;
@@ -44729,8 +47688,10 @@ GRANT ALL ON FUNCTION "public"."start_cash_count_session"("p_location_id" "uuid"
 GRANT ALL ON FUNCTION "public"."start_cash_count_session"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."start_cash_count_session_before_currency"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."start_cash_count_session_before_currency"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."submit_cash_count"("p_session_id" "uuid", "p_actual_counts" "jsonb") FROM PUBLIC;
@@ -44738,9 +47699,11 @@ GRANT ALL ON FUNCTION "public"."submit_cash_count"("p_session_id" "uuid", "p_act
 GRANT ALL ON FUNCTION "public"."submit_cash_count"("p_session_id" "uuid", "p_actual_counts" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."submit_cash_count_v2"("p_session_id" "uuid", "p_actual_counts" "jsonb", "p_evidence_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."submit_cash_count_v2"("p_session_id" "uuid", "p_actual_counts" "jsonb", "p_evidence_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."submit_cash_count_v2"("p_session_id" "uuid", "p_actual_counts" "jsonb", "p_evidence_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."submit_cash_count_v3"("p_session_id" "uuid", "p_actual_counts" "jsonb", "p_evidence_ids" "uuid"[]) FROM PUBLIC;
@@ -44748,8 +47711,10 @@ GRANT ALL ON FUNCTION "public"."submit_cash_count_v3"("p_session_id" "uuid", "p_
 GRANT ALL ON FUNCTION "public"."submit_cash_count_v3"("p_session_id" "uuid", "p_actual_counts" "jsonb", "p_evidence_ids" "uuid"[]) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."submit_cash_count_v3_before_currency"("p_session_id" "uuid", "p_actual_counts" "jsonb", "p_evidence_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."submit_cash_count_v3_before_currency"("p_session_id" "uuid", "p_actual_counts" "jsonb", "p_evidence_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."submit_numbered_rubber_queue"("payload" "jsonb") FROM PUBLIC;
@@ -44757,13 +47722,16 @@ GRANT ALL ON FUNCTION "public"."submit_numbered_rubber_queue"("payload" "jsonb")
 GRANT ALL ON FUNCTION "public"."submit_numbered_rubber_queue"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."submit_rubber_queue"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."submit_rubber_queue_before_purchase_correction"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."submit_rubber_queue_before_purchase_correction"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_acid_stock_entry"("payload" "jsonb") FROM PUBLIC;
@@ -44771,9 +47739,11 @@ GRANT ALL ON FUNCTION "public"."sync_acid_stock_entry"("payload" "jsonb") TO "au
 GRANT ALL ON FUNCTION "public"."sync_acid_stock_entry"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_income_expense"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_income_expense"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."sync_income_expense"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_income_expense_background"("payload" "jsonb") FROM PUBLIC;
@@ -44781,16 +47751,20 @@ GRANT ALL ON FUNCTION "public"."sync_income_expense_background"("payload" "jsonb
 GRANT ALL ON FUNCTION "public"."sync_income_expense_background"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_income_expense_before_currency"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_income_expense_before_currency"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_income_expense_core"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_income_expense_core"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_money_transfer_item_source_fks"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_money_transfer_item_source_fks"() TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_numbered_income_expense"("payload" "jsonb") FROM PUBLIC;
@@ -44798,9 +47772,11 @@ GRANT ALL ON FUNCTION "public"."sync_numbered_income_expense"("payload" "jsonb")
 GRANT ALL ON FUNCTION "public"."sync_numbered_income_expense"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_numbered_rubber_bill"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_numbered_rubber_bill"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."sync_numbered_rubber_bill"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_rubber_bill"("payload" "jsonb") FROM PUBLIC;
@@ -44808,28 +47784,35 @@ GRANT ALL ON FUNCTION "public"."sync_rubber_bill"("payload" "jsonb") TO "authent
 GRANT ALL ON FUNCTION "public"."sync_rubber_bill"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_rubber_bill_before_central_queue"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_rubber_bill_before_central_queue"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_rubber_bill_before_commands_20261028010000"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_rubber_bill_before_commands_20261028010000"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_rubber_bill_before_currency"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_rubber_bill_before_currency"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_rubber_bill_core_20260725010000"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_rubber_bill_core_20260725010000"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_rubber_bill_core_before_price_adjustment_20261008018000"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_rubber_bill_core_before_price_adjustment_20261008018000"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."sync_rubber_bill_legacy_core_20260824010000"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sync_rubber_bill_legacy_core_20260824010000"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."sync_stock_entry"("payload" "jsonb") FROM PUBLIC;
@@ -44837,9 +47820,11 @@ GRANT ALL ON FUNCTION "public"."sync_stock_entry"("payload" "jsonb") TO "authent
 GRANT ALL ON FUNCTION "public"."sync_stock_entry"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."transfer_acid_stock"("payload" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."transfer_acid_stock"("payload" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."transfer_acid_stock"("payload" "jsonb") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."transfer_stock"("payload" "jsonb") FROM PUBLIC;
@@ -44847,9 +47832,11 @@ GRANT ALL ON FUNCTION "public"."transfer_stock"("payload" "jsonb") TO "authentic
 GRANT ALL ON FUNCTION "public"."transfer_stock"("payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."unlock_cash_count_overdue"("p_location_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."unlock_cash_count_overdue"("p_location_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."unlock_cash_count_overdue"("p_location_id" "uuid") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."update_admin_user_profile"("p_user_id" "uuid", "p_name" "text", "p_location_ids" "uuid"[], "p_primary_location_id" "uuid") FROM PUBLIC;
@@ -44857,9 +47844,11 @@ GRANT ALL ON FUNCTION "public"."update_admin_user_profile"("p_user_id" "uuid", "
 GRANT ALL ON FUNCTION "public"."update_admin_user_profile"("p_user_id" "uuid", "p_name" "text", "p_location_ids" "uuid"[], "p_primary_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."update_cash_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_amount" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."update_cash_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_amount" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_cash_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_amount" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."update_cash_branch_transfer"("p_transfer_id" "uuid", "payload" "jsonb") FROM PUBLIC;
@@ -44867,9 +47856,11 @@ GRANT ALL ON FUNCTION "public"."update_cash_branch_transfer"("p_transfer_id" "uu
 GRANT ALL ON FUNCTION "public"."update_cash_branch_transfer"("p_transfer_id" "uuid", "payload" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."update_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer, "p_lines" "jsonb", "p_rubber_export_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."update_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer, "p_lines" "jsonb", "p_rubber_export_ids" "uuid"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_export_vehicle_weigh_bill"("p_wex_id" "uuid", "p_expected_revision" integer, "p_lines" "jsonb", "p_rubber_export_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."update_rubber_approval_group_v2"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_edit_window_minutes" integer, "p_price_allowance" numeric, "p_expected_revision" bigint, "p_expected_source_revisions" "jsonb") FROM PUBLIC;
@@ -44877,9 +47868,11 @@ GRANT ALL ON FUNCTION "public"."update_rubber_approval_group_v2"("p_group_id" "u
 GRANT ALL ON FUNCTION "public"."update_rubber_approval_group_v2"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_edit_window_minutes" integer, "p_price_allowance" numeric, "p_expected_revision" bigint, "p_expected_source_revisions" "jsonb") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."update_rubber_export"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."update_rubber_export"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_rubber_export"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."update_rubber_weight_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_kg" integer) FROM PUBLIC;
@@ -44887,9 +47880,11 @@ GRANT ALL ON FUNCTION "public"."update_rubber_weight_alert_group"("p_group_id" "
 GRANT ALL ON FUNCTION "public"."update_rubber_weight_alert_group"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_threshold_kg" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_super_admin_self_name"("p_name" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."update_time_payroll_config"("p_workday_end_time" "text") FROM PUBLIC;
@@ -44897,13 +47892,16 @@ GRANT ALL ON FUNCTION "public"."update_time_payroll_config"("p_workday_end_time"
 GRANT ALL ON FUNCTION "public"."update_time_payroll_config"("p_workday_end_time" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."update_time_tracking_wage"("p_profile_id" "uuid", "p_daily_wage" numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."update_time_tracking_wage"("p_profile_id" "uuid", "p_daily_wage" numeric) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_time_tracking_wage"("p_profile_id" "uuid", "p_daily_wage" numeric) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."validate_stock_non_negative_after_entry_delete"("p_location_id" "uuid", "p_product_id" "uuid", "p_deleted_entry_ids" "uuid"[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."validate_stock_non_negative_after_entry_delete"("p_location_id" "uuid", "p_product_id" "uuid", "p_deleted_entry_ids" "uuid"[]) TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text", "p_client_contract_version" integer) FROM PUBLIC;
@@ -44911,15 +47909,19 @@ GRANT ALL ON FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid
 GRANT ALL ON FUNCTION "public"."verify_rubber_export_atomic"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text", "p_client_contract_version" integer) TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."verify_rubber_export_before_payment"("p_export_id" "uuid", "p_current_weight" numeric, "p_work_rate" numeric, "p_other_operating_cost" numeric, "p_expense_destination" "text") FROM PUBLIC;
+
 
 
 REVOKE ALL ON FUNCTION "public"."verify_sms_challenge"("p_user" "uuid", "p_session" "uuid", "p_id" "uuid", "p_digest" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."verify_sms_challenge"("p_user" "uuid", "p_session" "uuid", "p_id" "uuid", "p_digest" "text") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."verify_telegram_badge_dispatch_secret"("p_secret" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."verify_telegram_badge_dispatch_secret"("p_secret" "text") TO "service_role";
+
 
 
 REVOKE ALL ON FUNCTION "public"."wake_rubber_queue"("p_location_id" "uuid") FROM PUBLIC;
@@ -44927,34 +47929,65 @@ GRANT ALL ON FUNCTION "public"."wake_rubber_queue"("p_location_id" "uuid") TO "a
 GRANT ALL ON FUNCTION "public"."wake_rubber_queue"("p_location_id" "uuid") TO "service_role";
 
 
+
 REVOKE ALL ON FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."withdraw_time_tracking_withdrawal_adjustment"("p_adjustment_id" "uuid") TO "service_role";
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 GRANT ALL ON TABLE "public"."cash_count_bank_evidence" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."cash_count_sessions" TO "service_role";
 
 
+
 GRANT SELECT("system_balance_kip") ON TABLE "public"."cash_count_sessions" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."cash_counts" TO "service_role";
 GRANT SELECT ON TABLE "public"."cash_counts" TO "authenticated";
 
 
+
 GRANT SELECT("system_balance_kip") ON TABLE "public"."cash_counts" TO "authenticated";
+
 
 
 GRANT SELECT("actual_total_kip") ON TABLE "public"."cash_counts" TO "authenticated";
 
 
+
 GRANT SELECT("difference_total_kip") ON TABLE "public"."cash_counts" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "private"."approval_request_replay_guards" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."money_transfer_slips" TO "anon";
@@ -44962,10 +47995,13 @@ GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."money_trans
 GRANT ALL ON TABLE "public"."money_transfer_slips" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "private"."browser_approvals" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "private"."browser_session_approvals" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."money_transfer_items" TO "anon";
@@ -44973,69 +48009,88 @@ GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."money_trans
 GRANT ALL ON TABLE "public"."money_transfer_items" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "private"."document_number_counters" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."rubber_export_payment_cancel_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_export_payment_cancel_requests" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."rubber_approval_group_locations" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_approval_group_locations" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."rubber_approval_groups" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_approval_groups" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."rubber_bill_approval_settings" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_bill_approval_settings" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."rubber_weight_alert_group_locations" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_weight_alert_group_locations" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."rubber_weight_alert_groups" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_weight_alert_groups" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "private"."sms_account_security" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "private"."sms_ip_budgets" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "private"."sms_login_challenges" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "private"."sms_phone_changes" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "private"."sms_security_audit" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "private"."time_payroll_employment_boundaries" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."stock_products" TO "service_role";
 GRANT SELECT,INSERT,UPDATE ON TABLE "public"."stock_products" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."acid_products" TO "service_role";
 GRANT SELECT ON TABLE "public"."acid_products" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."acid_stock_entries" TO "service_role";
 GRANT SELECT ON TABLE "public"."acid_stock_entries" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."income_expense_sale_lines" TO "service_role";
 GRANT SELECT ON TABLE "public"."income_expense_sale_lines" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."rubber_bill_items" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_bill_items" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."acid_stock_movements" TO "anon";
@@ -45043,39 +48098,50 @@ GRANT ALL ON TABLE "public"."acid_stock_movements" TO "authenticated";
 GRANT ALL ON TABLE "public"."acid_stock_movements" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."admin_account_audit_logs" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."branch_bonuses" TO "service_role";
 GRANT SELECT ON TABLE "public"."branch_bonuses" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."branch_create_guard_settings" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."branch_transfer_delete_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."branch_transfer_delete_requests" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."business_cache_settings" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."cash_alert_group_locations" TO "service_role";
 GRANT SELECT ON TABLE "public"."cash_alert_group_locations" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."cash_alert_groups" TO "service_role";
 GRANT SELECT ON TABLE "public"."cash_alert_groups" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."cash_count_alert_groups" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."cash_count_alert_members" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."cash_transfer_delete_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."cash_transfer_delete_requests" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."customer_bank_accounts" TO "anon";
@@ -45083,9 +48149,11 @@ GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."customer_ba
 GRANT ALL ON TABLE "public"."customer_bank_accounts" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."customer_contacts" TO "anon";
 GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."customer_contacts" TO "authenticated";
 GRANT ALL ON TABLE "public"."customer_contacts" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."customer_farms" TO "anon";
@@ -45093,65 +48161,82 @@ GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."customer_fa
 GRANT ALL ON TABLE "public"."customer_farms" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."customers" TO "anon";
 GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."customers" TO "authenticated";
 GRANT ALL ON TABLE "public"."customers" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."dashboard_alert_thresholds" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."dashboard_branch_snapshots" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."dashboard_money_events" TO "service_role";
 GRANT SELECT ON TABLE "public"."dashboard_money_events" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."dashboard_refresh_settings" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."dashboard_stock_alert_thresholds" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."document_deletion_audits" TO "service_role";
 GRANT SELECT ON TABLE "public"."document_deletion_audits" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."export_vehicle_weigh_bill_reservations" TO "service_role";
 GRANT SELECT ON TABLE "public"."export_vehicle_weigh_bill_reservations" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."export_vehicle_weigh_bills" TO "service_role";
 GRANT SELECT ON TABLE "public"."export_vehicle_weigh_bills" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."export_vehicle_weigh_lines" TO "service_role";
 GRANT SELECT ON TABLE "public"."export_vehicle_weigh_lines" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."history_cleanup_runs" TO "service_role";
 GRANT SELECT ON TABLE "public"."history_cleanup_runs" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."history_retention_change_audits" TO "service_role";
 GRANT SELECT ON TABLE "public"."history_retention_change_audits" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."history_retention_settings" TO "service_role";
 GRANT SELECT ON TABLE "public"."history_retention_settings" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."income_expense_approval_keywords" TO "service_role";
 GRANT SELECT,INSERT,UPDATE ON TABLE "public"."income_expense_approval_keywords" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."income_expense_approval_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."income_expense_approval_requests" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."income_expense_approval_settings" TO "service_role";
 GRANT SELECT,INSERT,UPDATE ON TABLE "public"."income_expense_approval_settings" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."income_sale_items" TO "anon";
@@ -45159,8 +48244,10 @@ GRANT SELECT,INSERT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN,UPDATE ON TABLE "public
 GRANT ALL ON TABLE "public"."income_sale_items" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."individual_bonuses" TO "service_role";
 GRANT SELECT ON TABLE "public"."individual_bonuses" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."locations" TO "anon";
@@ -45168,104 +48255,136 @@ GRANT ALL ON TABLE "public"."locations" TO "authenticated";
 GRANT ALL ON TABLE "public"."locations" TO "service_role";
 
 
+
 GRANT SELECT("show_dried_cassava_ui") ON TABLE "public"."locations" TO "authenticated";
+
 
 
 GRANT SELECT("show_kip_ui") ON TABLE "public"."locations" TO "authenticated";
 
 
+
 GRANT SELECT("kip_exchange_rate") ON TABLE "public"."locations" TO "authenticated";
+
 
 
 GRANT SELECT("kip_ui_revision") ON TABLE "public"."locations" TO "authenticated";
 
 
+
 GRANT SELECT("show_fsc_coupon") ON TABLE "public"."locations" TO "authenticated";
+
 
 
 GRANT SELECT("fsc_coupon_revision") ON TABLE "public"."locations" TO "authenticated";
 
 
+
 GRANT SELECT("rubber_bill_mode") ON TABLE "public"."locations" TO "authenticated";
+
 
 
 GRANT SELECT("fsc_rate") ON TABLE "public"."locations" TO "authenticated";
 
 
+
 GRANT SELECT("fsc_notice") ON TABLE "public"."locations" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."money_transfer_cash_details" TO "service_role";
 GRANT SELECT ON TABLE "public"."money_transfer_cash_details" TO "authenticated";
 
 
+
 GRANT INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,MAINTAIN,UPDATE ON TABLE "public"."profiles" TO "anon";
 GRANT ALL ON TABLE "public"."profiles" TO "service_role";
+
 
 
 GRANT SELECT("id") ON TABLE "public"."profiles" TO "authenticated";
 
 
+
 GRANT SELECT("phone") ON TABLE "public"."profiles" TO "authenticated";
+
 
 
 GRANT SELECT("name"),UPDATE("name") ON TABLE "public"."profiles" TO "authenticated";
 
 
+
 GRANT SELECT("role"),UPDATE("role") ON TABLE "public"."profiles" TO "authenticated";
+
 
 
 GRANT SELECT("is_active"),UPDATE("is_active") ON TABLE "public"."profiles" TO "authenticated";
 
 
+
 GRANT SELECT("created_at") ON TABLE "public"."profiles" TO "authenticated";
+
 
 
 GRANT SELECT("updated_at"),UPDATE("updated_at") ON TABLE "public"."profiles" TO "authenticated";
 
 
+
 GRANT SELECT("daily_wage"),UPDATE("daily_wage") ON TABLE "public"."profiles" TO "authenticated";
+
 
 
 GRANT SELECT("can_access_money_transfer"),UPDATE("can_access_money_transfer") ON TABLE "public"."profiles" TO "authenticated";
 
 
+
 GRANT SELECT("can_access_super_admin_features"),UPDATE("can_access_super_admin_features") ON TABLE "public"."profiles" TO "authenticated";
+
 
 
 GRANT SELECT("can_manage_time_payroll") ON TABLE "public"."profiles" TO "authenticated";
 
 
+
 GRANT SELECT("can_manage_rubber_exports") ON TABLE "public"."profiles" TO "authenticated";
+
 
 
 GRANT SELECT("can_approve_rubber_bills") ON TABLE "public"."profiles" TO "authenticated";
 
 
+
 GRANT SELECT("can_manage_master_data") ON TABLE "public"."profiles" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."report_items" TO "service_role";
 GRANT SELECT ON TABLE "public"."report_items" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."rubber_bill_item_evidence_files" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_bill_item_evidence_files" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."rubber_bill_ocr_sources" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."rubber_export_items" TO "service_role";
 GRANT SELECT ON TABLE "public"."rubber_export_items" TO "authenticated";
 
 
+
 GRANT SELECT ON TABLE "public"."rubber_export_weight_adjustments" TO "authenticated";
 GRANT SELECT ON TABLE "public"."rubber_export_weight_adjustments" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."stock_entry_approval_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."stock_entry_approval_requests" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."stock_movements" TO "anon";
@@ -45273,32 +48392,40 @@ GRANT ALL ON TABLE "public"."stock_movements" TO "authenticated";
 GRANT ALL ON TABLE "public"."stock_movements" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."stock_product_approval_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."stock_product_approval_requests" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."telegram_badge_settings" TO "service_role";
 GRANT SELECT ON TABLE "public"."telegram_badge_settings" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."time_payroll_active_periods" TO "service_role";
 GRANT SELECT ON TABLE "public"."time_payroll_active_periods" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."time_payroll_attendance_exceptions" TO "service_role";
 GRANT SELECT ON TABLE "public"."time_payroll_attendance_exceptions" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."time_payroll_settings" TO "service_role";
 GRANT SELECT ON TABLE "public"."time_payroll_settings" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."time_tracking_audit_logs" TO "service_role";
 GRANT SELECT ON TABLE "public"."time_tracking_audit_logs" TO "authenticated";
 
 
+
 GRANT ALL ON TABLE "public"."time_tracking_resume_schedules" TO "service_role";
 GRANT SELECT ON TABLE "public"."time_tracking_resume_schedules" TO "authenticated";
+
 
 
 GRANT ALL ON TABLE "public"."transport_staff_bank_accounts" TO "anon";
@@ -45306,9 +48433,11 @@ GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."transport_s
 GRANT ALL ON TABLE "public"."transport_staff_bank_accounts" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."transport_staff_contacts" TO "anon";
 GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."transport_staff_contacts" TO "authenticated";
 GRANT ALL ON TABLE "public"."transport_staff_contacts" TO "service_role";
+
 
 
 GRANT ALL ON TABLE "public"."transport_staff_plates" TO "anon";
@@ -45316,14 +48445,23 @@ GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."transport_s
 GRANT ALL ON TABLE "public"."transport_staff_plates" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."transport_staffs" TO "anon";
 GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."transport_staffs" TO "authenticated";
 GRANT ALL ON TABLE "public"."transport_staffs" TO "service_role";
 
 
+
 GRANT ALL ON TABLE "public"."user_locations" TO "anon";
 GRANT ALL ON TABLE "public"."user_locations" TO "authenticated";
 GRANT ALL ON TABLE "public"."user_locations" TO "service_role";
+
+
+
+
+
+
+
 
 
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQUENCES TO "postgres";
@@ -45332,55 +48470,21 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQ
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQUENCES TO "service_role";
 
 
+
+
+
+
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON FUNCTIONS TO "postgres";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON FUNCTIONS TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON FUNCTIONS TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON FUNCTIONS TO "service_role";
 
 
+
+
+
+
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "postgres";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "service_role";
-
--- Application receive policy on the managed Realtime schema, read from Cloud catalog.
-CREATE POLICY "purchase_queue_receive" ON "realtime"."messages" FOR SELECT TO "authenticated" USING (((extension = 'broadcast'::text) AND private.can_receive_purchase_queue_topic(realtime.topic())));
-
-CREATE OR REPLACE FUNCTION "private"."validate_purchase_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb", "purchase" boolean) RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-declare before_k numeric; actual_k numeric; legacy_k numeric; validated jsonb;
-begin
- if not coalesce(p ? 'kipRoundingStep',false) then
-  if old_payment->'kipRoundingStep'='5000'::jsonb and p->>'mode'<>'baht' then
-   raise exception 'ต้องคงกติกาปัดยอดกีบของรายการ';
-  end if;
-  return private.validate_currency_payment(p,base,loc,tx_type,is_bill,old_payment);
- end if;
- if not purchase or not is_bill or tx_type<>'expense' or p->>'kind' is distinct from 'bill'
-  or p->'kipRoundingStep' is distinct from '5000'::jsonb or coalesce(p->>'mode','') not in ('kip','mixed') then
-  raise exception 'กติกาปัดยอดกีบใช้ได้เฉพาะบิลรับซื้อ';
- end if;
- before_k:=(base-(p->>'baht')::numeric)*(p->>'rate')::numeric;
- actual_k:=round(before_k/5000)*5000;
- if actual_k is null or actual_k<=0 then raise exception 'ยอดกีบหลังปัดต้องมากกว่า 0'; end if;
- if actual_k>999999999999 or (p->>'kip')::numeric is distinct from actual_k
-  or p->>'kipBeforeRounding' is null or p->>'roundingDifference' is null
-  or abs((p->>'kipBeforeRounding')::numeric-before_k)>0.0002
-  or abs((p->>'roundingDifference')::numeric-(actual_k-before_k))>0.0002 then
-  raise exception 'ยอดรับ–จ่ายหรือส่วนต่างไม่ตรงกับการคำนวณ';
- end if;
- -- Reuse the established amount, branch-rate and immutable-rate validation.
- legacy_k:=round(before_k/500)*500;
- validated:=private.validate_currency_payment((p-'kipRoundingStep')||jsonb_build_object(
-  'kip',legacy_k,'kipBeforeRounding',before_k,'roundingDifference',legacy_k-before_k),base,loc,tx_type,is_bill,old_payment);
- return validated||jsonb_build_object('kipRoundingStep',5000,'kip',actual_k,
-  'kipBeforeRounding',before_k,'roundingDifference',actual_k-before_k);
-end $$;
-
-ALTER FUNCTION "private"."validate_purchase_currency_payment"("p" "jsonb", "base" numeric, "loc" "uuid", "tx_type" "text", "is_bill" boolean, "old_payment" "jsonb", "purchase" boolean) OWNER TO "postgres";
-
-REVOKE ALL ON FUNCTION "private"."validate_purchase_currency_payment"("jsonb", numeric, "uuid", "text", boolean, "jsonb", boolean) FROM PUBLIC;
-REVOKE ALL ON FUNCTION "private"."validate_purchase_currency_payment"("jsonb", numeric, "uuid", "text", boolean, "jsonb", boolean) FROM "anon";
-REVOKE ALL ON FUNCTION "private"."validate_purchase_currency_payment"("jsonb", numeric, "uuid", "text", boolean, "jsonb", boolean) FROM "authenticated";
