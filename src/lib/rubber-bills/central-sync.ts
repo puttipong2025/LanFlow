@@ -1,4 +1,5 @@
 import { readPurchaseProduct } from "@/lib/purchase-product";
+import { approvalPriceMessage } from "./approval-price-access";
 import { independentAdmissions } from "./independent-admissions";
 import { parseFscSettings, rememberFscSettings } from "./fsc-settings";
 import type { QueryClient } from "@tanstack/react-query";
@@ -278,7 +279,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
             } else if (response.status === 403 && row.errorCode === "APPROVAL_FORBIDDEN") {
               message = "ไม่มีสิทธิ์จัดการคำขอนี้ กรุณาตรวจรายการล่าสุด";
             } else if (response.status === 403 && action === "approve" && row.errorCode === "APPROVAL_PRICE_LIMIT_EXCEEDED") {
-              message = "ราคาเกินเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ";
+              message = approvalPriceMessage(row.reason);
             }
             if (message) {
               if (await reconcileSyncEventsIfCurrent([event], undefined, true)) {

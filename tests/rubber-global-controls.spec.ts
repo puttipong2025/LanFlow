@@ -1,4 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { QueryClient } from "@tanstack/react-query";
+import { purchaseContextDependencies } from "./helpers/purchase-context";
+import { isRubberApprovalControls, type RubberApprovalControls } from "../src/lib/rubber-bills/approval-controls";
+import type { PurchaseProduct } from "../src/lib/purchase-product";
 import { NextRequest } from "next/server";
 import { loadSourceModule } from "./helpers/load-source-module";
 import { isApproverHistory } from "../src/lib/rubber-bills/approver-history";
@@ -20,6 +24,73 @@ function harness(file: string, data: unknown, options: { denied?: boolean; throw
 const controlFile = "src/app/api/lanflow/rubber-bills/approval-settings/controls/route.ts";
 const historyFile = "src/app/api/lanflow/dashboard/approver-history/route.ts";
 const post = (data: unknown) => new NextRequest("http://local/controls", { method: "PUT", body: JSON.stringify(data) });
+type ControlSave = {
+  mutationFn: (input: { kind: string; value: number; expectedRevision: number }) => Promise<RubberApprovalControls>;
+  onSuccess: (data: RubberApprovalControls) => Promise<unknown>;
+};
+const controlsAcknowledgement = { ...controls, priceRuleRevision: 2 };
+
+async function delayedControlSave(current: RubberApprovalControls | undefined, product: PurchaseProduct = "rubber") {
+  const client = new QueryClient();
+  const key = ["rubberApprovalControls", id, ...(product === "rubber" ? [] : [product])];
+  let mutation!: ControlSave, finish!: (response: Response) => void;
+  const response = new Promise<Response>(resolve => { finish = resolve; });
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberApprovalControls")>(
+    "src/hooks/useRubberApprovalControls.ts", purchaseContextDependencies({
+      react: { useEffect: () => {} },
+      "@tanstack/react-query": {
+        useQueryClient: () => client, useQuery: () => ({}),
+        useMutation: (options: ControlSave) => { mutation = options; return {}; },
+      },
+      "@/lib/auth-fetch": { authFetch: () => response },
+      "@/lib/rubber-bills/approval": { clearAllRubberBillApprovalSettingsCache: () => {} },
+      "@/hooks/useRubberBillApprovals": { RUBBER_BILL_APPROVAL_SETTINGS_KEY: "settings" },
+      "@/lib/connectivity": { getConnectivitySnapshot: () => true },
+    }, product),
+  );
+  try {
+    hook.useRubberApprovalControls(id, true, undefined, async () => {});
+    const pending = mutation.mutationFn({ kind: "adminAllowance", value: 3, expectedRevision: 1 });
+    // A background read observes a newer committed version while the PUT response is delayed.
+    if (current) {
+      expect(isRubberApprovalControls(current)).toBe(true);
+      client.setQueryData(key, current);
+    }
+    finish(Response.json(controlsAcknowledgement));
+    const saved = await pending;
+    expect(saved).toEqual(controlsAcknowledgement);
+    await mutation.onSuccess(saved);
+    return client.getQueryData<RubberApprovalControls>(key);
+  } finally { client.clear(); }
+}
+
+for (const product of ["rubber", "cassava", "dried_cassava"] as const) {
+  test(`a late ${product} controls acknowledgement cannot replace a newer controls revision`, async () => {
+    const current = { ...controls, adminAllowance: 4, adminPriceCap: 34, revision: 3, priceRuleRevision: 3 };
+    expect(await delayedControlSave(current, product)).toEqual(current);
+  });
+  test(`a late ${product} controls acknowledgement cannot replace a newer price rule with the same controls revision`, async () => {
+    const current = { ...controls, centralPrice: 31, adminPriceCap: 34, priceRuleRevision: 3 };
+    expect(await delayedControlSave(current, product)).toEqual(current);
+  });
+}
+for (const current of [undefined, { ...controls, adminAllowance: 1, adminPriceCap: 31, revision: 1, priceRuleRevision: 1 },
+  controlsAcknowledgement]) {
+  test(`a matching acknowledgement initializes or advances controls from revision ${current?.revision ?? "missing"}`, async () => {
+    expect(await delayedControlSave(current)).toEqual(controlsAcknowledgement);
+  });
+}
+
+test("price reasons are consistent with the current ceiling and maximum item", () => {
+  const row = { requestId: id, maxPrice: 41.5, priceCap: 42, allowed: true, reason: null };
+  expect(isRubberApprovalPriceAccess([row], [id])).toBe(true);
+  expect(isRubberApprovalPriceAccess([{ ...row, allowed: false, priceCap: 0, reason: "NOT_READY" }], [id])).toBe(true);
+  expect(isRubberApprovalPriceAccess([{ ...row, allowed: false, maxPrice: null, reason: "MISSING_PRICE" }], [id])).toBe(true);
+  for (const reason of ["UNKNOWN", "NOT_READY", "MISSING_PRICE", "OVER_LIMIT"]) {
+    expect(isRubberApprovalPriceAccess([{ ...row, reason }], [id])).toBe(false);
+  }
+});
+
 test("global controls reads remain private and independent of legacy settings DTO", async () => {
   const f = harness(controlFile, controls);
   const response = await f.route.GET(new NextRequest("http://local/controls"));

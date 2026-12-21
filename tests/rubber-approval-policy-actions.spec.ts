@@ -6,9 +6,10 @@ const locationId = "71000000-0000-4000-8000-000000000021";
 type Confirmation = { kind: "central"; value: number; previousValue: number; expectedRevision: number };
 type Action = "group" | "editGroup" | "ungrouped" | "confirmation" | "toggle" | "lock";
 
-function panel(action: Action, offlineFailure = false, onlineFailure = false) {
+function panel(action: Action, offlineFailure = false, onlineFailure = false, readFailure = false) {
   const states: unknown[] = [], refs: { current: unknown }[] = [];
-  let stateIndex = 0, refIndex = 0;
+  let stateIndex = 0, refIndex = 0, settingsDisabled: boolean | undefined;
+  let confirmationState: { busy?: boolean; confirmDisabled?: boolean } | undefined;
   const calls: string[] = [], errors: string[] = [];
   const savedGroups: unknown[] = [];
   type Input = { inputMode?: string; value?: string; onChange?: (event: { target: { value: string } }) => void };
@@ -30,9 +31,11 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
     if (onlineFailure) throw new Error("บันทึกไม่สำเร็จ");
     await held;
   };
-  const jsx = (type: unknown, props: { onSubmit?: (event: { preventDefault: () => void }) => unknown; onConfirm?: () => void; onChange?: (value: boolean) => void }) => {
+  const jsx = (type: unknown, props: { disabled?: boolean; busy?: boolean; confirmDisabled?: boolean; onSubmit?: (event: { preventDefault: () => void }) => unknown; onConfirm?: () => void; onChange?: (value: boolean) => void }) => {
+    if (type === noop) settingsDisabled = props.disabled;
     if (type === "input") inputs.push(props as Input);
     if (type === "form" && props.onSubmit) { submit = props.onSubmit; invoke = () => { void props.onSubmit!({ preventDefault: noop }); }; }
+    if (type === alert) confirmationState = { busy: props.busy, confirmDisabled: props.confirmDisabled };
     if (type === alert && action === "confirmation") invoke = props.onConfirm!;
     if (type === toggle && action === "toggle") invoke = () => props.onChange!(false);
     if (type === lock && action === "lock") invoke = () => props.onChange!(true);
@@ -48,6 +51,7 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
     "@/components/shared/AlertDialog": { AlertDialog: alert },
     "@/components/rubber-bills/RubberApprovalSystemSettings": { RubberApprovalSystemSettings: noop },
     "@/components/rubber-bills/RubberAutoResetLockControl": { RubberAutoResetToggleControl: toggle, RubberAutoResetLockControl: lock },
+    "@/hooks/useRubberApprovalControls": { useRubberApprovalControls: () => ({ currentAllowance: 1.5 }) },
     "@/hooks/useOnlineStatus": { useOnlineStatus: () => !offlineFailure },
     "@/lib/connectivity": { getConnectivitySnapshot: () => !offlineFailure },
     "@/hooks/useRubberApprovalGroups": {
@@ -56,6 +60,7 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
         centralPrice: { value: 42, revision: 1, updatedAt: "2026-10-31T00:00:00.000Z" }, maxPriceAllowance: { value: 10 },
         ungroupedDefaults: { editWindowMinutes: 30, priceAllowance: 1, revision: 1, locationIds: [locationId], updatedAt: "2026-10-31T00:00:00.000Z" },
         groups: editing ? [editing] : [], availableLocationIds: [locationId], isSaving: false,
+        error: readFailure ? new Error("temporary group read failure") : null,
         createGroup: (input: unknown) => { savedGroups.push(input); return mutation("group"); },
         updateGroup: (input: unknown) => { savedGroups.push(input); return mutation("group"); }, saveUngroupedDefaults: () => mutation("ungrouped"),
         saveCentralPrice: () => mutation("confirmation"), savePriceAllowanceAutoReset: () => mutation("toggle"),
@@ -65,13 +70,31 @@ function panel(action: Action, offlineFailure = false, onlineFailure = false) {
     },
   }), { requestAnimationFrame: noop });
   const render = () => {
-    stateIndex = 0; refIndex = 0; inputs = []; submit = undefined;
+    stateIndex = 0; refIndex = 0; settingsDisabled = undefined; inputs = []; submit = undefined;
     module.RubberApprovalPolicyPanel({ locations: [{ id: locationId, name: "Branch", active: true, code: "T" }], locationsLoading: false, locationsError: null, dateRule: null, profile: { id: "owner", role: "super_admin" } });
   };
   render();
   return { invoke: () => invoke(), render, calls, errors, savedGroups, inputs: () => inputs,
-    submit: () => submit!({ preventDefault: noop }), refreshes: () => refreshes, release };
+    submit: () => submit!({ preventDefault: noop }), refreshes: () => refreshes, settingsDisabled: () => settingsDisabled, confirmationState: () => confirmationState, release };
 }
+
+test("a failed policy refresh with cached settings keeps the form mounted and disables writes", () => {
+  const form = panel("group", false, false, true);
+  try {
+    expect(form.settingsDisabled()).toBe(true);
+    expect(form.inputs().some(input => input.inputMode === "decimal")).toBe(true);
+    expect(form.calls).toEqual([]);
+  } finally { form.release(); }
+});
+
+test("a policy read error blocks confirmation while keeping the dialog cancellable", () => {
+  const form = panel("confirmation", false, false, true);
+  try {
+    expect(form.confirmationState()).toEqual({ busy: false, confirmDisabled: true });
+    form.invoke();
+    expect(form.calls).toEqual([]);
+  } finally { form.release(); }
+});
 
 for (const action of ["group", "editGroup"] as const) {
   test(`${action} exposes an editable price allowance and submits the entered amount`, async () => {

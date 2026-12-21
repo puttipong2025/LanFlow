@@ -28,6 +28,7 @@ import type {
 const RUBBER_APPROVAL_GROUPS_KEY = "rubberApprovalGroups";
 
 type GroupsResponse = {
+  priceRuleRevision?: number;
   groups: RubberApprovalGroup[];
   availableLocationIds: string[];
   centralPrice: RubberCentralPriceSetting;
@@ -101,7 +102,8 @@ export function useRubberApprovalGroups() {
       const response = await authFetch("/api/lanflow/rubber-bills/approval-groups");
       const data = await readResponse(response, "โหลดกลุ่มตั้งค่าบิลยางไม่สำเร็จ");
       if (!isClientGroupsResponse(data, undefined, product !== "rubber")) throw new Error(INVALID_RESPONSE);
-      return data;
+      const revision = Number(response.headers.get("X-Price-Rule-Revision"));
+      return Number.isSafeInteger(revision) && revision > 0 ? { ...data, priceRuleRevision: revision } : data;
     },
     refetchInterval: false,
     refetchOnMount: "always",

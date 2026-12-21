@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { requireSystemManager } from "@/lib/server/auth";
 import {
+  isJsonObject, isSafePositiveInteger,
   managementAuthFailure,
   managementErrorResponse,
 } from "@/lib/server/management-route-error";
@@ -16,16 +17,17 @@ export async function GET(request: NextRequest) {
   try {
     const authCheck = await requireSystemManager(request);
     if (!authCheck.ok) return managementAuthFailure(authCheck.response);
-    const { data, error } = await authCheck.supabase.rpc("list_rubber_approval_groups");
+    const { data: result, error } = await authCheck.supabase.rpc("list_rubber_approval_groups_with_revision");
     if (error) return managementErrorResponse(error, "โหลดกลุ่มอนุมัติบิลยางไม่สำเร็จ");
-    if (!isRubberApprovalGroupsResult(data, undefined, requestPurchaseProduct(request) !== "rubber")) {
+    const { priceRuleRevision, ...data } = isJsonObject(result) ? result : {};
+    if (!isSafePositiveInteger(priceRuleRevision) || !isRubberApprovalGroupsResult(data, undefined, requestPurchaseProduct(request) !== "rubber")) {
       return NextResponse.json({ errorMessage: "ระบบไม่ตอบกลับข้อมูลกลุ่มตามรูปแบบที่กำหนด" }, { status: 500 });
     }
     return NextResponse.json({
       ...data,
       canEditMaxPriceAllowance: authCheck.auth.role === "super_admin",
       canEditPriceAllowanceAutoReset: authCheck.auth.role === "super_admin",
-    });
+    }, { headers: { "Cache-Control": "private, no-store", "X-Price-Rule-Revision": String(priceRuleRevision) } });
   } catch {
     return NextResponse.json({ errorMessage: "ระบบตั้งค่าบิลยางไม่พร้อมใช้งาน กรุณาลองอีกครั้ง" }, {
       status: 503, headers: { "Cache-Control": "private, no-store" },

@@ -613,7 +613,7 @@ test("confirmed cancellation removes only the matching cached request", async ()
   cache.clear();
 });
 
-for (const errorCode of ["APPROVAL_PRICE_LIMIT_EXCEEDED", "PURCHASE_CORRECTION_WEIGHT", "BILL_CHANGED_OR_LOCKED", "REQUEST_CHANGED"]) test(`terminal ${errorCode} acknowledges the command without removing the pending request cache`, async () => {
+for (const errorCode of ["APPROVAL_PRICE_LIMIT_EXCEEDED", "APPROVAL_PRICE_NOT_READY", "APPROVAL_PRICE_MISSING", "PURCHASE_CORRECTION_WEIGHT", "BILL_CHANGED_OR_LOCKED", "REQUEST_CHANGED"]) test(`terminal ${errorCode} acknowledges the command without removing the pending request cache`, async () => {
   const source = await fixture(); await queue.removeSyncEvent(source.queueId!);
   const request = "ad000000-0000-4000-8000-000000000098";
   const commandId = crypto.randomUUID();

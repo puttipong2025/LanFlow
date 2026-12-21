@@ -10,7 +10,8 @@ import {
   RubberAutoResetToggleControl,
 } from "@/components/rubber-bills/RubberAutoResetLockControl";
 import { RubberApprovalGroupBranchPicker } from "@/components/rubber-bills/RubberApprovalGroupBranchPicker";
-import { RubberApprovalControlFields } from "@/components/rubber-bills/RubberApprovalControlFields";
+import { useRubberApprovalControls } from "@/hooks/useRubberApprovalControls";
+import { RubberAdminPriceCap, RubberApprovalControlFields } from "@/components/rubber-bills/RubberApprovalControlFields";
 import { RubberApprovalSystemSettings } from "@/components/rubber-bills/RubberApprovalSystemSettings";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import {
@@ -74,6 +75,7 @@ export function RubberApprovalPolicyPanel({
 
   const policy = useRubberApprovalGroups();
   const isOnline = useOnlineStatus();
+  const controls = useRubberApprovalControls(profile.id, isOnline, policy.data?.priceRuleRevision, policy.refetch);
   const [centralPrice, setCentralPrice] = useState("");
   const [maxPriceAllowance, setMaxPriceAllowance] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<RubberApprovalGroup | null>(null);
@@ -232,7 +234,7 @@ export function RubberApprovalPolicyPanel({
 
   async function confirmAction() {
     return runPolicyMutation(async () => {
-      if (!confirmation) return;
+      if (error || !confirmation) return;
       try {
         if (confirmation.kind === "central") {
           await policy.saveCentralPrice({
@@ -292,7 +294,7 @@ export function RubberApprovalPolicyPanel({
   }
 
   if (loading) return <section className="rounded-md border border-black/10 p-4" role="status">{copy("กำลังโหลดกติกาบิลยาง...")}</section>;
-  if (error || !central || !ungrouped || !maximum) return <section role="alert" className="rounded-md bg-rose-50 p-4 text-sm text-rose-700">{error instanceof Error ? error.message : copy("โหลดกติกาบิลยางไม่สำเร็จ")}</section>;
+  if (!central || !ungrouped || !maximum) return <section role="alert" className="rounded-md bg-rose-50 p-4 text-sm text-rose-700">{error instanceof Error ? error.message : copy("โหลดกติกาบิลยางไม่สำเร็จ")}</section>;
 
   const centralChanged = centralPrice.trim() !== "" && !isSameMoney(centralPrice, central.value);
   const shownUngroupedAllowance = ungroupedAllowance ?? (ungrouped.priceAllowance ? String(ungrouped.priceAllowance) : "");
@@ -349,8 +351,9 @@ export function RubberApprovalPolicyPanel({
   return (
     <div className="space-y-5">
       {!isOnline && <p role="status" className="rounded-lg bg-amber-50 p-3 text-pretty text-sm text-amber-800">{copy("การตั้งค่าบิลยางใช้ได้เมื่อออนไลน์เท่านั้น ค่าที่กรอกไว้ยังคงอยู่")}</p>}
+      {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">โหลดกติกาล่าสุดไม่สำเร็จ ค่าที่กรอกไว้ยังคงอยู่ <button type="button" disabled={!isOnline || policy.isFetching} onClick={() => void policy.refetch()} className="focus-ring min-h-11 underline">ลองโหลดกติกาใหม่</button></p>}
       <RubberApprovalSystemSettings
-        disabled={!isOnline || isBusy}
+        disabled={!isOnline || isBusy || Boolean(error)}
         central={central}
         maximum={maximum}
         centralPrice={centralPrice}
@@ -383,7 +386,7 @@ export function RubberApprovalPolicyPanel({
             setMaxPriceAllowanceError(caught instanceof Error ? caught.message : "ข้อมูลการตั้งค่าไม่ถูกต้อง");
           }
         }}
-        controls={<RubberApprovalControlFields ownerId={profile.id} canEdit={profile.role === "super_admin"} />}
+        controls={<RubberApprovalControlFields controls={controls} online={isOnline} ownerId={profile.id} canEdit={profile.role === "super_admin"} />}
         resetLocks={<div className="mt-4 border-t border-black/10 pt-4">
           <h5 className="text-balance text-sm font-semibold">ข้อยกเว้นการรีเซ็ตแยกตามกลุ่ม</h5>
           <p className="mt-1 text-pretty text-xs text-ink/60">ติ๊กเพื่อคงส่วนต่างราคาไว้สำหรับทุกสาขาในการ์ดนั้น</p>
@@ -412,7 +415,7 @@ export function RubberApprovalPolicyPanel({
         />}
       />
 
-      <fieldset disabled={!isOnline || isBusy} aria-label="กลุ่มราคา" className="min-w-0 rounded-xl border border-black/10 bg-white p-4 sm:p-5">
+      <fieldset disabled={!isOnline || isBusy || Boolean(error)} aria-label="กลุ่มราคา" className="min-w-0 rounded-xl border border-black/10 bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-balance font-bold text-ink">กลุ่มราคา</h3><p className="text-pretty text-sm text-ink/60">ราคาที่กำหนดคือจำนวนบาทที่ซื้อได้สูงกว่าราคากลาง; เว้นว่างเท่ากับ 0 บาท</p></div>{!groupEditorOpen && !ungroupedEditorOpen && policy.availableLocationIds.length > 0 && <button type="button" onClick={() => openGroupEditor()} className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-md bg-commit px-3 text-sm font-bold text-white"><Plus size={16} /> สร้างกลุ่ม</button>}</div>
         {!policy.priceAllowanceAutoResetEnabled && <p className="mt-3 rounded-md bg-amber-50 p-3 text-pretty text-sm text-amber-800">สถานะล็อกจะมีผลเมื่อเปิดการรีเซ็ตอัตโนมัติ</p>}
         {groupEditorOpen && <form onSubmit={saveGroup} className="mt-4 space-y-4 rounded-lg border border-black/10 bg-field/40 p-4">
@@ -447,11 +450,14 @@ export function RubberApprovalPolicyPanel({
               <div className="flex gap-2"><button type="submit" disabled={policy.isSaving} className="focus-ring h-11 min-w-0 w-full rounded-lg bg-commit px-3 text-sm font-bold text-white disabled:opacity-50">บันทึกการตั้งค่า</button><button type="button" disabled={policy.isSaving} onClick={closeUngroupedEditor} className="focus-ring h-11 min-w-0 w-full rounded-lg border border-black/15 px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">ยกเลิก</button></div>
             </form> : <>
               <p className="mt-2 text-sm">ราคากลาง {central.value.toFixed(2)} {copy("+ ราคายางที่กำหนด")}{ungrouped.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + ungrouped.priceAllowance).toFixed(2)} บาท/กก.</p>
+              <RubberAdminPriceCap central={central.value} allowance={ungrouped.priceAllowance} admin={controls.currentAllowance} ungrouped />
               <p className="mt-1 text-pretty text-xs text-ink/60">{actorText(ungrouped.updatedByName, ungrouped.updatedAt)}</p>
             </>}
 
           </article>
-          {policy.groups.map((group, index) => <article key={group.id} className="flex flex-col gap-3 min-w-0 rounded-lg border border-black/10 bg-field/20 p-4 sm:flex-row sm:items-center sm:justify-between"><div><h4 className="font-semibold">กลุ่ม {index + 1}</h4><p className="text-sm text-ink/60">{group.locationIds.map((id) => locations.find((location) => location.id === id)?.name ?? id).join(", ")}</p><p className="text-sm">ราคากลาง {central.value.toFixed(2)} + กำหนด {group.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + group.priceAllowance).toFixed(2)} บาท/กก.</p><p className="text-pretty text-xs text-ink/60">{actorText(group.updatedByName ?? "", group.updatedAt)}</p></div>{!ungroupedEditorOpen && <div className="flex gap-2"><button type="button" onClick={() => openGroupEditor(group)} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-river/30 px-3 text-sm font-semibold text-river"><Pencil size={15} /> แก้ไข</button><button type="button" onClick={() => setConfirmation({ kind: "delete", group })} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md bg-rose-600 px-3 text-sm font-semibold text-white"><Trash2 size={15} /> ลบ</button></div>}</article>)}
+          {policy.groups.map((group, index) => <article key={group.id} className="flex flex-col gap-3 min-w-0 rounded-lg border border-black/10 bg-field/20 p-4 sm:flex-row sm:items-center sm:justify-between"><div><h4 className="font-semibold">กลุ่ม {index + 1}</h4><p className="text-sm text-ink/60">{group.locationIds.map((id) => locations.find((location) => location.id === id)?.name ?? id).join(", ")}</p><p className="text-sm">ราคากลาง {central.value.toFixed(2)} + กำหนด {group.priceAllowance.toFixed(2)} = ซื้อได้สูงสุด {(central.value + group.priceAllowance).toFixed(2)} บาท/กก.</p>
+            <RubberAdminPriceCap central={central.value} allowance={group.priceAllowance} admin={controls.currentAllowance} />
+            <p className="text-pretty text-xs text-ink/60">{actorText(group.updatedByName ?? "", group.updatedAt)}</p></div>{!ungroupedEditorOpen && <div className="flex gap-2"><button type="button" onClick={() => openGroupEditor(group)} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-river/30 px-3 text-sm font-semibold text-river"><Pencil size={15} /> แก้ไข</button><button type="button" onClick={() => setConfirmation({ kind: "delete", group })} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md bg-rose-600 px-3 text-sm font-semibold text-white"><Trash2 size={15} /> ลบ</button></div>}</article>)}
         </div>}
       </fieldset>
 
@@ -484,7 +490,7 @@ export function RubberApprovalPolicyPanel({
               : confirmation?.kind === "autoResetUnlock"
                 ? "ยืนยันปลดล็อก"
                 : "ยืนยัน"}
-        busy={isBusy}
+        busy={isBusy} confirmDisabled={Boolean(error)}
         onCancel={() => setConfirmation(null)}
         onConfirm={() => void confirmAction()}
       />

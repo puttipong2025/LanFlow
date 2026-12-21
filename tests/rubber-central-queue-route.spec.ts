@@ -226,13 +226,13 @@ test("permission rejection requires a conclusive receipt lookup before releasing
   }
 });
 
-for (const message of ["REQUEST_CHANGED", "APPROVAL_PRICE_LIMIT_EXCEEDED: price changed"]) {
+for (const message of ["REQUEST_CHANGED", "APPROVAL_PRICE_LIMIT_EXCEEDED: price changed", "APPROVAL_PRICE_LIMIT_EXCEEDED: ยังไม่ตั้งราคากลาง"]) {
   test(`only a database rejection can close an approval on ${message}`, async () => {
     const manager = { ...payload, operation: "update", queueAction: "approve", targetRequestId: owner, clientTempId: `request:${owner}` };
     for (const kind of ["database", "text", "gateway", "unknown"]) {
       const supabase = createClient("http://127.0.0.1:54321", "test-key", {
         auth: { persistSession: false, autoRefreshToken: false },
-        global: { fetch: async () => kind === "database" ? Response.json({ code: "P0001", message }, { status: 400 })
+        global: { fetch: async () => kind === "database" ? Response.json({ code: "P0001", message, details: message.endsWith("ยังไม่ตั้งราคากลาง") ? "NOT_READY" : null }, { status: 400 })
           : kind === "text" ? new Response(message)
           : kind === "gateway" ? Response.json({ code: "P0001", message }, { status: 502 })
           : Response.json({ message }, { status: 400 }) },
@@ -242,7 +242,13 @@ for (const message of ["REQUEST_CHANGED", "APPROVAL_PRICE_LIMIT_EXCEEDED: price 
         "@/lib/server/rubber-queue-immediate": {},
       });
       const response = await api.POST(post(manager));
-      if (kind === "database") expect(response.status).toBe(message === "REQUEST_CHANGED" ? 409 : 403);
+      if (kind === "database") {
+        expect(response.status).toBe(message === "REQUEST_CHANGED" ? 409 : 403);
+        if (message.endsWith("ยังไม่ตั้งราคากลาง")) expect(await response.json()).toMatchObject({
+          commandId, clientTempId: manager.clientTempId, queueAction: "approve", targetRequestId: owner,
+          errorCode: "APPROVAL_PRICE_LIMIT_EXCEEDED", reason: "NOT_READY", errorMessage: "ยังไม่ตั้งราคากลาง",
+        });
+      }
       else {
         expect(response.status).toBe(503);
         expect(await response.json()).not.toHaveProperty("commandId");

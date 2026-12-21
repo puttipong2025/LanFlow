@@ -169,7 +169,9 @@ export function RubberBillApprovalModal({
     if (priceAccess.isError) return "ตรวจเพดานไม่สำเร็จ กรุณาลองใหม่";
     if (priceAccess.isFetching || priceAccess.data === undefined) return "กำลังตรวจเพดานอนุมัติ";
     if (!access) return "ไม่พบข้อมูลคำขอ กรุณาตรวจรายการล่าสุด";
-    return access.allowed ? null : `ราคาสูงกว่าเพดาน ${access.priceCap.toFixed(2)} บาท/กก. หรือข้อมูลราคาไม่พร้อม ต้องให้ System Manager หรือ Super Admin อนุมัติ`;
+    if (access.reason === "NOT_READY") return "ยังไม่ตั้งราคากลาง";
+    if (access.reason === "MISSING_PRICE" || access.maxPrice === null) return "ข้อมูลราคารายการชั่งไม่ครบ";
+    return access.allowed ? null : `ราคาสูงกว่าเพดาน ${access.priceCap.toFixed(2)} บาท/กก. ต้องให้ System Manager หรือ Super Admin อนุมัติ`;
   }
   const approvalBlock = selectedBlock ?? (requestChanged ? "คำขอเปลี่ยนแล้ว กรุณาตรวจรายการล่าสุด" : priceBlock());
   const needsReview = canReview && canManageSettings && confirmation.bill.approvalReasons?.includes("locked_correction");

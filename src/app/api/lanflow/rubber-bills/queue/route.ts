@@ -1,4 +1,5 @@
 import { isPurchasePayloadProduct, purchaseProductIssue, requestPurchaseProduct } from "@/lib/purchase-product";
+import { approvalPriceMessage } from "@/lib/rubber-bills/approval-price-access";
 import { after, NextResponse } from "next/server";
 import { fscPurchaseIssue, parseFscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { requireAuth } from "@/lib/server/auth";
@@ -126,9 +127,10 @@ export async function POST(request: Request) {
       return rejectNumbering(payload, error.message === "BILL_NUMBER_CHANGED" ? 409 : 400);
     }
     if (error?.message.startsWith("APPROVAL_PRICE_LIMIT_EXCEEDED:") && payload.queueAction === "approve") {
-      return NextResponse.json({ errorCode: "APPROVAL_PRICE_LIMIT_EXCEEDED", commandId: payload.commandId,
+      const reason = error.details === "NOT_READY" || error.details === "MISSING_PRICE" ? error.details : "OVER_LIMIT";
+      return NextResponse.json({ errorCode: "APPROVAL_PRICE_LIMIT_EXCEEDED", reason, commandId: payload.commandId,
         clientTempId: payload.clientTempId, queueAction: payload.queueAction, targetRequestId: payload.targetRequestId,
-        errorMessage: "ราคาเกินเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ" }, { status: 403, headers });
+        errorMessage: approvalPriceMessage(reason) }, { status: 403, headers });
     }
     if (error?.message === "REQUEST_CHANGED" && (payload.queueAction === "approve" || payload.queueAction === "cancel")) {
       return NextResponse.json({

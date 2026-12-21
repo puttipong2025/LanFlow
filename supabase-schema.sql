@@ -1348,24 +1348,29 @@ CREATE OR REPLACE FUNCTION "private"."assert_rubber_approval_price"("p_request_i
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-declare r public.rubber_bill_approval_requests%rowtype; s public.rubber_bill_approval_settings%rowtype; maximum numeric;
+declare r public.rubber_bill_approval_requests%rowtype; rejection text;
 begin
-  -- Keep permission/setting changes from committing between authorization and mutation.
   perform 1 from public.profiles where id=private.rubber_execution_actor() for share;
   select * into r from public.rubber_bill_approval_requests where id=p_request_id;
   if r.id is null or not private.rubber_actor_can_approve(r.location_id) then
     raise exception 'FORBIDDEN: ไม่มีสิทธิ์อนุมัติคำขอนี้';
   end if;
   perform 1 from public.locations where id=r.location_id and is_active for share;
-     if not found then raise exception 'FORBIDDEN: สาขาปิดใช้งานแล้ว'; end if;
-     if private.rubber_actor_manager() then return; end if;
-     perform 1 from public.user_locations where user_id=private.rubber_execution_actor() and location_id=r.location_id for share;
-     if not found then raise exception 'FORBIDDEN: สิทธิ์สาขาเปลี่ยนแล้ว'; end if;
+  if not found then raise exception 'FORBIDDEN: สาขาปิดใช้งานแล้ว'; end if;
+  if private.rubber_actor_manager() then return; end if;
+  perform 1 from public.user_locations where user_id=private.rubber_execution_actor() and location_id=r.location_id for share;
+  if not found then raise exception 'FORBIDDEN: สิทธิ์สาขาเปลี่ยนแล้ว'; end if;
   if r.bill_id is not null then perform 1 from public.rubber_bills where id=r.bill_id for share; end if;
-  select * into strict s from public.rubber_bill_approval_settings where id=true and product_type=r.product_type for share;
-  maximum:=private.rubber_request_max_price(r);
-  if maximum is null or maximum>s.central_price+s.admin_approval_allowance then
-    raise exception 'APPROVAL_PRICE_LIMIT_EXCEEDED: ราคาสูงกว่าเพดานหรือข้อมูลราคาไม่พร้อม ต้องให้ System Manager หรือ Super Admin อนุมัติ';
+  -- Pair with all policy writers, including insertion of a previously absent membership.
+  perform pg_advisory_xact_lock_shared(hashtextextended('rubber-approval-policy',0));
+  perform 1 from public.rubber_bill_approval_settings where id and product_type=r.product_type for share;
+  select a.reason into strict rejection from private.rubber_request_price_access(r) a;
+  if rejection='NOT_READY' then
+    raise exception 'APPROVAL_PRICE_LIMIT_EXCEEDED: ยังไม่ตั้งราคากลาง' using detail='NOT_READY';
+  elsif rejection='MISSING_PRICE' then
+    raise exception 'APPROVAL_PRICE_LIMIT_EXCEEDED: ข้อมูลราคารายการชั่งไม่ครบ' using detail='MISSING_PRICE';
+  elsif rejection is not null then
+    raise exception 'APPROVAL_PRICE_LIMIT_EXCEEDED: ราคาสูงกว่าเพดาน ต้องให้ System Manager หรือ Super Admin อนุมัติ';
   end if;
 end $$;
 
@@ -10213,7 +10218,12 @@ begin
        terminal:=true; code:='PURCHASE_CORRECTION_WEIGHT';
      elsif message like 'PURCHASE_CORRECTION_FORBIDDEN%' then
        next_state:='paused'; code:='ACTOR_PERMISSION_PAUSED';
-     elsif message like 'APPROVAL_PRICE_LIMIT_EXCEEDED:%' then terminal:=true; code:='APPROVAL_PRICE_LIMIT_EXCEEDED';
+     elsif message like 'APPROVAL_PRICE_LIMIT_EXCEEDED:%' then
+          get stacked diagnostics message = pg_exception_detail;
+          terminal:=true;
+          code:=case message when 'NOT_READY' then 'APPROVAL_PRICE_NOT_READY'
+                             when 'MISSING_PRICE' then 'APPROVAL_PRICE_MISSING'
+                             else 'APPROVAL_PRICE_LIMIT_EXCEEDED' end;
      else code:='RETRY_REQUIRED'; end if;
     end;
     if terminal then
@@ -13222,6 +13232,30 @@ end $$;
 ALTER FUNCTION "private"."rubber_request_max_price"("r" "public"."rubber_bill_approval_requests") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "private"."rubber_request_price_access"("r" "public"."rubber_bill_approval_requests") RETURNS TABLE("max_price" numeric, "price_cap" numeric, "reason" "text")
+    LANGUAGE "plpgsql" STABLE
+    SET "search_path" TO ''
+    AS $$
+begin
+  select case when s.product_ready and s.central_price>0 then
+    s.central_price + coalesce(g.price_allowance,s.ungrouped_price_allowance) + s.admin_approval_allowance end
+  into strict price_cap
+  from public.rubber_bill_approval_settings s
+  left join public.rubber_approval_group_locations gl
+    on gl.product_type=s.product_type and gl.location_id=r.location_id
+  left join public.rubber_approval_groups g on g.product_type=gl.product_type and g.id=gl.group_id
+  where s.id and s.product_type=r.product_type;
+  max_price:=private.rubber_request_max_price(r);
+  reason:=case when price_cap is null then 'NOT_READY'
+               when max_price is null then 'MISSING_PRICE'
+               when max_price>price_cap then 'OVER_LIMIT' end;
+  return next;
+end $$;
+
+
+ALTER FUNCTION "private"."rubber_request_price_access"("r" "public"."rubber_bill_approval_requests") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -15522,23 +15556,18 @@ CREATE OR REPLACE FUNCTION "private"."validate_rubber_effective_price_cap"("p_ce
     LANGUAGE "plpgsql" STABLE
     SET "search_path" TO ''
     AS $$
-declare
-  v_max_price_allowance numeric;
-  v_effective_price_cap numeric := p_central_price + p_price_allowance;
+declare maximum numeric; admin_allowance numeric;
 begin
-  select settings.max_price_allowance into v_max_price_allowance
-  from private.purchase_approval_settings settings
-  where settings.id = true;
-
-  if p_price_allowance > v_max_price_allowance then
+  select s.max_price_allowance, s.admin_approval_allowance into strict maximum, admin_allowance
+  from private.purchase_approval_settings s where s.id;
+  if p_price_allowance>maximum then
     raise exception 'RUBBER_ALLOWANCE_LIMIT_EXCEEDED: ราคายางที่กำหนดเกินค่าสูงสุด กรุณาเพิ่มเพดานส่วนต่างราคายางก่อน';
   end if;
-  if p_central_price + v_max_price_allowance > 9999999999.99 then
-    raise exception 'RUBBER_EFFECTIVE_PRICE_CAP_INVALID: ราคากลางรวมส่วนต่างต้องไม่เกิน 9,999,999,999.99 บาท';
+  if p_central_price+maximum>9999999999.99 or p_central_price+p_price_allowance+admin_allowance>9999999999.99 then
+    raise exception 'RUBBER_EFFECTIVE_PRICE_CAP_INVALID: เพดานราคารวมส่วนต่างต้องไม่เกิน 9,999,999,999.99 บาท';
   end if;
-  return v_effective_price_cap;
-end
-$$;
+  return p_central_price+p_price_allowance;
+end $$;
 
 
 ALTER FUNCTION "private"."validate_rubber_effective_price_cap"("p_central_price" numeric, "p_price_allowance" numeric) OWNER TO "postgres";
@@ -26525,7 +26554,7 @@ begin
   select * into strict s from private.purchase_approval_settings where id=true;
   return jsonb_build_object('centralPrice',s.central_price,'adminAllowance',s.admin_approval_allowance,
     'adminPriceCap',s.central_price+s.admin_approval_allowance,'editWindowMinutes',s.edit_window_minutes,
-    'revision',s.controls_revision,'updatedByName',s.controls_updated_by_name,'updatedAt',s.controls_updated_at);
+    'priceRuleRevision',s.price_rule_revision,'revision',s.controls_revision,'updatedByName',s.controls_updated_by_name,'updatedAt',s.controls_updated_at);
 end $$;
 
 
@@ -26540,11 +26569,14 @@ begin
   if not private.is_active_user() or p_request_ids is null or cardinality(p_request_ids)>100 then
     raise exception 'FORBIDDEN: คำขออ่านราคาไม่ถูกต้อง';
   end if;
-  return coalesce((select jsonb_agg(jsonb_build_object('requestId',r.id,
-    'maxPrice',private.rubber_request_max_price(r),'priceCap',s.central_price+s.admin_approval_allowance,
-    'allowed',private.can_access_super_admin_features() or coalesce(private.rubber_request_max_price(r)<=s.central_price+s.admin_approval_allowance,false)))
-    from public.rubber_bill_approval_requests r join public.rubber_bill_approval_settings s on s.product_type=r.product_type
-    where r.id=any(p_request_ids) and r.request_status='pending' and s.id=true and private.can_approve_rubber_bills(r.location_id)), '[]'::jsonb);
+  -- Keep priceCap numeric for older clients. Zero is not a usable ceiling when NOT_READY.
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'requestId',r.id,'maxPrice',a.max_price,'priceCap',coalesce(a.price_cap,0),
+      'reason',a.reason,'allowed',private.can_access_super_admin_features() or a.reason is null))
+    from public.rubber_bill_approval_requests r
+    cross join lateral private.rubber_request_price_access(r) a
+    where r.id=any(p_request_ids) and r.request_status='pending'
+      and private.can_approve_rubber_bills(r.location_id)), '[]'::jsonb);
 end $$;
 
 
@@ -28305,6 +28337,18 @@ $$;
 
 
 ALTER FUNCTION "public"."list_rubber_approval_groups"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."list_rubber_approval_groups_with_revision"() RETURNS "jsonb"
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select public.list_rubber_approval_groups() || jsonb_build_object('priceRuleRevision',s.price_rule_revision)
+  from private.purchase_approval_settings s where s.id
+$$;
+
+
+ALTER FUNCTION "public"."list_rubber_approval_groups_with_revision"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."list_rubber_bill_issuers"("p_location_id" "uuid" DEFAULT NULL::"uuid", "p_search" "text" DEFAULT ''::"text", "p_offset" integer DEFAULT 0, "p_limit" integer DEFAULT 20, "p_status" "text" DEFAULT 'all'::"text") RETURNS "jsonb"
@@ -31989,7 +32033,8 @@ begin
   if p_expected_revision is distinct from s.controls_revision then
     raise exception 'RUBBER_CONTROL_STALE: กติกาเปลี่ยนแล้ว กรุณาโหลดใหม่';
   end if;
-  if p_kind='adminAllowance' and s.central_price+p_value>9999999999.99 then
+  if p_kind='adminAllowance' and s.central_price+p_value+greatest(s.ungrouped_price_allowance,
+      (select max(g.price_allowance) from public.rubber_approval_groups g where g.product_type=s.product_type))>9999999999.99 then
     raise exception 'RUBBER_CONTROL_INVALID: เพดานราคาเกินขอบเขตที่รองรับ';
   end if;
   if (p_kind='adminAllowance' and p_value=s.admin_approval_allowance)
@@ -32063,7 +32108,7 @@ begin
     coalesce(max(g.price_allowance), 0)
   ) into v_max_allowance
   from private.purchase_approval_groups g;
-  perform private.validate_rubber_effective_price_cap(p_central_price, greatest(v_max_allowance,v_settings.admin_approval_allowance));
+  perform private.validate_rubber_effective_price_cap(p_central_price, v_max_allowance);
   if v_settings.central_price = p_central_price then
     return public.list_rubber_approval_groups();
   end if;
@@ -45670,6 +45715,10 @@ REVOKE ALL ON FUNCTION "private"."rubber_request_max_price"("r" "public"."rubber
 
 
 
+REVOKE ALL ON FUNCTION "private"."rubber_request_price_access"("r" "public"."rubber_bill_approval_requests") FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "private"."save_cash_count_alert_group_base"("p_group_id" "uuid", "p_location_ids" "uuid"[], "p_due_days" integer) TO "service_role";
 
@@ -47084,6 +47133,12 @@ GRANT ALL ON FUNCTION "public"."list_individual_bonuses"("p_before" timestamp wi
 REVOKE ALL ON FUNCTION "public"."list_rubber_approval_groups"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."list_rubber_approval_groups"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."list_rubber_approval_groups"() TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."list_rubber_approval_groups_with_revision"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."list_rubber_approval_groups_with_revision"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."list_rubber_approval_groups_with_revision"() TO "service_role";
 
 
 

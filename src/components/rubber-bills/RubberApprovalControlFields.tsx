@@ -1,18 +1,33 @@
 "use client";
 import { usePurchaseCopy } from "@/lib/purchase-product-context";
 import { useId, useRef, useState } from "react";
-import { useRubberApprovalControls } from "@/hooks/useRubberApprovalControls";
-import { useOnlineStatus } from "@/hooks/useOnlineStatus";
+import type { useRubberApprovalControls } from "@/hooks/useRubberApprovalControls";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
 import type { RubberApprovalControls, RubberControlKind } from "@/lib/rubber-bills/approval-controls";
 
-export function RubberApprovalControlFields({ ownerId, canEdit }: { ownerId: string; canEdit: boolean }) {
-  const online = useOnlineStatus();
-  const controls = useRubberApprovalControls(ownerId, online);
-  const data = online && !controls.error ? controls.data : undefined;
-  if (!online) return <p role="status" className="mt-4 text-pretty text-sm text-ink/60">เชื่อมต่ออินเทอร์เน็ตเพื่ออ่านกติกาปัจจุบัน</p>;
-  if (!data) return <div className="mt-4" role={controls.error ? "alert" : "status"}><p className="text-pretty text-sm text-ink/60">{controls.error ? "โหลดกติกาไม่สำเร็จ" : "กำลังโหลดกติกา..."}</p>{controls.error && <button type="button" className="focus-ring mt-2 min-h-11 rounded-lg border px-3" onClick={() => void controls.refetch()}>ลองใหม่</button>}</div>;
-  return <>{(["adminAllowance", "editWindowMinutes"] as const).map(kind => <ControlField key={`${ownerId}:${kind}`} kind={kind} data={data} canEdit={canEdit} busy={controls.isSaving} onSave={(value, expectedRevision) => controls.save({ kind, value, expectedRevision })} />)}</>;
+export function RubberAdminPriceCap({ central, allowance, admin, ungrouped = false }: {
+  central: number; allowance: number; admin?: number; ungrouped?: boolean;
+}) {
+  if (central === 0) return <p className="mt-1 text-sm text-amber-800">ยังไม่ตั้งราคากลาง</p>;
+  if (admin === undefined) return <p className="mt-1 text-sm text-ink/60">ยังไม่มีข้อมูลเพดานอนุมัติล่าสุด</p>;
+  const purchase = Math.round(central * 100) + Math.round(allowance * 100);
+  const cap = (purchase + Math.round(admin * 100)) / 100;
+  return <p className="mt-1 text-pretty text-sm tabular-nums text-ink/70">
+    เพดานอนุมัติ Admin <strong className="text-ink">{cap.toFixed(2)} บาท/กก.</strong>
+    {" = "}{ungrouped ? "ราคาซื้อของสาขาที่ยังไม่จัดกลุ่ม" : "ราคากลุ่ม"} {(purchase / 100).toFixed(2)} + ส่วนต่างอนุมัติ {admin.toFixed(2)}
+  </p>;
+}
+
+export function RubberApprovalControlFields({ ownerId, canEdit, controls, online }: {
+  ownerId: string; canEdit: boolean; controls: ReturnType<typeof useRubberApprovalControls>; online: boolean;
+}) {
+  const data = controls.data;
+  const unavailable = !online || Boolean(controls.error);
+  return <>
+    {!online ? <p role="status" className="mt-4 text-pretty text-sm text-ink/60">เชื่อมต่ออินเทอร์เน็ตเพื่ออ่านกติกาปัจจุบัน</p>
+      : (!data || controls.error) && <div className="mt-4" role={controls.error ? "alert" : "status"}><p className="text-pretty text-sm text-ink/60">{controls.error ? "โหลดกติกาไม่สำเร็จ" : "กำลังโหลดกติกา..."}</p>{controls.error && <button type="button" className="focus-ring mt-2 min-h-11 rounded-lg border px-3" onClick={() => void controls.refetch()}>ลองใหม่</button>}</div>}
+    {data && (["adminAllowance", "editWindowMinutes"] as const).map(kind => <ControlField key={`${ownerId}:${kind}`} kind={kind} data={data} canEdit={canEdit} busy={controls.isSaving || unavailable} onSave={(value, expectedRevision) => controls.save({ kind, value, expectedRevision })} />)}
+  </>;
 }
 function ControlField({ kind, data, canEdit, busy, onSave }: {
   kind: RubberControlKind; data: RubberApprovalControls; canEdit: boolean; busy: boolean;
@@ -33,7 +48,6 @@ function ControlField({ kind, data, canEdit, busy, onSave }: {
   return <section className="mt-4 border-t border-black/10 pt-4">
     <h5 className="text-balance text-sm font-semibold text-ink">{title}</h5>
     <p className="mt-2 text-pretty text-sm text-ink/60">ค่าปัจจุบัน <strong className="tabular-nums text-ink">{isTime ? current : current.toFixed(2)} {isTime ? "นาที" : "บาท/กก."}</strong></p>
-    {!isTime && <p className="mt-1 text-pretty text-sm text-ink/60">เพดานอนุมัติ Admin ปัจจุบัน <strong className="tabular-nums text-ink">{data.adminPriceCap.toFixed(2)} บาท/กก.</strong> = ราคากลาง {data.centralPrice.toFixed(2)} + ส่วนต่าง {data.adminAllowance.toFixed(2)}</p>}
     <p className="mt-2 text-pretty text-xs text-ink/60">ปรับกติกาล่าสุดโดย {data.updatedByName} · {formatBangkokDateTime(data.updatedAt)}</p>
     {canEdit ? <form className="mt-4 grid gap-3" onSubmit={async event => {
       event.preventDefault(); if (lock.current || busy) return;

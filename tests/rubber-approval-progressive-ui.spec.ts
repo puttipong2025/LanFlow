@@ -31,13 +31,27 @@ test.beforeAll(async () => {
     "@": resolve("src"),
   };
   const entry = file("entry.tsx", `import {createRoot} from 'react-dom/client';
+    import {useState} from 'react';
     import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
     import {PurchaseProductProvider} from '@/lib/purchase-product-context';
     import {RubberBillApprovalModal} from '@/components/rubber-bills/RubberBillApprovalModal';
+    import {RubberApprovalControlFields} from '@/components/rubber-bills/RubberApprovalControlFields';
+    function ControlDraftHarness(){
+      const [failed,setFailed]=useState(false),[writes,setWrites]=useState(0);
+      const [data,setData]=useState({centralPrice:39.50,adminAllowance:1.5,adminPriceCap:41,
+        editWindowMinutes:30,revision:1,updatedByName:'Fixture',updatedAt:'2026-12-21T01:00:00Z'});
+      const offline=failed&&new URL(location.href).searchParams.get('fault')==='offline';
+      const controls={data,error:failed&&!offline?Error('temporary read failure'):null,isSaving:false,
+        refetch:async()=>setFailed(false),save:async()=>setWrites(n=>n+1)};
+      return <><button onClick={()=>setFailed(true)}>จำลองการขัดข้อง</button>
+        <button onClick={()=>{setFailed(false);setData({...data,adminAllowance:2,adminPriceCap:41.5,editWindowMinutes:60,revision:2})}}>โหลดค่าล่าสุด</button>
+        <output data-testid="control-writes">{writes}</output>
+        <RubberApprovalControlFields ownerId="owner" canEdit controls={controls} online={!offline}/></>;
+    }
     const client=new QueryClient({defaultOptions:{queries:{retry:false}}});window.client=client;const ids=${JSON.stringify(branchIds)};const role=new URL(location.href).searchParams.get('role')??'super_admin';
     createRoot(document.getElementById('root')).render(<QueryClientProvider client={client}>
       <PurchaseProductProvider product={new URL(location.href).searchParams.get('product')}>
-      <RubberBillApprovalModal profile={{id:'owner',role:role==='manager'?'admin':role,canAccessSystemManager:role==='manager',canApproveRubberBills:true,isActive:true,locationIds:ids}} locationId={ids[0]} pendingLocationIds={new Set([ids[3]])} onClose={()=>{}}/>
+      {location.pathname==='/control-drafts'?<ControlDraftHarness/>:<RubberBillApprovalModal profile={{id:'owner',role:role==='manager'?'admin':role,canAccessSystemManager:role==='manager',canApproveRubberBills:true,isActive:true,locationIds:ids}} locationId={ids[0]} pendingLocationIds={new Set([ids[3]])} onClose={()=>{}}/>}
       </PurchaseProductProvider></QueryClientProvider>);`);
   await new Promise<void>((accept, reject) => {
     const compiler = webpack({ mode: "development", devtool: false, entry,
@@ -53,6 +67,30 @@ test.beforeAll(async () => {
   css = execFileSync(process.execPath, ["node_modules/tailwindcss/lib/cli.js", "--input", "src/app/globals.css",
     "--content", "src/components/rubber-bills/RubberBillApprovalModal.tsx,src/components/shared/ModalShell.tsx,src/components/shared/AlertDialog.tsx"], { encoding: "utf8" });
 });
+
+for (const fault of ["offline", "read-error"]) for (const width of [375, 1280]) {
+  test(`global control drafts survive ${fault} at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.route("https://approval-ui.test/**", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+    await page.goto(`https://approval-ui.test/control-drafts?product=rubber&fault=${fault}`);
+    await page.addScriptTag({ content: bundle });
+    const allowance = page.getByRole("textbox", { name: "ส่วนต่างอนุมัติบิลยางของ Admin", exact: true });
+    const minutes = page.getByRole("textbox", { name: "เวลาแก้ไขได้ (นาที)", exact: true });
+    await allowance.fill("4.25");
+    await minutes.fill("45");
+    await page.getByRole("button", { name: "จำลองการขัดข้อง" }).click();
+    await expect(page.locator('form button[type="submit"]:enabled')).toHaveCount(0);
+    await expect(page.getByText(fault === "offline" ? "เชื่อมต่ออินเทอร์เน็ตเพื่ออ่านกติกาปัจจุบัน" : "โหลดกติกาไม่สำเร็จ", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "โหลดค่าล่าสุด" }).click();
+    await expect(allowance).toBeEnabled();
+    await expect(allowance).toHaveValue("4.25");
+    await expect(minutes).toHaveValue("45");
+    await page.getByRole("button", { name: "ใช้ค่าปัจจุบัน", exact: true }).first().click();
+    await expect(allowance).toHaveValue("2");
+    await expect(minutes).toHaveValue("45");
+    await expect(page.getByTestId("control-writes")).toHaveText("0");
+  });
+}
 
 type Action = { kind: string; id: string; locationId: string };
 for (const width of [375, 1280]) for (const product of ["rubber", "cassava", "dried_cassava"]) {
@@ -72,6 +110,7 @@ for (const width of [375, 1280]) for (const product of ["rubber", "cassava", "dr
         prices.push(url.searchParams.get("ids")!);
         await priceSlow;
         if (priceMode === "failed") return route.fulfill({ status: 503, json: {} });
+        if (priceMode === "notReady") return route.fulfill({ json: [{ requestId: requestIds[0], maxPrice: 1, priceCap: 0, reason: "NOT_READY", allowed: false }] });
         return route.fulfill({ json: priceMode === "empty" ? [] : [{ requestId: requestIds[0], maxPrice: 40, priceCap: 42, allowed: priceMode !== "denied" }] });
       }
       if (url.pathname === "/review") {
@@ -131,6 +170,14 @@ for (const width of [375, 1280]) for (const product of ["rubber", "cassava", "dr
         await expect(confirmation).toContainText("ราคาสูงกว่าเพดาน");
         await expect(confirm).toBeDisabled();
         await confirmation.getByRole("button", { name: "ยกเลิก", exact: true }).click();
+        if (product !== "rubber") {
+          priceMode = "notReady";
+          await first.getByRole("button", { name: "อนุมัติ", exact: true }).click();
+          await expect(confirmation).toContainText("ยังไม่ตั้งราคากลาง");
+          await expect(confirmation).not.toContainText("เพดาน 0.00");
+          await expect(confirm).toBeDisabled();
+          await confirmation.getByRole("button", { name: "ยกเลิก", exact: true }).click();
+        }
         priceMode = "allowed";
         await first.getByRole("button", { name: "อนุมัติ", exact: true }).click();
       } else priceFinish();

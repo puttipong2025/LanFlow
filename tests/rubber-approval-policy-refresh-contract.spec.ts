@@ -75,6 +75,97 @@ test("lock failures refetch once and unlock confirmation retains a stable target
   expect(policyPanelSource).toContain("lockInput(confirmation.target, false)");
 });
 
+function controlsRefreshHarness(refreshUpdatesTimestamp = false) {
+  const previous: unknown[][] = [];
+  let effectIndex = 0, pending: (() => void)[] = [];
+  let groupReads = 0, controlReads = 0, groupRevision = 1, online = true;
+  const controls = { data: { priceRuleRevision: 2, adminAllowance: 1.5 },
+    dataUpdatedAt: 100, refetch: async () => {
+      controlReads++;
+      if (refreshUpdatesTimestamp) controls.dataUpdatedAt++;
+    }, error: null };
+  const refetchGroups = async () => { groupReads++; return { error: new Error("temporary group failure") }; };
+  const hook = loadSourceModule<typeof import("../src/hooks/useRubberApprovalControls")>(
+    "src/hooks/useRubberApprovalControls.ts", purchaseContextDependencies({
+      react: { useEffect: (effect: () => void, deps: unknown[]) => {
+        const prior = previous[effectIndex];
+        if (!prior || deps.some((value, index) => !Object.is(value, prior[index]))) pending.push(effect);
+        previous[effectIndex++] = deps;
+      } },
+      "@tanstack/react-query": { useQuery: () => controls, useMutation: () => ({}), useQueryClient: () => ({}) },
+      "@/lib/auth-fetch": { authFetch: async () => Response.json({}) },
+      "@/lib/rubber-bills/approval": {}, "@/hooks/useRubberBillApprovals": {},
+      "@/lib/connectivity": { getConnectivitySnapshot: () => true },
+    }),
+  );
+  return { controls, groupReads: () => groupReads, controlReads: () => controlReads,
+    render(nextRevision = groupRevision, connected = online) {
+      groupRevision = nextRevision; online = connected;
+      effectIndex = 0;
+      const value = hook.useRubberApprovalControls("owner", online, groupRevision, refetchGroups);
+      const effects = pending; pending = []; effects.forEach(effect => effect());
+      return value;
+    } };
+}
+
+test("a successful controls poll retries a failed group refresh without looping on unchanged renders", () => {
+  const h = controlsRefreshHarness();
+  expect(h.render().currentAllowance).toBeUndefined();
+  expect(h.groupReads()).toBe(1);
+  h.render();
+  expect(h.groupReads()).toBe(1);
+  // The next 15-second poll returns the same rule version after the temporary failure.
+  h.controls.dataUpdatedAt = 200;
+  h.render();
+  expect(h.groupReads()).toBe(2);
+  expect(h.render(2).currentAllowance).toBe(1.5);
+  h.controls.dataUpdatedAt = 300;
+  h.render(2);
+  expect(h.groupReads()).toBe(2);
+  h.render(1, false);
+  expect(h.groupReads()).toBe(2);
+});
+
+test("groups ahead of controls trigger one immediate refresh and then wait for scheduled polling", () => {
+  const h = controlsRefreshHarness();
+  h.controls.data.priceRuleRevision = 1;
+  expect(h.render(2).currentAllowance).toBeUndefined();
+  expect(h.controlReads()).toBe(1);
+  h.render(2);
+  expect(h.controlReads()).toBe(1);
+  h.controls.dataUpdatedAt = 200;
+  h.render(2);
+  expect(h.controlReads()).toBe(1);
+  h.controls.data.priceRuleRevision = 2;
+  h.controls.dataUpdatedAt = 300;
+  expect(h.render(2).currentAllowance).toBe(1.5);
+  expect(h.controlReads()).toBe(1);
+});
+
+test("a controls refresh that returns an older valid version cannot trigger itself repeatedly", () => {
+  const h = controlsRefreshHarness(true);
+  h.controls.data.priceRuleRevision = 1;
+  expect(h.render(2).currentAllowance).toBeUndefined();
+  for (let n = 0; n < 8; n++) h.render(2);
+  expect(h.controlReads()).toBe(1);
+  h.controls.dataUpdatedAt += 100; // A scheduled poll already fetched controls.
+  h.render(2);
+  expect(h.controlReads()).toBe(1);
+});
+
+test("an immediate controls refresh stops after the response catches up or the page goes offline", () => {
+  const h = controlsRefreshHarness(true);
+  h.controls.data.priceRuleRevision = 1;
+  h.render(2);
+  expect(h.controlReads()).toBe(1);
+  h.controls.data.priceRuleRevision = 2;
+  expect(h.render(2).currentAllowance).toBe(1.5);
+  expect(h.controlReads()).toBe(1);
+  h.controls.data.priceRuleRevision = 1;
+  expect(h.render(2, false).currentAllowance).toBeUndefined();
+  expect(h.controlReads()).toBe(1);
+});
+
 const validPolicy = {
   locationId: "71000000-0000-4000-8000-000000000021", groupId: null,
   ruleSource: "ungrouped", editWindowMinutes: 30, centralPrice: 42,

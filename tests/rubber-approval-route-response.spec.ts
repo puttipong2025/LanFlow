@@ -77,7 +77,11 @@ function approvalGroupsResponse(centralPrice: number) {
 }
 
 function routeDependencies(data: unknown) {
-  const supabase = { rpc: async () => ({ data, error: null }) };
+  const supabase = { rpc: async (name: string) => ({
+    data: name === "list_rubber_approval_groups_with_revision" && data && typeof data === "object"
+      ? { priceRuleRevision: 4, ...data } : data,
+    error: null,
+  }) };
   return {
     "@/lib/server/auth": {
       requireRubberApprover: async () => ({ ok: true, auth: { role: "super_admin" }, supabase }),
@@ -240,6 +244,29 @@ function sequencedRouteDependencies(dataByCall: unknown[]) {
     },
   };
 }
+
+test("group revision travels in the header without changing the legacy response", async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-groups/route")>(
+    "src/app/api/lanflow/rubber-bills/approval-groups/route.ts", routeDependencies(approvalGroupsResponse(42)),
+  );
+  const response = await route.GET(new Request("http://local/approval-groups") as never);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Price-Rule-Revision")).toBe("4");
+  expect(await response.json()).toEqual({ ...approvalGroupsResponse(42), canEditMaxPriceAllowance: true, canEditPriceAllowanceAutoReset: true });
+});
+
+test("direct approval preserves the unconfigured price reason", async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-requests/[id]/approve/route")>(
+    "src/app/api/lanflow/rubber-bills/approval-requests/[id]/approve/route.ts", {
+      "@/lib/server/auth": { requireRubberApprover: async () => ({ ok: true, supabase: {
+        rpc: async () => ({ error: { code: "P0001", message: "APPROVAL_PRICE_LIMIT_EXCEEDED: ยังไม่ตั้งราคากลาง" } }),
+      } }) },
+    },
+  );
+  const response = await route.POST({} as never, { params: Promise.resolve({ id: groupId }) });
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ errorMessage: "ยังไม่ตั้งราคากลาง" });
+});
 
 test("rubber approval group list rejects a malformed RPC response", async () => {
   const route = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/approval-groups/route")>(

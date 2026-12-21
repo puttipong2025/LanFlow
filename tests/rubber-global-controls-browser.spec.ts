@@ -19,7 +19,7 @@ test("Super Admin saves global time and allowance in one disclosure; groups have
   const before = await readControls(page);
   try {
     await openApp(page);
-    await page.getByRole("button", { name: "ตั้งค่าและอนุมัติบิลยาง", exact: true }).click();
+    await page.getByRole("button", { name: /^ตั้งค่าและอนุมัติบิลยาง/ }).click();
     const dialog = page.getByRole("dialog", { name: "ตั้งค่าและอนุมัติบิลยาง", exact: true });
     await expect(dialog.getByRole("heading", { name: "ราคากลางยางทั้งระบบ", exact: true })).toBeVisible();
     await expect(dialog.getByRole("textbox", { name: "เวลาแก้ไขได้ (นาที)", exact: true })).toBeHidden();
@@ -93,14 +93,20 @@ test("ordinary Admin cannot open approval history or write global controls throu
   } finally { await context.close(); }
 });
 
-test("delegated Admin sees disabled approval only above the exact per-item cap and can still cancel", async ({ page, browser }) => {
+test("delegated Admin checks the group cap at confirmation and can still cancel", async ({ page, browser }) => {
+  test.setTimeout(150000);
   const userId = process.env.ADMIN_SCOPE_TEST_USER_ID;
   test.skip(!userId, "Requires disposable local Admin fixture");
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   expect(new URL(url).hostname).toBe("127.0.0.1");
   const service = createClient(url, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
-  const location = crypto.randomUUID(), requests = [crypto.randomUUID(), crypto.randomUUID()];
-  const cap = (await readControls(page)).adminPriceCap;
+  const location = crypto.randomUUID(), requests = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const controls = await readControls(page);
+  const cap = Number((controls.centralPrice + 1 + controls.adminAllowance).toFixed(2));
+  const groupApi = "/api/lanflow/rubber-bills/approval-groups";
+  const limitApi = "/api/lanflow/rubber-bills/approval-settings/max-price-allowance";
+  const originalMaximum = (await (await page.request.get(groupApi)).json()).maxPriceAllowance.value;
+  let group: { id: string; revisionNo: number } | undefined;
   const path = `/api/lanflow/admin/users/${userId}/rubber-approval-access`;
   const granted = await page.request.patch(path, { data: { canApproveRubberBills: true } });
   expect(granted.ok()).toBe(true);
@@ -109,9 +115,20 @@ test("delegated Admin sees disabled approval only above the exact per-item cap a
   try {
     check(await service.from("locations").insert({ id: location, name: "Approval Price Browser Fixture", code: `F${location.slice(0, 8)}`, is_active: true }));
     check(await service.from("user_locations").insert({ user_id: userId, location_id: location, is_primary: false }));
+    if (originalMaximum < 1) expect((await page.request.put(limitApi, {
+      data: { maxPriceAllowance: 1, expectedMaxPriceAllowance: originalMaximum },
+    })).ok()).toBe(true);
+    const created = await page.request.post(groupApi, { data: { locationIds: [location], priceAllowance: 1 } });
+    expect(created.ok(), await created.text()).toBe(true);
+    group = (await created.json()).group;
+    await openApp(page);
+    await page.getByRole("button", { name: /^ตั้งค่าและอนุมัติบิลยาง/ }).click();
+    await page.removeLocatorHandler(page.getByRole("alertdialog", { name: "แจ้งเตือน" }));
+    const card = page.getByTestId("approval-group-list").locator("article").filter({ hasText: "Approval Price Browser Fixture" });
+    await expect(card).toContainText(`เพดานอนุมัติ Admin ${cap.toFixed(2)} บาท/กก. = ราคากลุ่ม ${(controls.centralPrice + 1).toFixed(2)} + ส่วนต่างอนุมัติ ${controls.adminAllowance.toFixed(2)}`, { timeout: 30000 });
     for (const [index, id] of requests.entries()) {
       const price = index === 0 ? cap : Number((cap + 0.00001).toFixed(5));
-      check(await service.from("rubber_bill_approval_requests").insert({ id, operation: "create", location_id: location, client_temp_id: id, idempotency_key: id,
+      check(await service.from("rubber_bill_approval_requests").insert({ id, product_type: "rubber", operation: "create", location_id: location, client_temp_id: id, idempotency_key: id,
         base_revision_no: 0, matched_reasons: ["price"], requested_by_user_id: userId, requested_by_name: "Browser Fixture", requested_by_phone: "fixture",
         proposed_payload: { operation: "create", expectedRevisionNo: 0, locationId: location, clientTempId: id, idempotencyKey: id,
           localBillNo: `PriceFixture-${index}`, billDate: bangkokDateString(), billType: "weighing", customerName: `Price Customer ${index}`,
@@ -121,28 +138,51 @@ test("delegated Admin sees disabled approval only above the exact per-item cap a
     context = await browser.newContext({ storageState: "playwright/.auth/admin.json" });
     const admin = await context.newPage(); await openApp(admin);
     await admin.getByRole("button", { name: /^อนุมัติบิลยาง/ }).click();
+    await admin.removeLocatorHandler(admin.getByRole("alertdialog", { name: "แจ้งเตือน" }));
     const modal = admin.getByRole("dialog", { name: "อนุมัติบิลยาง", exact: true });
     await modal.getByLabel("สาขา", { exact: true }).selectOption(location);
     const allowed = modal.locator("article").filter({ hasText: "Price Customer 0" });
     const blocked = modal.locator("article").filter({ hasText: "Price Customer 1" });
     await expect(allowed.getByRole("button", { name: "อนุมัติ", exact: true })).toBeEnabled();
-    await expect(blocked.getByRole("button", { name: "อนุมัติ", exact: true })).toBeDisabled();
     await expect(blocked.getByRole("button", { name: "ลบคำขอถาวร", exact: true })).toBeEnabled();
-    await expect(blocked).toContainText("System Manager");
+    await blocked.getByRole("button", { name: "อนุมัติ", exact: true }).click();
+    const confirm = admin.getByRole("alertdialog", { name: "อนุมัติคำขอนี้?" });
+    await expect(confirm).toContainText(`ราคาสูงกว่าเพดาน ${cap.toFixed(2)}`);
+    await expect(confirm.getByRole("button", { name: "ยืนยันอนุมัติ" })).toBeDisabled();
+    await expect(confirm).toContainText("System Manager");
     await admin.screenshot({ path: "output/rubber-implementation/price-boundary-real-browser.png", fullPage: true });
+    await confirm.getByRole("button", { name: "ยกเลิก", exact: true }).click();
+    const cancelled = modal.locator("article").filter({ hasText: "Price Customer 2" });
+    await cancelled.getByRole("button", { name: "ลบคำขอถาวร", exact: true }).click();
+    await admin.getByRole("alertdialog", { name: "ลบคำขอถาวร?" }).getByRole("button", { name: "ยืนยันลบคำขอ" }).click();
+    await expect(cancelled).toHaveCount(0, { timeout: 45000 });
     await allowed.getByRole("button", { name: "อนุมัติ", exact: true }).click();
     await admin.getByRole("alertdialog", { name: "อนุมัติคำขอนี้?" }).getByRole("button", { name: "ยืนยันอนุมัติ", exact: true }).click();
     await expect.poll(async () => {
       const result = await service.from("rubber_bill_approval_requests").select("request_status").eq("id", requests[0]).single();
       return result.data?.request_status;
-    }, { timeout: 30000 }).toBe("approved");
+    }, { timeout: 45000 }).toBe("approved");
     const pickup = await page.request.post(`/api/lanflow/rubber-bills/approval-requests/${requests[1]}/approve`);
     expect(pickup.ok()).toBe(true);
+    const updated = await page.request.put(`${groupApi}/${group!.id}`, {
+      data: { locationIds: [location], priceAllowance: 2, revisionNo: group!.revisionNo },
+    });
+    expect(updated.ok(), await updated.text()).toBe(true);
+    group = (await updated.json()).group;
+    await page.bringToFront();
+    // A second device changes the policy while this settings dialog stays open.
+    // The existing controls poll must refresh membership without per-card polling.
+    await expect(card).toContainText(`เพดานอนุมัติ Admin ${(cap + 1).toFixed(2)} บาท/กก.`, { timeout: 30000 });
+    await page.screenshot({ path: "output/rubber-implementation/live-group-cap-real-browser.png", fullPage: true });
     const history = await page.request.get(`/api/lanflow/dashboard/approver-history?locationId=${location}`);
     expect(history.ok()).toBe(true);
     expect((await history.json()).totals).toEqual({ all: 2, create: 2, update: 0, delete: 0 });
   } finally {
     await context?.close().catch(() => undefined);
+    if (group) expect((await page.request.delete(`${groupApi}/${group.id}?revision=${group.revisionNo}`)).ok()).toBe(true);
+    if (originalMaximum < 1) expect((await page.request.put(limitApi, {
+      data: { maxPriceAllowance: originalMaximum, expectedMaxPriceAllowance: 1 },
+    })).ok()).toBe(true);
     // Remove only this generated local branch, including actual bills and terminal receipts.
     execFileSync("docker", ["exec", "supabase_db_webapp", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", `
       begin;set local session_replication_role=replica;

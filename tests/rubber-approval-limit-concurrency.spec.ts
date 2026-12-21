@@ -25,13 +25,27 @@ test("approval authorization holds actor and current settings locks until transa
     select private.assert_rubber_approval_price('${request}');select pg_sleep(20);rollback;`], { windowsHide: true }).catch(error => error);
   try {
     await expect.poll(() => sql(`select count(*) from pg_stat_activity where application_name='${tag}' and wait_event='PgSleep'`)).toBe("1");
-    for (const statement of ["update public.rubber_bill_approval_settings set admin_approval_allowance=admin_approval_allowance where id",
+    const group = crypto.randomUUID();
+    const manager = "select set_config('request.jwt.claim.sub',(select id::text from public.profiles where role='super_admin' and is_active limit 1),true);";
+    const seed = `insert into public.rubber_approval_groups(id,edit_window_minutes,price_allowance) values ('${group}',30,0);`;
+    const writers = [
+      `${manager}select public.create_rubber_approval_group_v2(array['${location}'::uuid],30,0)`,
+      `${manager}${seed}select public.update_rubber_approval_group_v2('${group}',array['${location}'::uuid],30,0,1,'{}')`,
+      `${manager}${seed}insert into public.rubber_approval_group_locations(group_id,location_id) values ('${group}','${location}');
+       select public.delete_rubber_approval_group_v2('${group}',1)`,
+      "select private.reset_rubber_price_allowances()",
+      `${manager}select public.save_rubber_central_price(39.50,(select central_price_revision from private.purchase_approval_settings))`,
+    ];
+    for (const statement of [...writers, "update public.rubber_bill_approval_settings set admin_approval_allowance=admin_approval_allowance where id",
       `update public.profiles set can_approve_rubber_bills=false where id='${actor}'`,
       `delete from public.user_locations where user_id='${actor}' and location_id='${location}'`,
       `update public.locations set is_active=false where id='${location}'`]) {
       const result = await execute("docker", [...base, `begin;set local lock_timeout='200ms';${statement};rollback;`], { windowsHide: true }).then(() => "unexpected success", error => String(error.stderr));
-      expect(result).toContain("lock timeout");
+      expect(result, statement).toContain("lock timeout");
     }
+    sql(`select pg_terminate_backend(pid) from pg_stat_activity where application_name='${tag}'`);
+    await holder;
+    for (const statement of writers) sql(`begin;set local lock_timeout='2s';${statement};rollback;`);
     expect(sql(`select can_approve_rubber_bills from public.profiles where id='${actor}'`)).toBe("t");
   } finally {
     sql(`select pg_terminate_backend(pid) from pg_stat_activity where application_name='${tag}'`);
