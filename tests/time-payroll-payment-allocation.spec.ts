@@ -1,4 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { billPayment } from "@/lib/currency/payment";
+import { isTimePayrollPaymentChangeReceipt, matchesPaymentAllocation } from "@/lib/server/time-payroll-mutation-receipts";
+import { buildPayrollSlipDocument, buildSlipDocumentDetailRows } from "@/lib/time-tracking/slip-document";
 
 import {
   derivePaymentAmounts,
@@ -275,8 +278,7 @@ test.describe("time/payroll payment allocation contract", () => {
   });
 });
 
-test("cash currency preserves allocation, validates rounding and rejects transfers", async () => {
-  const { billPayment } = await import("../src/lib/currency/payment");
+test("cash currency preserves allocation, validates rounding and rejects transfers", () => {
   const input: PaymentAllocationInput = { channel: "branch_and_transfer", expenseLocationId: "84000000-0000-4000-8000-000000000001", transferAmount: 0, expectedSourceAmount: 10000 };
   for (const [baht, kip, difference] of [[4000,3900000,0],[3950,3935000,2500],[3999,3900000,-650]]) {
     const currencyPayment = { ...billPayment("mixed",10000,baht,650,5000), rateRevision: 1 };
@@ -287,24 +289,19 @@ test("cash currency preserves allocation, validates rounding and rejects transfe
   }
 });
 
-test("payment receipt and history retain the saved currency allocation", async () => {
-  const { billPayment } = await import("../src/lib/currency/payment");
-  const { isTimePayrollPaymentChangeReceipt } = await import("../src/lib/server/time-payroll-mutation-receipts");
+test("payment receipt and history retain the saved currency allocation", () => {
   const currencyPayment = { ...billPayment("mixed",10000,3950,650,5000),rateRevision:1 };
   const expected = parsePaymentAllocationInput({channel:"branch_and_transfer",expenseLocationId:"84000000-0000-4000-8000-000000000001",transferAmount:0,expectedSourceAmount:10000,currencyPayment},10000);
   expect(isTimePayrollPaymentChangeReceipt({status:"updated",payment:expected},expected)).toBe(true);
   expect(isTimePayrollPaymentChangeReceipt({status:"updated",payment:{...expected,currencyPayment:undefined}},expected)).toBe(false);
   expect(paymentAllocationSourceLabel({...expected,sourceAmount:10000,locationName:"A"})).toContain("3,935,000 กีบ");
-  const { buildPayrollSlipDocument, buildSlipDocumentDetailRows } = await import("../src/lib/time-tracking/slip-document");
   const paymentLabel = paymentAllocationSourceLabel({...expected,sourceAmount:10000,locationName:"A"});
   const document = buildPayrollSlipDocument({source:{id:"84000000-0000-4000-8000-000000000001",month:"2026-12",status:"APPROVED",total_days:20,daily_wage:500,gross_pay:10000,total_deductions:0,net_pay:10000,created_at:"2026-12-21T00:00:00Z",payment_label:paymentLabel,slip_data:null},employeeName:"Employee",generatedAt:"2026-12-21T00:00:00Z"});
   expect(buildSlipDocumentDetailRows(document)).toContainEqual({label:"วิธีจ่าย",value:paymentLabel});
 
 });
 
-test("SQL decimal receipts acknowledge valid fractional kip metadata and reject changed cash", async () => {
-  const { billPayment } = await import("../src/lib/currency/payment");
-  const { matchesPaymentAllocation } = await import("../src/lib/server/time-payroll-mutation-receipts");
+test("SQL decimal receipts acknowledge valid fractional kip metadata and reject changed cash", () => {
   const payment = { ...billPayment("mixed",10000,4000.01,650.1234,5000), rateRevision: 1 };
   const expected = parsePaymentAllocationInput({
     channel: "branch_and_transfer", expenseLocationId: "84000000-0000-4000-8000-000000000001",
