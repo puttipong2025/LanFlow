@@ -17,7 +17,7 @@ export function StartupScreen({ active = true }: { active?: boolean }) {
         </div>
         <div className="startup-screen__wordmark">
           <p className="text-balance text-3xl font-semibold text-ink">Lan<span className="text-leaf">Flow</span></p>
-          <p className="mt-2 text-pretty text-sm text-ink/60">ระบบจัดการลานยาง</p>
+          <p className="mt-2 text-pretty text-sm text-ink/60">ระบบจัดการลานสินค้า</p>
         </div>
         <div className="startup-screen__status">
           <span className="startup-screen__dots" aria-hidden="true"><i /><i /><i /></span>

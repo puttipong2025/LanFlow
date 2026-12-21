@@ -1,7 +1,7 @@
 {
   "name": "LanFlow",
   "short_name": "LanFlow",
-  "description": "Multi-branch rubber yard bills, income, expenses, and operations.",
+  "description": "Multi-branch commodity yard bills, income, expenses, and operations.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

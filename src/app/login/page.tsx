@@ -61,7 +61,7 @@ export default function LoginPage() {
             <Leaf size={32} />
           </div>
           <h1 className="login-title">LanFlow</h1>
-          <p className="login-subtitle">ระบบจัดการลานยาง</p>
+          <p className="login-subtitle">ระบบจัดการลานสินค้า</p>
         </div>
 
         {/* Form */}

@@ -7,7 +7,7 @@ import { QueryProvider } from "@/components/QueryProvider";
 
 export const metadata: Metadata = {
   title: "LanFlow",
-  description: "Multi-branch rubber yard operations",
+  description: "Multi-branch commodity yard operations",
   manifest: "/manifest.json"
 };
 
