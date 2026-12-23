@@ -50,8 +50,23 @@ passed. The main workspace's unrelated pending payroll changes exceed their
 bundle budget; they are excluded from the review worktree. The isolated build
 emits the existing Supabase Edge Runtime process.version warning.
 
-This is a local source fix. It has not been deployed or verified on the
-originating device. After a compatible deployment, keep the original browser
+Deployed to production on 2026-12-23 from code commit `31d4bfef` (implementation
+`9709ac48`) using the isolated review worktree. Vercel deployment
+`dpl_57xTHZLnws8fsXNnPXJNqpbNmV8h` is READY and the canonical
+`https://lan-flow-alpha.vercel.app` alias points to it. The production gate
+passed full lint, TypeScript, source-size/import checks, auth-outage verification,
+2,836 isolated tests (2 existing skips), production build, service-worker and
+bundle budgets. The first deployment stopped on one older PDF replay test;
+its transport stub now represents an absent receipt before unchanged POST replay,
+and the complete production gate passed on retry.
+
+Post-deployment checks: root redirects to login (307), login/SW/offline manifest
+return 200, and unauthenticated Auth/app APIs return 401. The existing signed-in
+manager browser was reloaded, and the reported bill still displays synced with
+its report lock. No production database writes, migration, fixture, bill/export
+changes, or originating-device queue cleanup were performed.
+
+The originating device has not been verified. Keep the original browser
 storage and sign in as the original owner, load the updated app and leave it
 online to recover receipts. Verify the reported bill is synced and subsequent
 staged bills drain. If the queue still stalls, inspect that device's HTTP status
