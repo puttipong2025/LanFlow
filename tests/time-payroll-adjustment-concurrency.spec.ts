@@ -24,7 +24,10 @@ async function waitForSleep(application: string) {
 
 function setupFixture(second = false) {
   const fixture = readFileSync("supabase/tests/time_payroll_adjustment_delete_test.sql", "utf8");
-  const setup = fixture.slice(fixture.indexOf("insert into public.locations"), fixture.indexOf("select extensions.lives_ok"));
+  const start = fixture.indexOf("insert into public.locations");
+  const end = fixture.indexOf("-- End shared fixture setup.", start);
+  if (start < 0 || end <= start) throw new Error("Adjustment fixture setup boundary is missing");
+  const setup = fixture.slice(start, end);
   sql(`begin;${second ? setup.replaceAll("a7310000", "a7320000").replaceAll("0899931", "0899932").replaceAll("ADJDEL31", "ADJDEL32").replace("Adjustment deletion test", "Adjustment second branch test") : setup}commit;`);
 }
 

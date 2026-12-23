@@ -15,6 +15,7 @@ insert into public.report_batches(id,report_no,report_date,sequence_no,location_
 insert into public.report_items(report_id,location_id,entity_type,entity_id,eligibility_at)
  values('a7310000-0000-4000-8000-000000000005','a7310000-0000-4000-8000-000000000001','financial_transaction','a7310000-0000-4000-8000-000000000004',now()-interval '1 day');
 select set_config('request.jwt.claim.sub','a7310000-0000-4000-8000-000000000002',true);
+-- End shared fixture setup.
 select extensions.throws_ok($$select public.request_time_tracking_withdrawal_adjustment_checked(
   'a7310000-0000-4000-8000-000000000004',600,null,null,500)$$,
   'P0001','ADJUSTMENT_STALE','a manager cannot turn an intended increase into a refund');

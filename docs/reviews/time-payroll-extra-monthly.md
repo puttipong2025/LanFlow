@@ -7,6 +7,8 @@
 - Commit `fcab0efe` รวมเงินพิเศษ ค่าแรงรายเดือน และการแก้ข้อผิดพลาดที่บันทึกไว้ในรายงานนี้ Push ขึ้น `origin/main` แล้ว GitHub แจ้งข้ามเงื่อนไข required status checks ขณะ push และเริ่ม Quality gates กับ Vercel ตามปกติ
 - Production build แรกผ่าน แต่ Vercel หยุดที่ตัวตรวจ bundle เพราะโมดูลเวลาและเงินเดือนเกินเกณฑ์ จึงแยกโหลด PayrollModal, AttendanceCalendar และ AttendancePeriodControls เมื่อใช้งาน โดยคงเกณฑ์ขนาดเดิม ขนาดโมดูลหลักหลังแยกเหลือ 103,434 ไบต์ และ gzip 28,129 ไบต์ ต่ำกว่าเกณฑ์ 128,011 และ 29,800 ไบต์ตามลำดับ ทดสอบ Next.js หลังแยกผ่าน 13 กรณี
 - Supabase project `psxwhhwjmolqperxrlzj` ใช้ migration `20261222010000` ถึง `20261222120000` ครบ และคำสั่ง dry run หลังติดตั้งตอบว่า Remote database is up to date
+- Commit `7f62de12` แก้ขนาด bundle ผ่าน production build, service-worker และ bundle budget ในเครื่อง และ Vercel แจ้ง success หลังเผยแพร่
+- ตรวจ CI เพิ่มพบตัวเตรียมข้อมูลใน `time-payroll-adjustment-concurrency.spec.ts` แบ่งไฟล์ SQL ที่ assertion เก่า ทำให้รวม assertion ใหม่โดยไม่ได้เริ่ม pgTAP plan จึงเปลี่ยนเป็นขอบเขต setup ที่ระบุชัดเจน ชุด concurrency ทั้ง 12 กรณีผ่านบน Local หลังแก้ ไม่มีการเปลี่ยนฟังก์ชันฐานหรือ migration ที่เผยแพร่แล้ว
 
 ## ขอบเขตและข้อกำหนด
 
