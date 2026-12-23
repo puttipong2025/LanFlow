@@ -698,8 +698,8 @@ export function IncomeExpenseModule({
                         </button>
                       )}
                       {transaction.relationSourceType === "rubber_export" && transaction.relationSourceId && (
-                        <button type="button" disabled={!isOnline || Boolean(transaction.reportLockNo)} title={getReportLockReason(transaction.reportLockNo) ?? undefined} onClick={() => setRexPayment({ id: transaction.relationSourceId!, cancelOnly: true })}
-                          className="focus-ring min-h-10 rounded-md bg-danger px-3 py-2 text-sm font-semibold text-white hover:bg-danger/90 disabled:opacity-50">ยกเลิกการจ่าย</button>
+                        <button type="button" disabled={!isOnline} onClick={() => setRexPayment({ id: transaction.relationSourceId! })}
+                          className="focus-ring rounded-md bg-actionSecondary/90 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">ดูค่าทำงาน/การจ่าย</button>
                       )}
                       {isSaleBill && !cashTransferId && (
                         <IconButton label="ดูรายละเอียดบิลขาย" onClick={() => void openSaleDetails(transaction)} tone="actionSecondary">
@@ -714,8 +714,8 @@ export function IncomeExpenseModule({
                         </IconButton>
                       )}
                       {transaction.relationSourceType === "rubber_export" && transaction.relationSourceId && (
-                        <button type="button" disabled={!isOnline} onClick={() => setRexPayment({ id: transaction.relationSourceId! })}
-                          className="focus-ring rounded-md bg-actionSecondary/90 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">ดูค่าทำงาน/การจ่าย</button>
+                        <button type="button" disabled={!isOnline || Boolean(transaction.reportLockNo)} title={getReportLockReason(transaction.reportLockNo) ?? undefined} onClick={() => setRexPayment({ id: transaction.relationSourceId!, cancelOnly: true })}
+                          className="focus-ring min-h-10 rounded-md bg-danger px-3 py-2 text-sm font-semibold text-white hover:bg-danger/90 disabled:opacity-50">ยกเลิกการจ่าย</button>
                       )}
                       {isSaleBill && !cashTransferId && (
                         <button type="button" onClick={() => void shareSaleReceipt(transaction)} disabled={Boolean(saleShareBlockReason)}
