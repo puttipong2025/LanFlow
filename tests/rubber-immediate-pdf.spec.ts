@@ -134,9 +134,15 @@ test("deferred context is finalized durably once before POST; replay keeps UUID 
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: new IDBFactory() });
   Object.defineProperty(globalThis, "window", { configurable: true, value: globalThis });
   let contexts = 0;
+  let receiptReads = 0;
   const posted: unknown[] = [];
   const auth = { canSyncCurrentSession: async () => true, assertApiResponse: async () => {}, authFetch: async (url: string, init?: RequestInit) => {
       if (url.includes("command-context")) { contexts++; return Response.json({ generation: 7, queueVersion: 9, revisionNo: 99, recordStatus: "active" }); }
+      if (init?.method !== "POST") {
+        receiptReads++;
+        expect(new URL(url, "https://example.test").searchParams.get("commandId")).toBe(commandId);
+        return Response.json({}, { status: 404 });
+      }
       posted.push(JSON.parse(String(init?.body))); return Response.json({}, { status: 503 });
     } };
   const commands = loadSourceModule<typeof import("../src/lib/rubber-bills/command")>("src/lib/rubber-bills/command.ts", {
@@ -158,7 +164,8 @@ test("deferred context is finalized durably once before POST; replay keeps UUID 
   expect(prepared.payload.expectedCommandGeneration).toBe(7); expect(prepared.payload.expectedQueueVersion).toBe(9);
   await queue.updateSyncEvent({ ...prepared, nextAttemptAt: 0 } as typeof prepared);
   await module.runRubberCentralQueue(client, owner);
-  expect(contexts).toBe(1); expect(posted).toHaveLength(2); expect(posted[0]).toEqual(posted[1]);
+  expect(contexts).toBe(1); expect(receiptReads).toBe(1);
+  expect(posted).toHaveLength(2); expect(posted[0]).toEqual(posted[1]);
 });
 
 test("losing connectivity during session validation retains staged creates until context can be read", async () => {
