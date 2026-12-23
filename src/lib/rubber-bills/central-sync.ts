@@ -200,10 +200,20 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
       };
       try {
         const params = new URLSearchParams({ commandId: event.payload.commandId, locationId: event.locationId });
-        const response = await authFetch(event.centralAccepted ? `${RUBBER_QUEUE_ENDPOINT}?${params}` : RUBBER_QUEUE_ENDPOINT,
-          event.centralAccepted ? { cache: "no-store", headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType)), signal: AbortSignal.timeout(15_000) }
-            : { method: "POST", headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType), { "Content-Type": "application/json" }), signal: AbortSignal.timeout(15_000), body: JSON.stringify(event.payload) },
+        const submit = () => authFetch(RUBBER_QUEUE_ENDPOINT,
+          { method: "POST", headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType), { "Content-Type": "application/json" }), signal: AbortSignal.timeout(15_000), body: JSON.stringify(event.payload) },
           { background: true });
+        // A lost admission reply must recover its receipt before replaying through
+        // current admission policy. Only an absent receipt permits the same POST.
+        const checkAdmission = !event.centralAccepted && snapshot.serverSubmissionAttempted === true;
+        let response = event.centralAccepted || checkAdmission
+          ? await authFetch(`${RUBBER_QUEUE_ENDPOINT}?${params}`,
+            { cache: "no-store", headers: purchaseProductHeaders(readPurchaseProduct(event.payload.productType)), signal: AbortSignal.timeout(15_000) }, { background: true })
+          : await submit();
+        if (checkAdmission && response.status === 404) {
+          if (!await canSyncCurrentSession(ownerUserId, undefined, { background: true })) { aborted = true; return; }
+          response = await submit();
+        }
         const row: unknown = await response.json();
         // Account changes during a request never reconcile/print into another session.
         if (!await canSyncCurrentSession(ownerUserId, undefined, { background: true })) { aborted = true; return; }

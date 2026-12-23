@@ -963,6 +963,36 @@ test('explicit recovery can recheck an admitted receipt before its backoff witho
   expect(await queue.getPendingEvents(event)).toHaveLength(0);
 });
 
+for (const operation of ['create', 'update'] as const) test(`lost admission acknowledgement recovers the completed ${operation} receipt and releases waiting bills`, async () => {
+  const stuck = await fixture();
+  if (operation === 'update') {
+    stuck.operation = 'update';
+    stuck.serverId = server;
+    stuck.payload = { ...stuck.payload, operation, expectedRevisionNo: 1 };
+  }
+  const waiting = await fixture();
+  await queue.updateSyncEvent({ ...stuck, serverSubmissionAttempted: true });
+  const requests: string[] = [];
+  const sync = runner(async (url, init) => {
+    const method = init?.method ?? 'GET';
+    if (method === 'GET') {
+      const id = new URL(url, 'https://example.test').searchParams.get('commandId');
+      requests.push(`GET:${id}`);
+      const receipt = row(stuck, true);
+      receipt.result!.revisionNo = operation === 'update' ? 2 : 1;
+      return Response.json(receipt);
+    }
+    const payload = JSON.parse(String(init?.body));
+    requests.push(`POST:${payload.commandId}`);
+    // Locked-bill admission can return 503 before finding an existing terminal receipt.
+    if (payload.commandId === stuck.payload.commandId) return Response.json({}, { status: 503 });
+    return Response.json(row(waiting, true));
+  });
+  await sync.runRubberCentralQueue(client, owner);
+  expect((await sync.rubberOwnerWork(owner)).map(event => event.id)).toEqual([]);
+  expect(requests).toEqual([`GET:${stuck.payload.commandId}`, `POST:${waiting.payload.commandId}`]);
+});
+
 test('explicit receipt recovery preserves admission backoff for an unknown command', async () => {
   const event = await fixture();
   await queue.updateSyncEvent({ ...event, serverSubmissionAttempted: true, nextAttemptAt: Date.now() + 30_000 } as queue.SyncEvent);
@@ -972,6 +1002,46 @@ test('explicit receipt recovery preserves admission backoff for an unknown comma
   expect(requests).toBe(0);
   expect((await queue.getPendingEvents(event))[0].payload).toEqual(event.payload);
 });
+
+test('an absent lost admission receipt replays the unchanged command after revalidating the owner', async () => {
+  const event = await fixture();
+  await queue.updateSyncEvent({ ...event, serverSubmissionAttempted: true });
+  const requests: string[] = [];
+  const sync = runner(async (_url, init) => {
+    requests.push(init?.method ?? 'GET');
+    if (!init?.method) return Response.json({}, { status: 404 });
+    expect(JSON.parse(String(init.body))).toEqual(event.payload);
+    return Response.json(row(event, true));
+  });
+  await sync.runRubberCentralQueue(client, owner);
+  expect(requests).toEqual(['GET', 'POST']);
+  expect(await queue.getPendingEvents(event)).toHaveLength(0);
+});
+
+for (const outcome of ['unavailable', 'malformed', 'wrong-owner', 'wrong-product', 'account-changed'] as const) {
+  test(`lost admission recovery preserves both bills on ${outcome}`, async () => {
+    const event = await fixture();
+    const waiting = await fixture();
+    await queue.updateSyncEvent({ ...event, serverSubmissionAttempted: true });
+    let reads = 0;
+    let checks = 0;
+    const sync = runner(async (_url, init) => {
+      expect(init?.method).toBeUndefined();
+      reads++;
+      if (outcome === 'unavailable') return Response.json({}, { status: 503 });
+      if (outcome === 'malformed') return Response.json({});
+      if (outcome === 'account-changed') return Response.json({}, { status: 404 });
+      return Response.json({ ...row(event, true), ...(outcome === 'wrong-owner'
+        ? { actorUserId: server } : { productType: 'cassava' }) });
+    }, async () => outcome !== 'account-changed' || ++checks === 1);
+    await sync.runRubberCentralQueue(client, owner);
+    expect(reads).toBe(1);
+    const retained = await sync.rubberOwnerWork(owner);
+    expect(retained.map(item => item.id)).toEqual([event.id, waiting.id]);
+    expect(retained[0].payload).toEqual(event.payload);
+    expect(retained[1].serverSubmissionAttempted).not.toBe(true);
+  });
+}
 
 test('receipt recovery arriving during admission joins the owner flight without losing its wake', async () => {
   const admitted = await fixture();
@@ -1145,8 +1215,10 @@ for (const done of [true, false]) test(`later admissions resume in the same flig
   const unrelated = await fixture(otherBranch);
   await queue.updateSyncEvent({ ...first, serverSubmissionAttempted: true, nextAttemptAt: Date.now() + 30_000 } as queue.SyncEvent);
   const sent: string[] = [];
-  const sync = runner(async (_url, init) => {
-    const id = JSON.parse(String(init?.body)).clientTempId;
+  const sync = runner(async (url, init) => {
+    const id = init?.method === 'POST' ? JSON.parse(String(init.body)).clientTempId
+      : [first, later, unrelated].find(candidate => candidate.payload.commandId
+        === new URL(url, 'https://example.test').searchParams.get('commandId'))!.id;
     sent.push(id);
     const event = [first, later, unrelated].find((candidate) => candidate.id === id)!;
     return Response.json(row(event, event.id !== first.id || done));
@@ -1168,7 +1240,13 @@ test("account changes during upload do not reconcile the previous owner's work",
 
 test("lost admission response reuses the exact identity after reconnect", async () => {
   const event = await fixture(); const commands: unknown[] = []; let attempt = 0;
-  const sync = runner(async (_url, init) => {
+  const methods: string[] = [];
+  const sync = runner(async (url, init) => {
+    methods.push(init?.method ?? 'GET');
+    if (init?.method !== 'POST') {
+      expect(new URL(url, 'https://example.test').searchParams.get('commandId')).toBe(event.payload.commandId);
+      return Response.json(row(event, true));
+    }
     commands.push(JSON.parse(String(init?.body)));
     if (attempt++ === 0) throw new Error("response lost after commit");
     return Response.json(row(event, true));
@@ -1177,7 +1255,8 @@ test("lost admission response reuses the exact identity after reconnect", async 
   const [retained] = await queue.getPendingEvents(event);
   await queue.updateSyncEvent({ ...retained, nextAttemptAt: 0 } as queue.SyncEvent);
   await sync.runRubberCentralQueue(client, owner);
-  expect(commands).toEqual([event.payload, event.payload]);
+  expect(methods).toEqual(['POST', 'GET']);
+  expect(commands).toEqual([event.payload]);
   expect(await queue.getPendingEvents(event)).toHaveLength(0);
 });
 
