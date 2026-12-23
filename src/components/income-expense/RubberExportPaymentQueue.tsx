@@ -12,8 +12,8 @@ const MONEY = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB
 const button = "focus-ring min-h-10 rounded-md px-3 py-2 text-sm font-semibold text-white disabled:opacity-50";
 type Confirmation = { id: string; operation: "pay" | "cancel" | "approved" | "rejected"; revision?: number; description: string };
 
-export function RubberExportPaymentQueue({ ownerUserId, locationId, online, selectedId, onSelect }: {
-  ownerUserId: string; locationId: string; online: boolean; selectedId: string | null; onSelect: (id: string | null) => void;
+export function RubberExportPaymentQueue({ ownerUserId, locationId, online, selectedId, cancelOnly = false, onSelect }: {
+  ownerUserId: string; locationId: string; online: boolean; selectedId: string | null; cancelOnly?: boolean; onSelect: (id: string | null) => void;
 }) {
   const [page, setPage] = useState(1);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -64,7 +64,7 @@ export function RubberExportPaymentQueue({ ownerUserId, locationId, online, sele
         </div>
       </div>)}
     </section>}
-    {selectedId && <ModalShell title="รายละเอียดค่าทำงาน REX" size="wide" nativeModal closeOnEscape
+    {selectedId && <ModalShell title={cancelOnly ? "ยกเลิกการจ่ายค่าทำงาน REX" : "รายละเอียดค่าทำงาน REX"} size="wide" nativeModal closeOnEscape
       closeDisabled={action.isPending || Boolean(confirmation)} onClose={() => onSelect(null)}>
       {detail.isPending ? <p role="status" className="text-pretty text-sm">กำลังโหลดรายละเอียด…</p>
         : detail.isError ? <div role="alert"><p className="text-pretty text-sm text-danger">{detail.error.message}</p>
@@ -75,8 +75,9 @@ export function RubberExportPaymentQueue({ ownerUserId, locationId, online, sele
             ? `ยืนยันจ่ายแล้ว · ${current.paidByName} · ${new Date(current.paidAt!).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}` : current.paymentStatus === "legacy" ? "รายการเดิม · คงผลบัญชีเดิม ไม่ต้องยืนยันจ่ายซ้ำ" : "รอยืนยันจ่าย"}</p>
           {current.reportLockNo && <p className="text-pretty text-sm text-danger">ล็อกโดยรายงาน {current.reportLockNo} ต้องลบรายงานตามลำดับก่อน</p>}
           {current.cancelRequestId && <p className="text-pretty text-sm">คำขอยกเลิกจ่ายรออนุมัติ ผลการจ่ายเดิมยังคงอยู่</p>}
-          {current.paymentStatus !== "legacy" && <div className="flex justify-end gap-2">
-            <button type="button" className={cn(button, "bg-commit")} disabled={!online || action.isPending || Boolean(current.reportLockNo || current.cancelRequestId)}
+          {cancelOnly && current.paymentStatus !== "paid" && <p role="status" className="text-pretty text-sm">{current.paymentStatus === "legacy" ? "รายการเดิมไม่รองรับการยกเลิกการจ่าย" : "รายการนี้ยังไม่ได้ยืนยันจ่าย"}</p>}
+          {current.paymentStatus !== "legacy" && (!cancelOnly || current.paymentStatus === "paid") && <div className="flex justify-end gap-2">
+            <button type="button" className={cn(button, current.paymentStatus === "paid" ? "bg-danger hover:bg-danger/90" : "bg-commit")} disabled={!online || action.isPending || Boolean(current.reportLockNo || current.cancelRequestId)}
               onClick={() => ask({ id: current.id, operation: current.paymentStatus === "pending" ? "pay" : "cancel", revision: current.revision,
                 description: current.paymentStatus === "pending" ? `ยืนยันจ่ายค่าทำงาน ${current.exportNo} เต็มยอด ${MONEY.format(current.workTotal)} โดยจะหักยอดเงินสาขาวันนี้`
                   : `ยกเลิกการจ่าย ${current.exportNo} ตามการตั้งค่าอนุมัติโยกเงินสด เมื่อยกเลิกสำเร็จจะกลับไปรอยืนยันจ่าย` })}>
@@ -87,7 +88,7 @@ export function RubberExportPaymentQueue({ ownerUserId, locationId, online, sele
     </ModalShell>}
     <AlertDialog open={Boolean(confirmation)} title="ยืนยันรายการ" description={confirmation?.description ?? ""}
       confirmLabel="ยืนยัน" cancelLabel="ยกเลิก" busy={action.isPending} confirmDisabled={!online}
-      confirmClassName="bg-commit hover:bg-commit/90" cancelClassName="bg-actionSecondary/90 text-white"
+      confirmClassName={confirmation?.operation === "cancel" ? "bg-danger hover:bg-danger/90" : "bg-commit hover:bg-commit/90"} cancelClassName="bg-actionSecondary/90 text-white"
       onCancel={() => { setConfirmation(null); setError(null); }} onConfirm={() => void confirm()}>
       {error && <p role="alert" className="mt-3 text-pretty text-sm text-danger">{error}</p>}
     </AlertDialog>
