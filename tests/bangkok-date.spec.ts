@@ -32,7 +32,8 @@ test.describe("Bangkok business date primitives", () => {
   });
 
   test("formats timestamps explicitly in Bangkok", () => {
-    const instant = "2026-08-03T17:05:00.000Z";
-    expect(formatBangkokDateTime(instant)).toContain("00:05");
+    expect(formatBangkokDateTime("2026-08-03T16:59:59.999Z")).toContain("23:59");
+    expect(formatBangkokDateTime("2026-08-03T17:00:00.000Z")).toContain("00:00");
+    expect(formatBangkokDateTime("2026-08-03T17:05:00.000Z")).toContain("00:05");
   });
 });

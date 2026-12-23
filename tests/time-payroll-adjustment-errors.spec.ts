@@ -8,6 +8,7 @@ test("adjustment conflicts explain the actual document, pending work or stale ta
     ["MONTH_CLOSED:2026-10:PAYROLL_SLIP:PENDING:a7310000-0000-4000-8000-000000000006", "a7310000-0000-4000-8000-000000000006"],
     ["ADJUSTMENT_NOT_LATEST", "เฉพาะการปรับยอดล่าสุด"],
     ["ADJUSTMENT_PENDING_EXISTS", "รออนุมัติ"],
+    ["ADJUSTMENT_BELOW_CLOSED_FLOOR:300.00", "เงินพิเศษ"],
     ["ADJUSTMENT_NOT_FOUND", "อาจถูกลบแล้ว"],
     ["CASH_COUNT_ACTIVE", "กำลังนับเงิน"],
   ];

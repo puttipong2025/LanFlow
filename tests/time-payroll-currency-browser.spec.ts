@@ -150,6 +150,37 @@ test("a changed branch rate requires reviewing the recalculated amount", async (
 });
 
 
+test("an incomplete transfer cannot become a cash payment on blur", async ({ page }) => {
+  await page.route("http://localhost:7777/", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  await page.goto("http://localhost:7777/");
+  await page.addScriptTag({ content: bundle });
+  const modal = page.getByRole("dialog", { name: "เลือกวิธีจ่าย", exact: true });
+  await modal.getByText("โอนเงิน (฿) หรือจ่ายสด (฿)", { exact: true }).click();
+  await modal.getByRole("button", { name: "สร้างรายการโอน", exact: true }).click();
+  const transfer = modal.getByLabel("ยอดโอนเงิน");
+  const submit = modal.getByRole("button", { name: "อนุมัติ", exact: true });
+  await transfer.fill("1");
+  await transfer.press("e");
+  await transfer.blur();
+  await expect(transfer).toHaveAttribute("aria-invalid", "true");
+  await expect(submit).toBeDisabled();
+  await modal.locator("form").dispatchEvent("submit");
+  expect(await page.evaluate(() => Reflect.get(window, "paymentAttempts"))).toBeUndefined();
+  await transfer.fill("");
+  await transfer.press("-");
+  await transfer.blur();
+  await expect(submit).toBeDisabled();
+  await transfer.fill("0");
+  await transfer.blur();
+  await transfer.focus();
+  await expect(transfer).toHaveValue("");
+  await transfer.blur();
+  await expect(transfer).toHaveValue("0");
+  await transfer.fill("125.50");
+  await submit.click();
+  expect(await page.evaluate(() => Reflect.get(window, "savedPayment"))).toMatchObject({ transferAmount: "125.50" });
+});
+
 test("a change payment retries with the same transfer amount after branch totals refresh", async ({ page }) => {
   await page.route("http://localhost:7777/", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
   await page.goto("http://localhost:7777/");

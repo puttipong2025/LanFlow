@@ -12,7 +12,7 @@ set local role authenticated;
 
 select extensions.is(
   public.get_time_payroll_user_totals('29000000-0000-4000-8000-000000000001', '2026-09'),
-  '{"totalDebt":0,"usedThisMonth":0}'::jsonb,
+  '{"totalDebt":0,"usedThisMonth":0,"extras":{"items":[]}}'::jsonb,
   'Active employee can read own totals'
 );
 select extensions.throws_ok(

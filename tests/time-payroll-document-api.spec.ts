@@ -1,4 +1,5 @@
 import { expect, request as playwrightRequest, test } from "@playwright/test";
+import { confirmedTransaction } from "./helpers/confirmed-payroll-transaction";
 import { createClient } from "@supabase/supabase-js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -201,7 +202,7 @@ test("document API follows source-row RLS and excludes rejected, cancelled, and 
       await cleanupRequest.post("/api/lanflow/time-tracking/admin", {
         data: {
           action: "DELETE_TRANSACTION",
-          payload: { transaction_id: approvedSplitId },
+          payload: await confirmedTransaction(service, approvedSplitId),
         },
       });
     } finally {

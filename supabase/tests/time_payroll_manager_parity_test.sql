@@ -38,8 +38,8 @@ select extensions.throws_ok($$select public.update_time_payroll_config('18:00')$
 select set_config('request.jwt.claim.sub','62000000-0000-4000-8000-000000000001',true);
 select extensions.throws_ok($$select public.update_time_payroll_config('18:00')$$,'P0001','Forbidden','delegated manager cannot configure cutoff');
 select extensions.lives_ok($$select public.get_time_payroll_settings()$$,'delegated manager can read cutoff');
-select extensions.lives_ok($$select public.update_time_tracking_wage('62000000-0000-4000-8000-000000000001',510.1234)$$,'manager can update own wage');
-select extensions.lives_ok($$select public.update_time_tracking_wage('62000000-0000-4000-8000-000000000006',510)$$,'manager can update delegated peer wage');
+select extensions.throws_ok($$select public.update_time_tracking_wage('62000000-0000-4000-8000-000000000001',510.1234)$$,'P0001','Forbidden','delegated manager cannot update own wage');
+select extensions.throws_ok($$select public.update_time_tracking_wage('62000000-0000-4000-8000-000000000006',510)$$,'P0001','Forbidden','delegated manager cannot update delegated peer wage');
 select extensions.throws_ok($$select public.update_time_tracking_wage('62000000-0000-4000-8000-000000000003',510)$$,'P0001','Forbidden','other primary branch denied');
 select extensions.throws_ok($$select public.update_time_tracking_wage('62000000-0000-4000-8000-000000000004',510)$$,'P0001','Forbidden','system manager target denied');
 select extensions.throws_ok($$select public.update_time_tracking_wage('00000000-0000-4000-8000-000000000001',510)$$,'P0001','Forbidden','super admin target denied');
@@ -60,12 +60,27 @@ select extensions.is((select count(*) from public.financial_transactions where d
 select extensions.is((select public.expense_location_name(ft) from public.financial_transactions ft where description='Historical B'),'Parity B','historical payer name remains readable');
 select extensions.throws_ok($$select public.change_time_tracking_expense_location('transaction',
  (select id from public.financial_transactions where description='Historical B'),null,null)$$,'P0001','Existing expense location access denied','central payment cannot bypass old payer boundary');
-select extensions.throws_ok($$select public.delete_time_tracking_source_permanently('transaction',
- (select id from public.financial_transactions where description='Historical B'))$$,'P0001','Existing expense location access denied','deletion cannot affect old payer outside scope');
+select extensions.throws_ok($$select public.delete_time_tracking_transaction_checked(id,jsonb_build_object(
+ 'type',type,'amount',amount,'status',status,'payment_revision',payment_revision,'expense_location_id',expense_location_id,
+ 'latestTarget',amount,'latestApprovedAdjustmentId',null,'pendingAdjustmentId',null))
+ from public.financial_transactions where description='Historical B'$$,'P0001','Existing expense location access denied','deletion cannot affect old payer outside scope');
 select extensions.lives_ok($$select public.change_time_tracking_expense_location('transaction',
  (select id from public.financial_transactions where description='Own branch payment'),null,null)$$,'in-scope approved payment can change to central');
-select extensions.lives_ok($$select public.delete_time_tracking_source_permanently('transaction',
- (select id from public.financial_transactions where description='Own branch payment'))$$,'in-scope approved source can be deleted');
+select extensions.throws_ok($$select public.delete_time_tracking_source_permanently('transaction',
+ (select id from public.financial_transactions where description='Own branch payment'))$$,
+ 'P0001','Transaction not found','adjustment RPC cannot delete the original withdrawal');
+select extensions.throws_ok($$select public.delete_time_tracking_transaction_checked(id,null)
+ from public.financial_transactions where description='Own branch payment'$$,
+ 'P0001','PAYROLL_TRANSACTION_STALE','no confirmation cannot remove a withdrawal');
+select extensions.throws_ok($$select public.delete_time_tracking_transaction_checked(id,jsonb_build_object(
+ 'type',type,'amount',amount,'status',status,'payment_revision',payment_revision+1,'expense_location_id',expense_location_id,
+ 'latestTarget',amount,'latestApprovedAdjustmentId',null,'pendingAdjustmentId',null))
+ from public.financial_transactions where description='Own branch payment'$$,
+ 'P0001','PAYROLL_TRANSACTION_STALE','a changed payment requires confirmation again');
+select extensions.lives_ok($$select public.delete_time_tracking_transaction_checked(id,jsonb_build_object(
+ 'type',type,'amount',amount,'status',status,'payment_revision',payment_revision,'expense_location_id',expense_location_id,
+ 'latestTarget',amount,'latestApprovedAdjustmentId',null,'pendingAdjustmentId',null))
+ from public.financial_transactions where description='Own branch payment'$$,'in-scope approved source can be deleted');
 
 select extensions.lives_ok($$select public.set_time_payroll_active_period('62000000-0000-4000-8000-000000000001','ENABLE',
  (date_trunc('month',now() at time zone 'Asia/Bangkok') - interval '1 month')::date)$$,'delegated manager can enroll self');
@@ -113,8 +128,22 @@ select extensions.is(public.get_time_payroll_attendance_month('62000000-0000-400
  ((now() at time zone 'Asia/Bangkok')::date)::text,'delegated manager can offer RESUME after zero-day END');
 
 reset role;
+insert into public.payroll_slips(id,profile_id,month,gross_pay,total_deductions,net_pay,total_days,daily_wage,status,
+  created_by,approved_by,approved_at,expense_location_id)
+values('63000000-0000-4000-8000-000000000099','62000000-0000-4000-8000-000000000007','2025-02',
+  500,0,500,1,500,'APPROVED','62000000-0000-4000-8000-000000000004','62000000-0000-4000-8000-000000000004',
+  now(),'61000000-0000-4000-8000-000000000002');
+set local role authenticated;
+select extensions.throws_ok($$select public.delete_time_tracking_payroll_slip_checked(
+  '63000000-0000-4000-8000-000000000099',
+  '{"month":"2025-02","status":"APPROVED","net_pay":500,"payment_revision":0,"expense_location_id":"61000000-0000-4000-8000-000000000002"}')
+$$,'P0001','Existing expense location access denied','confirmed slip still requires access to the paying branch');
+reset role;
 update public.profiles set can_manage_time_payroll=false where id='62000000-0000-4000-8000-000000000001';
 set local role authenticated;
+select extensions.throws_ok($$select public.delete_time_tracking_payroll_slip_checked(
+  '63000000-0000-4000-8000-000000000099',null)
+$$,'P0001','Forbidden','revocation stops slip deletion before checking the confirmation');
 select extensions.throws_ok($$select public.update_time_tracking_wage('62000000-0000-4000-8000-000000000002',600)$$,'P0001','Forbidden','revocation immediately stops mutation');
 select extensions.is((select count(*) from public.financial_transactions where profile_id='62000000-0000-4000-8000-000000000002'),0::bigint,'revocation immediately stops other employee reads');
 reset role;

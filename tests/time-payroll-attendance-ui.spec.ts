@@ -270,6 +270,15 @@ test.describe("Lean attendance UI contract", () => {
   });
 });
 
+function emptyAttendance(url: string) {
+  const month = new URL(url).searchParams.get("month");
+  return {
+    month, mode: "EXCEPTIONS", workdayEndTime: "16:00", eligibleThrough: `${month}-01`,
+    periods: [], exceptions: [],
+    summary: { fullDays: 0, halfDays: 0, offDays: 0, paidDays: 0, grossPay: 0 },
+  };
+}
+
 test.describe("Time/payroll native dialogs", () => {
   test.use({ storageState: "playwright/.auth/super_admin.json" });
 
@@ -319,13 +328,17 @@ test.describe("Time/payroll native dialogs", () => {
       }
 
       if (body.action === "PREVIEW_PAYROLL_SLIP") {
-        await route.fulfill({ json: { preview: { netPay: 15000 } } });
+        await route.fulfill({ json: { preview: { grossPay: 15000, deductions: 0, netBeforeRounding: 15000, netPay: 15000 } } });
         return;
       }
       if (body.action === "CREATE_PAYROLL_SLIP") {
         slipCreated = true;
         expectingAdminRefresh = true;
-        await route.fulfill({ json: { success: true, slip: createdSlip } });
+        await route.fulfill({ json: { success: true, slip: { ...createdSlip,
+          profile_id: route.request().postDataJSON().payload.user_id, month: "2026-08", status: "APPROVED",
+          payment: { contractVersion: 1, channel: "outside_system", expenseLocationId: null,
+            transferAmount: 0, branchPaidAmount: 0, expectedSourceAmount: 15000 },
+        } } });
         return;
       }
 
@@ -410,7 +423,7 @@ test.describe("Time/payroll native dialogs", () => {
       const body = route.request().postDataJSON() as { action?: string };
       if (body.action === "APPROVE_TRANSACTION") {
         approved = true;
-        await route.fulfill({ json: { success: true, result: { status: "APPROVED" } } });
+        await route.fulfill({ json: { success: true, result: { sourceType: "transaction", sourceId: transaction.id, status: "approved" } } });
         return;
       }
       await route.continue();
@@ -419,7 +432,7 @@ test.describe("Time/payroll native dialogs", () => {
       json: {
         transactions: [{ ...transaction, status: approved ? "APPROVED" : "PENDING" }],
         wageInfo: { remainingBalance: 0, totalDays: 0, totalDebt: 100 },
-        attendance: null,
+        attendance: emptyAttendance(route.request().url()),
         periodState: null,
       },
     }));
@@ -485,7 +498,7 @@ test.describe("Time/payroll native dialogs", () => {
       json: {
         transactions: [rejectedTransaction],
         wageInfo: { remainingBalance: 0, totalDays: 0, totalDebt: 0 },
-        attendance: null,
+        attendance: emptyAttendance(route.request().url()),
         periodState: null,
       },
     }));
@@ -547,7 +560,7 @@ test.describe("Time/payroll native dialogs", () => {
       json: {
         transactions: [transaction],
         wageInfo: { remainingBalance: 0, totalDays: 0, totalDebt: 100 },
-        attendance: null,
+        attendance: emptyAttendance(route.request().url()),
         periodState: null,
       },
     }));
@@ -608,7 +621,7 @@ test.describe("Time/payroll native dialogs", () => {
       }
       if (body.action === "APPROVE_PAYROLL_SLIP") {
         approved = true;
-        await route.fulfill({ json: { success: true, result: { status: "APPROVED" } } });
+        await route.fulfill({ json: { success: true, result: { sourceType: "payroll_slip", sourceId: slip.id, status: "approved" } } });
         return;
       }
       await route.continue();
@@ -638,6 +651,7 @@ test.describe("Time/payroll native dialogs", () => {
   test("updates the open payroll payment method before the summary refresh completes", async ({ page }) => {
     const slip = {
       id: "45874010-28e4-4ed6-828d-1584a150170a",
+      payment_revision: 0,
       month: "2026-08-01",
       gross_pay: 15000,
       total_deductions: 0,
@@ -692,13 +706,18 @@ test.describe("Time/payroll native dialogs", () => {
       }
       if (body.action === "CHANGE_PAYMENT_ALLOCATION") {
         expect(body.payload?.payment).toEqual({
+          requestId: expect.any(String),
+          expectedPaymentRevision: 0,
           channel: "outside_system",
           expenseLocationId: null,
           transferAmount: null,
           expectedSourceAmount: 15000,
         });
         changed = true;
-        await route.fulfill({ json: { success: true } });
+        await route.fulfill({ json: { success: true, result: { status: "updated", payment: {
+          channel: "outside_system", contractVersion: 1, expenseLocationId: null,
+          expectedSourceAmount: 15000, transferAmount: 0, branchPaidAmount: 0,
+        } } } });
         return;
       }
       await route.continue();
@@ -788,6 +807,7 @@ test.describe("Time/payroll native dialogs", () => {
           periodState: employee.period_state,
           attendance: {
             month: requestedMonth,
+            revision: "a".repeat(32),
             mode: "EXCEPTIONS",
             workdayEndTime: "15:00",
             eligibleThrough: today,
@@ -926,12 +946,13 @@ test.describe("Time/payroll native dialogs", () => {
         return;
       }
       if (body.action === "PREVIEW_PAYROLL_SLIP") {
-        await route.fulfill({ json: { preview: { netPay: 0 } } });
+        await route.fulfill({ json: { preview: { grossPay: 0, deductions: 0, netBeforeRounding: 0, netPay: 0 } } });
         return;
       }
       if (body.action === "CREATE_PAYROLL_SLIP") {
         missingPayrollMonths = ["2026-08"];
-        await route.fulfill({ json: { slip: { id: "created-slip" } } });
+        await route.fulfill({ json: { success: true, slip: { id: "4c74fbd5-e08f-4510-8860-4b9e627aa89e",
+          profile_id: employee.id, month: "2026-07", status: "APPROVED", net_pay: 0 } } });
         return;
       }
       await route.continue();

@@ -16,7 +16,7 @@ import {
   createTimePayrollSlip,
   createTimePayrollTransaction,
   decideTimePayrollPayment,
-  isValidPayrollSlipCreationPayment,
+  parsePayrollSlipCreationPayment,
 } from "@/lib/server/time-payroll-payment-mutations";
 import { paymentAllocationSourceLabel } from "@/lib/time-tracking/payment-label";
 
@@ -47,6 +47,7 @@ test.describe("time/payroll payment allocation contract", () => {
     expect(parseCanonicalPaymentAmount("1e2")).toBeNull();
     expect(parseCanonicalPaymentAmount("01")).toBeNull();
     expect(parseCanonicalPaymentAmount("1.001")).toBeNull();
+    expect(parseCanonicalPaymentAmount("9".repeat(400))).toBeNull();
     expect(parseCanonicalPaymentAmount(null)).toBeNull();
   });
 
@@ -244,37 +245,16 @@ test.describe("time/payroll payment allocation contract", () => {
   });
 
   test("requires a payment contract only when a new payroll slip has a positive net amount", () => {
-    expect(isValidPayrollSlipCreationPayment({ expected_net_pay: 0 })).toBe(true);
-    expect(isValidPayrollSlipCreationPayment({ expected_net_pay: 0, payment: null })).toBe(true);
-    expect(isValidPayrollSlipCreationPayment({
-      expected_net_pay: 0,
-      payment: {
-        channel: "outside_system",
-        expenseLocationId: null,
-        transferAmount: null,
-        expectedSourceAmount: 500,
-      },
-    })).toBe(false);
-    expect(isValidPayrollSlipCreationPayment({ expected_net_pay: 500 })).toBe(false);
-    expect(isValidPayrollSlipCreationPayment({ expected_net_pay: -1 })).toBe(false);
-    expect(isValidPayrollSlipCreationPayment({
-      expected_net_pay: 500,
-      payment: {
-        channel: "outside_system",
-        expenseLocationId: null,
-        transferAmount: null,
-        expectedSourceAmount: 500,
-      },
-    })).toBe(true);
-    expect(isValidPayrollSlipCreationPayment({
-      expected_net_pay: 500,
-      payment: {
-        channel: "outside_system",
-        expenseLocationId: null,
-        transferAmount: null,
-        expectedSourceAmount: 499,
-      },
-    })).toBe(false);
+    const payment = { channel: "outside_system", expenseLocationId: null, transferAmount: null, expectedSourceAmount: 500 };
+    expect(parsePayrollSlipCreationPayment({ expected_net_pay: 0 })).toEqual({ payment: null });
+    expect(parsePayrollSlipCreationPayment({ expected_net_pay: 0, payment: null })).toEqual({ payment: null });
+    expect(parsePayrollSlipCreationPayment({ expected_net_pay: 0, payment })).toBeNull();
+    expect(parsePayrollSlipCreationPayment({ expected_net_pay: 500 })).toBeNull();
+    expect(parsePayrollSlipCreationPayment({ expected_net_pay: -1 })).toBeNull();
+    expect(parsePayrollSlipCreationPayment({ expected_net_pay: 500, payment })).toMatchObject({
+      payment: { channel: "outside_system", transferAmount: 0, expectedSourceAmount: 500 },
+    });
+    expect(parsePayrollSlipCreationPayment({ expected_net_pay: 500, payment: { ...payment, expectedSourceAmount: 499 } })).toBeNull();
   });
 });
 

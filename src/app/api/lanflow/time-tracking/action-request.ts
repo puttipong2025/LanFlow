@@ -1,11 +1,9 @@
+import { isJsonObject } from "@/lib/validation/primitives";
+
 type TimeTrackingActionRequest = {
   action: string;
   payload: Record<string, any>;
 };
-
-function isRecord(value: unknown): value is Record<string, any> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 export async function readTimeTrackingActionRequest(
   request: Request,
@@ -16,7 +14,7 @@ export async function readTimeTrackingActionRequest(
   } catch {
     return null;
   }
-  if (!isRecord(body) || typeof body.action !== "string") return null;
-  if (body.payload !== undefined && !isRecord(body.payload)) return null;
+  if (!isJsonObject(body) || typeof body.action !== "string") return null;
+  if (body.payload !== undefined && !isJsonObject(body.payload)) return null;
   return { action: body.action, payload: body.payload ?? {} };
 }

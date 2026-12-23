@@ -55,13 +55,16 @@ export function normalizeBangkokDateTime(value: string | null | undefined) {
     : bangkokWallClockToUtcIso(value);
 }
 
+let bangkokDateTimeFormatter: Intl.DateTimeFormat | undefined;
+
 export function formatBangkokDateTime(value: DateValue) {
-  return new Intl.DateTimeFormat("th-TH", {
+  bangkokDateTimeFormatter ??= new Intl.DateTimeFormat("th-TH", {
     timeZone: BANGKOK_TIME_ZONE,
     dateStyle: "short",
     timeStyle: "short",
     hourCycle: "h23",
-  }).format(toDate(value));
+  });
+  return bangkokDateTimeFormatter.format(toDate(value));
 }
 
 export function bangkokBuddhistYear(value = new Date()) {

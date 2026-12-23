@@ -1,27 +1,36 @@
 import { XCircle } from "lucide-react";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
-import { formatCurrency } from "@/lib/format";
+import { formatPayrollBalance } from "@/lib/time-tracking/format";
 import type { Location } from "@/types";
 import type { ApprovalType } from "../contracts";
 import { LazyWithdrawalAdjustmentDelete as WithdrawalAdjustmentDelete } from "../LazyWithdrawalAdjustmentDelete";
 import { paymentScopeReason, paymentSourceLabel, reportLockReason, TIME_TRACKING_OFFLINE_MESSAGE } from "../policy";
 
 type PreviewSource = { type: "withdrawal" | "payroll"; id: string };
+type Deduction = { id: string; parent_debt_id: string | null; amount: number; applied_month: string | null };
 type Decision = (type: ApprovalType, item: any) => Promise<boolean>;
 
 export function EmployeeTransactionHistory({
-  data, transactions, adjustmentSummaryByWithdrawal, adjustmentsByWithdrawal, online, saving,
+  deductions, transactions, adjustmentSummaryByWithdrawal, adjustmentsByWithdrawal, online, saving,
   canDecideItems, canManageTime, isSelf, globalManager, expenseLocations, onApprove, onReject,
   loadData, runApprovalAction, onPreview, onChangePayment, onAdjust, onDelete, onWithdrawAdjustment, ownerUserId,
 }: {
-  data: any; transactions: any[]; adjustmentSummaryByWithdrawal: Map<any, any>; adjustmentsByWithdrawal: Map<string, any[]>;
+  deductions?: Deduction[]; transactions: any[]; adjustmentSummaryByWithdrawal: Map<any, any>; adjustmentsByWithdrawal: Map<string, any[]>;
   online: boolean; saving: boolean; canDecideItems: boolean; canManageTime: boolean; isSelf: boolean;
   globalManager: boolean; expenseLocations: Location[]; onApprove?: Decision; onReject?: Decision;
   loadData: () => Promise<void>; runApprovalAction: (action: () => Promise<boolean>) => Promise<void>;
-  onPreview: (source: PreviewSource) => void; onChangePayment: (item: any) => Promise<void>;
-  onAdjust: (item: any) => void; onDelete: (item: any) => Promise<void>; onWithdrawAdjustment: (id: string) => Promise<void>;
+  onPreview: (source: PreviewSource) => void; onChangePayment: (item: any) => void;
+  onAdjust: (item: any) => void; onDelete: (item: any) => void; onWithdrawAdjustment: (id: string) => Promise<void>;
   ownerUserId: string;
 }) {
+  const deductionsByDebt = new Map<string, Deduction[]>();
+  for (const deduction of deductions ?? []) {
+    const parent = deduction.parent_debt_id;
+    if (!parent) continue;
+    const group = deductionsByDebt.get(parent);
+    if (group) group.push(deduction);
+    else deductionsByDebt.set(parent, [deduction]);
+  }
   return (
       <div className="bg-white p-4 rounded-xl border border-clay/30 shadow-sm mt-4">
         <h3 className="font-semibold text-clay mb-4">ประวัติสร้างหนี้สิน/เบิกเงิน</h3>
@@ -32,26 +41,25 @@ export function EmployeeTransactionHistory({
              {transactions.map((t: any) => {
                const cancelled = !!t.cancelled_at;
                const summary: any = adjustmentSummaryByWithdrawal.get(t.id);
-               const currentAmount = t.type === 'WITHDRAWAL' ? Number(summary?.latestTarget ?? t.amount) : Number(t.amount);
+               const isDebt = t.type === 'DEBT';
+               const currentAmount = Number(isDebt ? t.amount : summary?.latestTarget ?? t.amount);
                const adjustmentHistory = adjustmentsByWithdrawal.get(t.id) || [];
                return (
-                <li key={t.id} className={`py-3 flex flex-col gap-3 border-b border-black/5 last:border-0 ${t.type === 'DEBT' ? 'bg-clay/5 -mx-4 px-4' : t.type === 'WITHDRAWAL' ? 'bg-amber/5 -mx-4 px-4' : ''}`}>
+                <li key={t.id} className={`py-3 flex flex-col gap-3 border-b border-black/5 last:border-0 -mx-4 px-4 ${isDebt ? 'bg-clay/5' : 'bg-amber/5'}`}>
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex min-w-0 flex-col">
-                    <span className={t.type === 'DEBT' ? 'text-clay font-bold' : t.type === 'WITHDRAWAL' ? 'text-amber font-bold' : 'text-river font-bold'}>
-                      {t.type === 'DEBT' ? 'สร้างหนี้สิน' : t.type === 'WITHDRAWAL' ? 'เบิกเงิน' : 'หักหนี้อัตโนมัติ'}{' '}
-                      {formatCurrency(currentAmount)}
+                    <span className={isDebt ? 'text-clay font-bold' : 'text-amber font-bold'}>
+                      {isDebt ? 'สร้างหนี้สิน' : 'เบิกเงิน'}{' '}
+                      {formatPayrollBalance(currentAmount)}
                     </span>
                     {t.description && <span className="text-sm text-ink/70 mt-1">{t.description}</span>}
                     {t.effective_date && <span className="text-xs text-clay mt-1 font-semibold">วันที่รายการ: {new Date(`${t.effective_date}T00:00:00+07:00`).toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok' })}</span>}
                     {!cancelled && t.status === 'APPROVED' && Number(t.remaining_amount || 0) > 0 && (
-                      <span className="text-xs text-amber mt-1 font-semibold">ยอดค้างยกไปเดือนถัดไป: {formatCurrency(t.remaining_amount)}</span>
+                      <span className="text-xs text-amber mt-1 font-semibold">ยอดค้างยกไปเดือนถัดไป: {formatPayrollBalance(t.remaining_amount)}</span>
                     )}
-                    {data?.deductions
-                      ?.filter((deduction: any) => deduction.parent_debt_id === t.id)
-                      .map((deduction: any) => (
+                    {deductionsByDebt.get(t.id)?.map(deduction => (
                         <span key={deduction.id} className="text-xs text-leaf mt-1">
-                          หักแล้ว {formatCurrency(deduction.amount)} ในเดือน {deduction.applied_month?.slice(0, 7)}
+                          หักแล้ว {formatPayrollBalance(deduction.amount)} ในเดือน {deduction.applied_month?.slice(0, 7)}
                         </span>
                       ))}
                     <span className="text-xs text-ink/50 mt-1">วันที่ทำรายการ: {t.created_at ? formatBangkokDateTime(t.created_at) : '-'}</span>
@@ -123,7 +131,7 @@ export function EmployeeTransactionHistory({
                               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                                 <div className="min-w-0">
                                   <p className="text-pretty font-semibold text-ink">
-                                    {formatCurrency(base)} → {formatCurrency(target)} · {delta > 0 ? "เพิ่ม" : "คืน"} {formatCurrency(Math.abs(delta))}
+                                    {formatPayrollBalance(base)} → {formatPayrollBalance(target)} · {delta > 0 ? "เพิ่ม" : "คืน"} {formatPayrollBalance(Math.abs(delta))}
                                   </p>
                                   <p className="mt-1 text-pretty text-xs text-ink/55">
                                     วันที่รายการ: {adjustment.approved_at

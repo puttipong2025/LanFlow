@@ -6,6 +6,7 @@ import { ACTIONABLE_BADGES_QUERY_KEY } from "@/hooks/useActionableBadges";
 import { AlertDialog } from "@/components/shared/AlertDialog";
 import { authFetch } from "@/lib/auth-fetch";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
+import { confirmedTransactionDeletion } from "@/lib/time-tracking/slip-receipts";
 import { invalidatePaymentLocations } from "./invalidate-payment";
 import { TIME_TRACKING_OFFLINE_MESSAGE } from "./policy";
 
@@ -29,10 +30,13 @@ export function WithdrawalAdjustmentDelete({ adjustment, reason, online, saving,
     try {
       const response = await authFetch("/api/lanflow/time-tracking/admin", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "DELETE_TRANSACTION", payload: { transaction_id: adjustment.id } }),
+        body: JSON.stringify({ action: "DELETE_TRANSACTION", payload: { transaction_id: adjustment.id, adjustment: true } }),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "ไม่สามารถลบการปรับยอดได้");
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(result?.error || "ไม่สามารถลบการปรับยอดได้");
+      if (!confirmedTransactionDeletion(result, adjustment.id)) {
+        throw new Error("ไม่ทราบผลการลบ กรุณาโหลดข้อมูลล่าสุดเพื่อตรวจสอบ");
+      }
       setOpen(false);
       await Promise.all([
         refresh(),

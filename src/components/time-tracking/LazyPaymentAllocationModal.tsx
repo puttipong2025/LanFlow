@@ -13,5 +13,5 @@ export function LazyPaymentAllocationModal(props: PaymentAllocationModalProps) {
   const returnFocusRef = useRef<HTMLElement | null>(
     typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  return <PaymentAllocationModal {...props} returnFocusElement={returnFocusRef.current} />;
+  return <PaymentAllocationModal {...props} returnFocusElement={props.returnFocusElement ?? returnFocusRef.current} />;
 }

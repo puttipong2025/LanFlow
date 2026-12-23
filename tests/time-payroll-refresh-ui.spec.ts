@@ -14,10 +14,11 @@ async function workspace(page: Page) {
   let hold: Promise<void> = Promise.resolve();
   const revision = "a".repeat(32);
   await page.route("**/api/lanflow/rubber-weight-alert", route => route.fulfill({ json: { config: {}, candidates: [] } }));
+  await page.route("**/rest/v1/rpc/get_time_payroll_settings", route => route.fulfill({ json: { workdayEndTime: "16:00" } }));
   await page.route("**/rest/v1/rpc/get_actionable_badge_counts", route => {
     badgeReads++;
     return failBadge ? route.fulfill({ status: 503, json: { message: "unavailable" } })
-      : route.fulfill({ json: [{ location_id: "branch", module_id: "time-tracking", item_count: badgeCount }] });
+      : route.fulfill({ json: [{ location_id: "7ef10000-0000-4000-8000-000000000023", module_id: "time-tracking", item_count: badgeCount }] });
   });
   await page.route("**/api/lanflow/time-tracking/admin", async route => {
     if (route.request().method() === "GET") {
@@ -30,13 +31,15 @@ async function workspace(page: Page) {
     const body = route.request().postDataJSON();
     if (body.action === "LIST_PAYROLL_SLIPS") return route.fulfill({ json: { slips: slipDeleted ? [] : [{
       id: "7ef30000-0000-4000-8000-000000000021", month, gross_pay: 500, total_deductions: 500, net_pay: 0,
-      status: "APPROVED", created_at: "2026-11-01T00:00:00Z", cancelled_at: null,
+      status: "APPROVED", created_at: "2026-11-01T00:00:00Z", cancelled_at: null, payment_revision: 0, expense_location_id: null,
     }] } });
     if (body.action === "DELETE_PAYROLL_SLIP") {
       saves++;
       await hold;
       slipDeleted = true;
-      return route.fulfill({ json: { success: true } });
+      return route.fulfill({ json: { success: true, deleted: true, result: {
+        status: "deleted", sourceType: "payroll_slip", sourceId: "7ef30000-0000-4000-8000-000000000021",
+      } } });
     }
     if (["CREATE_DEBT", "REPLACE_ATTENDANCE_EXCEPTIONS", "UPDATE_TIME_PAYROLL_CONFIG"].includes(body.action)) {
       saves++;
@@ -44,6 +47,9 @@ async function workspace(page: Page) {
       if (failSave) return route.fulfill({ status: 409, json: { error: "ข้อมูลเปลี่ยน กรุณาโหลดใหม่", code: "ATTENDANCE_STALE" } });
       value = 700;
       badgeCount = 2;
+      if (body.action === "UPDATE_TIME_PAYROLL_CONFIG") return route.fulfill({ json: { success: true, settings: {
+        pendingWorkdayEndTime: body.payload.workday_end_time, pendingEffectiveDate: "2026-12-23",
+      } } });
       return route.fulfill({ json: { success: true } });
     }
     return route.continue();
@@ -52,8 +58,8 @@ async function workspace(page: Page) {
     if (failRead) return route.fulfill({ status: 503, json: { error: "unavailable" } });
     return route.fulfill({ json: { wageInfo: { remainingBalance: value, totalDays: 20, totalDebt: value },
       transactions: [], deductions: [], slips: [], attendance: { month, revision, mode: "EXCEPTIONS", workdayEndTime: "16:00",
-        eligibleThrough: `${month}-28`, periods: [{ id: "period", startOn: `${month}-01`, endOn: null }], exceptions: [],
-        summary: { fullDays: 31, halfDays: 0, offDays: 0, paidDays: 31, grossPay: 15500 } } } });
+        eligibleThrough: `${month}-20`, periods: [{ id: "7ef10000-0000-4000-8000-000000000022", startOn: `${month}-01`, endOn: null }], exceptions: [],
+        summary: { fullDays: 20, halfDays: 0, offDays: 0, paidDays: 20, grossPay: 10000 } } } });
   });
   await page.goto("/");
   await page.getByRole("button", { name: "เวลาและเงินเดือน", exact: true }).click();
@@ -210,6 +216,93 @@ test("offline pauses the shared refresh and reconnect loads the latest data", as
   await page.clock.runFor(1);
   await expect.poll(() => w.stats().adminReads).toBeGreaterThan(before);
   await expect(w.dialog.getByText("฿900", { exact: true })).toHaveCount(2);
+});
+
+test("slip payment retry preserves its request ID and only refreshes once on confirmation", async ({ page }) => {
+  await page.route("**/api/lanflow/dashboard/branch-summaries", route => route.fulfill({ json: [] }));
+  const w = await workspace(page);
+  const slipId = "7ef30000-0000-4000-8000-000000000021";
+  const requests: string[] = [];
+  let reads = 0;
+  await page.route("**/api/lanflow/time-tracking/admin", async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const { action, payload } = route.request().postDataJSON();
+    if (action === "LIST_PAYROLL_SLIPS") {
+      reads++;
+      return route.fulfill({ json: { slips: [{
+        id: slipId, profile_id: employeeId, month, gross_pay: 500, total_deductions: 0, net_pay: 500,
+        status: "APPROVED", created_at: "2026-11-01T00:00:00Z", cancelled_at: null,
+        payment_revision: requests.length === 2 ? 3 : 2, payment_transfer_amount: 0,
+        expense_location_id: requests.length === 2 ? null : "7ef10000-0000-4000-8000-000000000023",
+        expense_location_name: requests.length === 2 ? null : "สาขาเดิม",
+        payment_channel: requests.length === 2 ? "outside_system" : "branch_and_transfer",
+      }] } });
+    }
+    if (action !== "CHANGE_PAYMENT_ALLOCATION") return route.fallback();
+    expect(payload).toMatchObject({ source_type: "payroll_slip", source_id: slipId, payment: {
+      expectedSourceAmount: 500, expectedPaymentRevision: 2, requestId: expect.any(String),
+      expenseLocationId: null, transferAmount: null, channel: "outside_system",
+    } });
+    requests.push(payload.payment.requestId);
+    if (requests.length === 1) return route.fulfill({ status: 200, contentType: "text/html", body: "unavailable" });
+    return route.fulfill({ json: { success: true, result: { status: "updated", payment: {
+      channel: "outside_system", contractVersion: 1, expenseLocationId: null,
+      expectedSourceAmount: 500, transferAmount: 0, branchPaidAmount: 0,
+    } } } });
+  });
+  await w.dialog.getByRole("button", { name: "ปิด", exact: true }).click();
+  await page.getByRole("button", { name: "จัดการสลิปเงินเดือนของ Refresh Employee" }).click();
+  const payroll = page.getByRole("dialog", { name: "สลิปเงินเดือนของ Refresh Employee" });
+  await payroll.getByRole("button", { name: "เปลี่ยนวิธีจ่าย" }).click();
+  const dialog = page.getByRole("dialog", { name: "เปลี่ยนวิธีจ่าย" });
+  await dialog.getByText("จ่ายนอกระบบ", { exact: true }).click();
+  const before = reads;
+  const save = dialog.getByRole("button", { name: "บันทึก", exact: true });
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("ไม่ทราบผล");
+  expect(requests).toHaveLength(1);
+  expect(reads).toBe(before);
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(payroll.getByText("จ่ายนอกระบบ", { exact: true })).toBeVisible();
+  expect(requests).toEqual([requests[0], requests[0]]);
+  expect(reads).toBe(before + 1);
+});
+
+test("zero-pay slip stays pending on a different receipt and refreshes on confirmation", async ({ page }) => {
+  const w = await workspace(page);
+  const slipId = "7ef30000-0000-4000-8000-000000000021";
+  let decisions = 0;
+  const alerts: string[] = [];
+  page.on("dialog", async dialog => { alerts.push(dialog.message()); await dialog.accept(); });
+  await page.route("**/api/lanflow/time-tracking/admin", async route => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    const { action, payload } = request.postDataJSON();
+    if (action === "LIST_PAYROLL_SLIPS") return route.fulfill({ json: { slips: [{
+      id: slipId, month, gross_pay: 500, total_deductions: 500, net_pay: 0,
+      status: decisions === 2 ? "APPROVED" : "PENDING", created_at: "2026-11-01T00:00:00Z",
+      cancelled_at: null, payment_revision: 0, expense_location_id: null,
+    }] } });
+    if (action !== "APPROVE_PAYROLL_SLIP") return route.fallback();
+    expect(payload).toEqual({ slip_id: slipId, status: "APPROVED", admin_comment: "" });
+    decisions++;
+    return route.fulfill({ json: { success: true, result: {
+      sourceId: decisions === 1 ? employeeId : slipId, sourceType: "payroll_slip", status: "approved",
+    } } });
+  });
+  await w.dialog.getByRole("button", { name: "ปิด", exact: true }).click();
+  await page.getByRole("button", { name: "จัดการสลิปเงินเดือนของ Refresh Employee" }).click();
+  const payroll = page.getByRole("dialog", { name: "สลิปเงินเดือนของ Refresh Employee" });
+  const approve = payroll.getByRole("button", { name: "อนุมัติ", exact: true });
+  for (const attempt of [1, 2]) {
+    await approve.click();
+    await page.getByRole("dialog", { name: "อนุมัติรายการ" }).getByRole("button", { name: "ยืนยัน", exact: true }).click();
+    if (attempt === 1) await expect(approve).toBeEnabled();
+    else await expect(approve).toHaveCount(0);
+    expect(alerts).toEqual([expect.stringContaining("ไม่ทราบผล")]);
+    expect(decisions).toBe(attempt);
+  }
 });
 
 test("deleting a slip uses a disabled confirmation until the one request completes", async ({ page }) => {

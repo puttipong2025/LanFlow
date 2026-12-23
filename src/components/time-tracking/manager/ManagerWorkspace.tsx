@@ -1,22 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useInputDialog } from "@/hooks/useInputDialog";
 import { authFetch } from "@/lib/auth-fetch";
+import { isManagerPayrollRead } from "@/lib/time-tracking/manager-read";
+import { isPayrollConfigUpdateReceipt } from "@/lib/time-tracking/attendance-validation";
+import { isAdjustmentDecisionReceipt, isTimePayrollApprovalReceipt } from "@/lib/time-tracking/slip-receipts";
+import { parseTimePayrollPayment } from "@/lib/time-tracking/payment-allocation";
 import { canManageSystemFeatures, canManageTimePayroll } from "@/lib/permissions";
-import { formatDailyWage } from "@/lib/time-tracking/format";
-import { parseDailyWageInput } from "@/lib/time-tracking/wage";
+import dynamic from "next/dynamic";
+import type { WageEditor } from "./WageInput";
 import type { Location, Profile } from "@/types";
-import { countWorkItemsForUsers, filterTimeTrackingEmployees, hasEmployeeWork, resolveEmployeeFilter } from "../employee-list";
+import { filterTimeTrackingEmployees, indexEmployeeWork, resolveEmployeeFilter } from "../employee-list";
 import { usePayrollCutoffRefresh } from "../payroll-cutoff-refresh";
-import type { WageRecalculationPreview } from "../WageRecalculationDialog";
+import { isWageRecalculationResult } from "@/lib/time-tracking/wage-recalculation";
+import { parseDailyWageInput } from "@/lib/time-tracking/wage";
 import type { ApprovalType, PaymentAllocationInput } from "../contracts";
 import { usePayrollRefresh } from "../PayrollRefresh";
-import { ManagerDialogs } from "./ManagerDialogs";
+import { ManagerDialogs, type Approval, type WageChange } from "./ManagerDialogs";
 import { ManagerEmployeeDirectory } from "./ManagerEmployeeDirectory";
 import { ManagerHeader } from "./ManagerHeader";
 import { TIME_TRACKING_OFFLINE_MESSAGE } from "../policy";
 import { invalidatePaymentLocations } from "../invalidate-payment";
+
+const WageInput = dynamic(() => import("./WageInput").then(module => module.WageInput), { ssr: false });
 
 export function ManagerWorkspace({ profile, online, locations, selectedLocationId }: { profile: Profile; online: boolean; locations: Location[]; selectedLocationId?: string }) {
   const queryClient = useQueryClient();
@@ -25,31 +32,16 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const adminLoadRequestIdRef = useRef(0);
+  const [editor, setEditor] = useState<WageEditor | null>(null);
   const wageSubmitRef = useRef(false);
   const approvalSubmitRef = useRef(false);
-  const wagePreviewRef = useRef(false);
+  const wagePreviewRef = useRef<symbol | null>(null);
   const wageEditTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const [viewDashboardUserId, setViewDashboardUserId] = useState<string | null>(null);
   const [viewAuditLogsAdminId, setViewAuditLogsAdminId] = useState<string | null>(null);
   const auditLogsTriggerRef = useRef<HTMLSelectElement>(null);
-  const [pendingExpenseApproval, setPendingExpenseApproval] = useState<{
-    type: 'TRANSACTION' | 'SLIP';
-    adjustment?: boolean;
-    id: string;
-    title: string;
-    amount: number;
-    primaryLocationId?: string | null;
-    currentLocationId?: string | null;
-  } | null>(null);
-  const [pendingPaymentChange, setPendingPaymentChange] = useState<{
-    sourceType: 'transaction' | 'payroll_slip';
-    sourceId: string; expectedPaymentRevision?: number;
-    paymentAmount: number;
-    amountLabel: string;
-    primaryLocationId?: string | null;
-    currentLocationId?: string | null;
-  } | null>(null);
+  const [pendingExpenseApproval, setPendingExpenseApproval] = useState<Approval | null>(null);
   const [employeeFilter, setEmployeeFilter] = useState<"pending" | "all" | null>(null);
   const [employeeBranchFilter, setEmployeeBranchFilter] = useState(selectedLocationId ?? "all");
   const [employeeSearch, setEmployeeSearch] = useState("");
@@ -59,12 +51,7 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
   const [wagePreviewingUserId, setWagePreviewingUserId] = useState<string | null>(null);
   const [wageCommitBusy, setWageCommitBusy] = useState(false);
   const [wageChangeError, setWageChangeError] = useState<{ userId: string; message: string } | null>(null);
-  const [pendingWageChange, setPendingWageChange] = useState<{
-    userId: string;
-    employeeName: string;
-    wageText: string;
-    preview: WageRecalculationPreview;
-  } | null>(null);
+  const [pendingWageChange, setPendingWageChange] = useState<WageChange | null>(null);
   const [wageDialogOpen, setWageDialogOpen] = useState(false);
   const [wageDialogError, setWageDialogError] = useState<string | null>(null);
   const expenseLocations = useMemo(
@@ -75,12 +62,19 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
   const load = useCallback(async (showLoading = true) => {
     const requestId = ++adminLoadRequestIdRef.current;
     if (showLoading) setLoading(true);
-    setLoadError(null);
     try {
       const res = await authFetch("/api/lanflow/time-tracking/admin");
+      if (requestId !== adminLoadRequestIdRef.current) return;
+      if (res.status === 401 || res.status === 403) {
+        setData(null);
+        setViewAuditLogsAdminId(null);
+      }
       if (!res.ok) throw new Error("โหลดข้อมูลจัดการเงินเดือนไม่สำเร็จ");
       const json = await res.json();
       if (requestId !== adminLoadRequestIdRef.current) return;
+      if (!isManagerPayrollRead(json)) throw new Error("ข้อมูลจัดการเงินเดือนไม่ครบ");
+      setLoadError(null);
+      if (json?.permissions?.canViewAudit !== true) setViewAuditLogsAdminId(null);
       setData(json);
     } catch {
       if (requestId !== adminLoadRequestIdRef.current) return;
@@ -106,30 +100,47 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
     data?.users,
   );
 
+  const workByUser = useMemo(() => indexEmployeeWork(
+    data?.users ?? [], data?.pendingTransactions ?? [], data?.pendingSlips ?? [],
+  ), [data]);
   const permissions = data?.permissions ?? {};
   const canManage = permissions.canManage ?? canManageTimePayroll(profile);
   const canDecide = permissions.canDecide ?? canManageTimePayroll(profile);
+  const decisionBlock = !online ? TIME_TRACKING_OFFLINE_MESSAGE : loadError
+    ?? (!data || !canDecide ? "ไม่สามารถอนุมัติหรือปฏิเสธรายการนี้ได้แล้ว" : null);
+  const decisionBlockRef = useRef(decisionBlock);
+  useLayoutEffect(() => { decisionBlockRef.current = decisionBlock; }, [decisionBlock]);
   const canConfigure = permissions.canConfigure ?? canManageTimePayroll(profile);
   const canEditGlobalConfig = permissions.canEditGlobalConfig ?? profile.role === "super_admin";
-  const canViewAudit = permissions.canViewAudit ?? canManageSystemFeatures(profile);
+  const canViewAudit = permissions.canViewAudit === true;
+  const canManageCompensation = canManage && canManageSystemFeatures(profile) && permissions.canManageCompensation === true;
+  useEffect(() => {
+    if (canManageCompensation) return;
+    wagePreviewRef.current = null;
+    wageEditTriggerRef.current = null;
+    setEditor(null);
+    setWagePreviewingUserId(null);
+    setPendingWageChange(null);
+    setWageDialogOpen(false);
+  }, [canManageCompensation]);
 
   async function updateTimePayrollConfig(workdayEndTime: string) {
+    if (!online) throw new Error(TIME_TRACKING_OFFLINE_MESSAGE);
+    if (!canEditGlobalConfig) throw new Error("ไม่มีสิทธิ์แก้ไขเวลาสิ้นสุดวันทำงาน");
     setAttendanceSaving(true);
     try {
       const response = await authFetch("/api/lanflow/time-tracking/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "UPDATE_TIME_PAYROLL_CONFIG", payload: { workday_end_time: workdayEndTime } }),
-      });
-      if (!response.ok) {
-        const json = await response.json().catch(() => null);
-        alert(json?.error || "บันทึกการตั้งค่าไม่สำเร็จ");
-        return false;
+      }).catch(() => null);
+      const json = await response?.json().catch(() => null);
+      if (response && !response.ok && typeof json?.error === "string" && json.error.trim()) throw new Error(json.error);
+      if (!response?.ok || json?.success !== true || !isPayrollConfigUpdateReceipt(json.settings, workdayEndTime)) {
+        throw new Error("ไม่ทราบผลการตั้งค่า กรุณาโหลดข้อมูลล่าสุดเพื่อตรวจสอบ");
       }
       await refreshPayrollBoundary();
       return true;
-    } catch {
-      return false;
     } finally {
       setAttendanceSaving(false);
     }
@@ -143,54 +154,50 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
     providedComment?: string,
     adjustment = false, payment?: PaymentAllocationInput,
   ) {
-    if (!online) {
-      alert(TIME_TRACKING_OFFLINE_MESSAGE);
-      return false;
-    }
     if (approvalSubmitRef.current) return false;
     approvalSubmitRef.current = true;
     try {
-      const requestedComment = providedComment === undefined
+      const comment = providedComment === undefined
         ? await requestInput({
             title: status === 'APPROVED' ? "อนุมัติรายการ" : "ปฏิเสธรายการ",
             label: status === 'APPROVED' ? "เหตุผลการอนุมัติ" : "เหตุผลการปฏิเสธ",
             multiline: true,
           })
         : providedComment;
-      if (requestedComment === null) return false;
-      const comment = requestedComment;
+      if (comment === null) return false;
+      if (decisionBlockRef.current) {
+        alert(decisionBlockRef.current);
+        return false;
+      }
       const failureMessage = status === 'APPROVED'
         ? 'ไม่สามารถบันทึกการอนุมัติได้'
         : 'ไม่สามารถบันทึกการปฏิเสธได้';
-      let res: Response;
-      try {
-        res = await authFetch("/api/lanflow/time-tracking/admin", {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: adjustment
-              ? 'DECIDE_WITHDRAWAL_ADJUSTMENT'
-              : type === 'TRANSACTION' ? 'APPROVE_TRANSACTION' : 'APPROVE_PAYROLL_SLIP',
-            payload: adjustment
-              ? { adjustment_id: id, status, admin_comment: comment, expense_location_id: expenseLocationId }
-              : type === 'TRANSACTION'
-              ? { transaction_id: id, status, admin_comment: comment, expense_location_id: expenseLocationId, payment }
-              : { slip_id: id, status, admin_comment: comment, expense_location_id: expenseLocationId, payment }
-          })
-        });
-      } catch {
-        if (providedComment !== undefined) throw new Error(failureMessage);
-        alert(failureMessage);
-        return false;
-      }
-      if (!res.ok) {
-        const json = await res.json().catch(() => null);
-        if (providedComment !== undefined) throw new Error(json?.error || failureMessage);
-        alert(json?.error || failureMessage);
+      const res = await authFetch("/api/lanflow/time-tracking/admin", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: adjustment
+            ? 'DECIDE_WITHDRAWAL_ADJUSTMENT'
+            : type === 'TRANSACTION' ? 'APPROVE_TRANSACTION' : 'APPROVE_PAYROLL_SLIP',
+          payload: adjustment
+            ? { adjustment_id: id, status, admin_comment: comment, expense_location_id: expenseLocationId }
+            : { [type === 'TRANSACTION' ? 'transaction_id' : 'slip_id']: id, status, admin_comment: comment, payment },
+        }),
+      }).catch(() => null);
+      const json = await res?.json().catch(() => null);
+      const expected = payment ? parseTimePayrollPayment(payment) : null;
+      const confirmed = res?.ok && json?.success === true && (adjustment
+        ? isAdjustmentDecisionReceipt(json.result, id, status)
+        : (!payment || expected) && isTimePayrollApprovalReceipt(json.result,
+          type === "TRANSACTION" ? "transaction" : "payroll_slip", id, status, expected));
+      if (!confirmed) {
+        const message = res?.ok ? "ไม่ทราบผลรายการ กรุณาโหลดข้อมูลล่าสุดเพื่อตรวจสอบ"
+          : typeof json?.error === "string" && json.error.trim() ? json.error : failureMessage;
+        if (providedComment !== undefined) throw new Error(message);
+        alert(message);
         return false;
       }
       await Promise.all([refreshPayrollBoundary(),
-
         invalidatePaymentLocations(queryClient, profile.id, [expenseLocationId, payment?.expenseLocationId])]);
       return true;
     } finally { approvalSubmitRef.current = false; }
@@ -201,38 +208,11 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
     expense?: { title: string; amount: number; primaryLocationId?: string | null },
   ) {
     if (expense) {
-      setPendingExpenseApproval({ type: type as 'TRANSACTION' | 'SLIP', id, ...expense });
+      setPendingExpenseApproval({ type, id, ...expense });
       return Promise.resolve(false);
     }
     return submitApproval(type, id, 'APPROVED');
   }
-  async function submitPaymentChange(payment: PaymentAllocationInput, comment: string) {
-    if (!pendingPaymentChange) return false;
-    const res = await authFetch("/api/lanflow/time-tracking/admin", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "CHANGE_PAYMENT_ALLOCATION",
-        payload: {
-          source_type: pendingPaymentChange.sourceType,
-          source_id: pendingPaymentChange.sourceId,
-          payment,
-          admin_comment: comment,
-        },
-      }),
-    });
-    if (!res.ok) {
-      const json = await res.json().catch(() => null);
-      throw new Error(json?.error || "ไม่สามารถเปลี่ยนวิธีจ่ายได้");
-    }
-    const affectedLocationIds = [pendingPaymentChange.currentLocationId, payment.expenseLocationId];
-    setPendingPaymentChange(null);
-    await Promise.all([refreshPayrollBoundary(),
-
-      invalidatePaymentLocations(queryClient, profile.id, affectedLocationIds)]);
-    return true;
-  }
-
   const [payrollUserId, setPayrollUserId] = useState<string | null>(null);
 
   function openPayroll(user: any) {
@@ -248,69 +228,66 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
     window.requestAnimationFrame(() => auditLogsTriggerRef.current?.focus());
   }
 
-  async function loadWagePreview(userId: string, wageText: string) {
+  async function loadWagePreview(userId: string, wageText: string, monthly: boolean) {
     const response = await authFetch("/api/lanflow/time-tracking/admin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "PREVIEW_WAGE_RECALCULATION",
-        payload: { user_id: userId, daily_wage: wageText },
+        payload: { user_id: userId, daily_wage: wageText, monthly },
       }),
     });
     const json = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(json?.error || "ตรวจผลกระทบของค่าแรงไม่สำเร็จ");
-    return json.preview as WageRecalculationPreview;
+    const wage = parseDailyWageInput(wageText);
+    if (!response.ok || wage === null || !isWageRecalculationResult(json?.preview, userId, wage, monthly)) {
+      throw new Error(json?.error || "ตรวจผลกระทบของค่าแรงไม่สำเร็จ");
+    }
+    return json.preview;
   }
 
-  async function editWage(userId: string, employeeName: string, currentWage: number) {
+  async function editWage(wageText: string, monthly: boolean) {
+    if (!editor || !canManageCompensation) return;
+    const { userId, employeeName } = editor;
+    setEditor(null);
     if (!online) {
       alert(TIME_TRACKING_OFFLINE_MESSAGE);
       return;
     }
     if (wagePreviewRef.current) return;
-    wagePreviewRef.current = true;
+    const request = Symbol();
+    wagePreviewRef.current = request;
+    setWagePreviewingUserId(userId);
+    setWageChangeError(null);
     try {
-      const wageText = await requestInput({
-        title: "แก้ไขค่าแรงรายวัน",
-        label: "ค่าแรงรายวัน (บาท)",
-        initialValue: formatDailyWage(currentWage),
-        inputType: "number",
-        required: true,
-        min: 0,
-        step: 0.0001,
-      });
-      if (wageText === null) return;
-      if (parseDailyWageInput(wageText) === null) {
-        setWageChangeError({ userId, message: "ค่าแรงต้องเป็น 0 ขึ้นไปและมีทศนิยมไม่เกิน 4 ตำแหน่ง" });
+      const normalizedWage = wageText.trim();
+      const preview = await loadWagePreview(userId, normalizedWage, monthly);
+      if (wagePreviewRef.current !== request) return;
+      if (preview.noOp) {
+        if (editor.amount !== preview.newWage || editor.monthly !== monthly) await refreshPayrollBoundary();
+        toast.info("ค่าแรงเท่าเดิม ไม่มีข้อมูลที่ต้องเปลี่ยน");
         return;
       }
-
-      setWagePreviewingUserId(userId);
-      setWageChangeError(null);
-      try {
-        const normalizedWage = wageText.trim();
-        const preview = await loadWagePreview(userId, normalizedWage);
-        if (preview.noOp) {
-          toast.info("ค่าแรงเท่าเดิม ไม่มีข้อมูลที่ต้องเปลี่ยน");
-          return;
-        }
-        setPendingWageChange({ userId, employeeName, wageText: normalizedWage, preview });
-        setWageDialogError(null);
-        setWageDialogOpen(true);
-      } catch (error) {
-        console.error("Failed to preview daily wage:", error);
-        setWageChangeError({
-          userId,
-          message: error instanceof Error ? error.message : "ตรวจผลกระทบของค่าแรงไม่สำเร็จ",
-        });
-      } finally {
+      setPendingWageChange({ userId, employeeName, wageText: normalizedWage, preview });
+      setWageDialogError(null);
+      setWageDialogOpen(true);
+    } catch (error) {
+      if (wagePreviewRef.current !== request) return;
+      setWageChangeError({
+        userId,
+        message: error instanceof Error ? error.message : "ตรวจผลกระทบของค่าแรงไม่สำเร็จ",
+      });
+    } finally {
+      if (wagePreviewRef.current === request) {
+        wagePreviewRef.current = null;
         setWagePreviewingUserId(null);
       }
-    } finally { wagePreviewRef.current = false; }
+    }
   }
 
   async function commitWageChange() {
-    if (!pendingWageChange || wageSubmitRef.current) return;
+    if (!online || !canManageCompensation || !pendingWageChange || wageSubmitRef.current) return;
+    const { userId, wageText, preview } = pendingWageChange;
+    const monthly = preview.newMonthly ?? false;
     wageSubmitRef.current = true;
     setWageCommitBusy(true);
     setWageDialogError(null);
@@ -320,22 +297,16 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "COMMIT_WAGE_RECALCULATION",
-          payload: {
-            user_id: pendingWageChange.userId,
-            daily_wage: pendingWageChange.wageText,
-            expected_digest: pendingWageChange.preview.digest,
-          },
+          payload: { user_id: userId, daily_wage: wageText, monthly, expected_digest: preview.digest },
         }),
       });
       const json = await response.json().catch(() => null);
       if (!response.ok) {
         if (json?.code === "WAGE_PREVIEW_STALE") {
-          const refreshedPreview = await loadWagePreview(
-            pendingWageChange.userId,
-            pendingWageChange.wageText,
-          );
+          const refreshedPreview = await loadWagePreview(userId, wageText, monthly);
           if (refreshedPreview.noOp) {
             setWageDialogOpen(false);
+            await refreshPayrollBoundary();
             toast.info("ข้อมูลล่าสุดมีค่าแรงตามที่ระบุแล้ว ไม่มีข้อมูลที่ต้องเปลี่ยน");
             return;
           }
@@ -343,15 +314,22 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
           setWageDialogError("ข้อมูลเปลี่ยนระหว่างยืนยัน ระบบโหลด Preview ล่าสุดแล้ว กรุณาตรวจยอดอีกครั้ง");
           return;
         }
-        throw new Error(json?.error || "แก้ไขค่าแรงรายวันไม่สำเร็จ");
+        throw new Error(json?.error || "แก้ไขค่าแรงไม่สำเร็จ");
+      }
+      const wage = parseDailyWageInput(wageText);
+      if (json?.success !== true || wage === null
+        || !isWageRecalculationResult(json.result, userId, wage, monthly, preview.digest)) {
+        await refreshPayrollBoundary();
+        throw new Error("ยังยืนยันผลการแก้ค่าแรงไม่ได้ กรุณาตรวจข้อมูลล่าสุด");
       }
       setWageChangeError(null);
       setWageDialogOpen(false);
       await refreshPayrollBoundary();
-      toast.success("แก้ค่าแรงและคำนวณยอดหักใหม่แล้ว");
+      if (json.result.noOp) toast.info("ข้อมูลล่าสุดมีค่าแรงตามที่ระบุแล้ว ไม่มีข้อมูลที่ต้องเปลี่ยน");
+      else toast.success("แก้ค่าแรงและคำนวณยอดหักใหม่แล้ว");
     } catch (error) {
       console.error("Failed to commit daily wage:", error);
-      setWageDialogError(error instanceof Error ? error.message : "แก้ไขค่าแรงรายวันไม่สำเร็จ");
+      setWageDialogError(error instanceof Error ? error.message : "แก้ไขค่าแรงไม่สำเร็จ");
     } finally {
       wageSubmitRef.current = false;
       setWageCommitBusy(false);
@@ -374,12 +352,12 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
     if (right.id === profile.id) return 1;
     return 0;
   });
-  const pendingUserIds = new Set([profile.id, ...users.filter((user: any) => hasEmployeeWork(
-    user, data?.pendingTransactions, data?.pendingSlips,
-  )).map((user: any) => user.id)]);
+  const pendingUserIds = new Set([profile.id]);
+  for (const [id, counts] of workByUser) {
+    if (counts.total > 0) pendingUserIds.add(id);
+  }
   const branchUsers = filterTimeTrackingEmployees(users, pendingUserIds, "", "all", employeeBranchFilter);
-  const branchUserIds = new Set(branchUsers.map((user: any) => user.id as string));
-  const branchPendingCount = countWorkItemsForUsers(data?.pendingTransactions, data?.pendingSlips, users, branchUserIds);
+  const branchPendingCount = branchUsers.reduce((sum, user) => sum + workByUser.get(user.id)!.total, 0);
   const activeEmployeeFilter = resolveEmployeeFilter(employeeFilter, branchPendingCount > 0);
   const filteredUsers = filterTimeTrackingEmployees(
     users,
@@ -430,18 +408,17 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
          visibleUsers={visibleUsers}
          profileId={profile.id}
          online={online}
-         canConfigure={canConfigure}
+         canConfigure={canManageCompensation}
          canManage={canManage}
          wagePreviewingUserId={wagePreviewingUserId}
          wageChangeError={wageChangeError}
-         pendingTransactions={data?.pendingTransactions}
-         pendingSlips={data?.pendingSlips}
+         workByUser={workByUser}
          filteredUserCount={filteredUsers.length}
          currentEmployeePage={currentEmployeePage}
          onOpenDashboard={setViewDashboardUserId}
          onEditWage={(user, trigger) => {
            wageEditTriggerRef.current = trigger;
-           void editWage(user.id, user.name, user.daily_wage || 0);
+           setEditor({ userId: user.id, employeeName: user.name, monthly: user.monthly_wage != null, amount: user.monthly_wage ?? user.daily_wage ?? 0 });
          }}
          onOpenPayroll={openPayroll}
        />
@@ -450,12 +427,15 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
         profile={profile}
         online={online}
         dashboardUser={dashboardUser}
+        decisionBlock={decisionBlock}
         viewDashboardUserId={viewDashboardUserId}
         setViewDashboardUserId={setViewDashboardUserId}
         expenseLocations={expenseLocations}
         canManage={canManage}
-        canDecide={canDecide}
+        paymentReadError={loadError}
+        canDecide={canDecide && !loadError}
         canConfigure={canConfigure}
+        canManageCompensation={canManageCompensation}
         setPendingExpenseApproval={setPendingExpenseApproval}
         handleApprove={handleApprove}
         submitApproval={submitApproval}
@@ -464,11 +444,8 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
         closeAuditLogs={closeAuditLogs}
         payrollUser={users.find((user: any) => user.id === payrollUserId)}
         setPayrollUser={setPayrollUserId}
-        setPendingPaymentChange={setPendingPaymentChange}
         pendingExpenseApproval={pendingExpenseApproval}
-        pendingPaymentChange={pendingPaymentChange}
-        submitPaymentChange={submitPaymentChange}
-        pendingWageChange={pendingWageChange}
+        pendingWageChange={canManageCompensation ? pendingWageChange : null}
         wageDialogOpen={wageDialogOpen}
         wageCommitBusy={wageCommitBusy}
         wageDialogError={wageDialogError}
@@ -478,6 +455,8 @@ export function ManagerWorkspace({ profile, online, locations, selectedLocationI
         setWageDialogError={setWageDialogError}
         wageEditTriggerRef={wageEditTriggerRef}
       />
+      {editor && canManageCompensation && <WageInput employee={editor} online={online}
+        onClose={() => setEditor(null)} onPreview={editWage} />}
       {inputDialog}
       </div>
     </div>

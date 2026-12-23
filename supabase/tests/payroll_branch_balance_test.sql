@@ -120,7 +120,9 @@ select extensions.is((select system_balance from public.cash_count_sessions
 select public.cancel_cash_count_session((select id from public.cash_count_sessions
   where location_id = '81000000-0000-4000-8000-000000000001' and status = 'active'));
 
-select public.delete_time_tracking_source_permanently('payroll_slip', '84000000-0000-4000-8000-000000000001');
+select public.delete_time_tracking_payroll_slip_checked(id,jsonb_build_object(
+  'month',month,'status',status,'net_pay',net_pay,'payment_revision',payment_revision,'expense_location_id',expense_location_id))
+from public.payroll_slips where id='84000000-0000-4000-8000-000000000001';
 select * from pg_temp.check_balance(0, 0, 'deleted source restores branch balance and cost');
 select extensions.is((select system_balance from public.cash_count_sessions
   where location_id = '81000000-0000-4000-8000-000000000001'),
@@ -134,8 +136,10 @@ select public.change_time_tracking_payment('transaction',
   (select id from public.financial_transactions where description = 'balance split withdrawal'),
   '{"channel":"branch_and_transfer","expenseLocationId":"81000000-0000-4000-8000-000000000001","transferAmount":"15000","expectedSourceAmount":15000}', null);
 select * from pg_temp.check_balance(0, 15000, 'withdrawal full transfer');
-select public.delete_time_tracking_source_permanently('transaction',
-  (select id from public.financial_transactions where description = 'balance split withdrawal'));
+select public.delete_time_tracking_transaction_checked(id,jsonb_build_object(
+  'type',type,'amount',amount,'status',status,'payment_revision',payment_revision,'expense_location_id',expense_location_id,
+  'latestTarget',amount,'latestApprovedAdjustmentId',null,'pendingAdjustmentId',null))
+from public.financial_transactions where description = 'balance split withdrawal';
 select * from pg_temp.check_balance(0, 0, 'withdrawal deletion');
 
 -- A real purchase denominator proves the expense ratio uses full operating

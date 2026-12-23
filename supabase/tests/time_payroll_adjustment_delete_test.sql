@@ -15,14 +15,49 @@ insert into public.report_batches(id,report_no,report_date,sequence_no,location_
 insert into public.report_items(report_id,location_id,entity_type,entity_id,eligibility_at)
  values('a7310000-0000-4000-8000-000000000005','a7310000-0000-4000-8000-000000000001','financial_transaction','a7310000-0000-4000-8000-000000000004',now()-interval '1 day');
 select set_config('request.jwt.claim.sub','a7310000-0000-4000-8000-000000000002',true);
-select extensions.lives_ok($$select public.request_time_tracking_withdrawal_adjustment('a7310000-0000-4000-8000-000000000004',1500,null,'outside increase')$$,'outside increase approves without a branch');
+select extensions.throws_ok($$select public.request_time_tracking_withdrawal_adjustment_checked(
+  'a7310000-0000-4000-8000-000000000004',600,null,null,500)$$,
+  'P0001','ADJUSTMENT_STALE','a manager cannot turn an intended increase into a refund');
+select set_config('request.jwt.claim.sub','a7310000-0000-4000-8000-000000000003',true);
+select extensions.throws_ok($$select public.request_time_tracking_withdrawal_adjustment_checked(
+  'a7310000-0000-4000-8000-000000000004',600,null,null,500)$$,
+  'P0001','ADJUSTMENT_STALE','a stale employee request cannot leave a pending adjustment');
+select extensions.is((select count(*)::int from public.financial_transactions
+  where parent_debt_id='a7310000-0000-4000-8000-000000000004' and type='ADJUSTMENT'),0,
+  'both stale adjustments rolled back');
+select extensions.lives_ok($$select public.withdraw_time_tracking_withdrawal_adjustment(
+  (public.request_time_tracking_withdrawal_adjustment_checked(
+  'a7310000-0000-4000-8000-000000000004',600,null,null,1000)->>'id')::uuid)$$,
+  'the employee can request against the correct base and withdraw');
+select set_config('request.jwt.claim.sub','a7310000-0000-4000-8000-000000000002',true);
+select extensions.throws_ok($$select public.request_time_tracking_withdrawal_adjustment(
+  'a7310000-0000-4000-8000-000000000004',1500,null,repeat('x',500)||'Z')$$,
+  'P0001','ADJUSTMENT_NOTE_TOO_LONG','reject overlong reasons before approval');
+select extensions.lives_ok($$select public.request_time_tracking_withdrawal_adjustment('a7310000-0000-4000-8000-000000000004',1500,null,repeat('x',499)||chr(128578))$$,'outside increase approves without a branch');
+select extensions.is((select admin_comment from public.financial_transactions
+  where parent_debt_id='a7310000-0000-4000-8000-000000000004' and type='ADJUSTMENT'),repeat('x',499)||chr(128578),
+  'preserve the complete final Unicode character');
 select extensions.is(private.latest_withdrawal_target('a7310000-0000-4000-8000-000000000004'),1500::numeric,'outside increase changes effective target');
 select extensions.is((select count(*)::int from public.dashboard_money_events where source_type='withdrawal_adjustment' and source_id in (select id from public.financial_transactions where profile_id='a7310000-0000-4000-8000-000000000003')),0,'outside adjustment creates no branch event');
 update public.financial_transactions set approved_at=now()-interval '1 hour' where profile_id='a7310000-0000-4000-8000-000000000003' and type='ADJUSTMENT';
-select extensions.lives_ok($$select public.request_time_tracking_withdrawal_adjustment('a7310000-0000-4000-8000-000000000004',0,null,'outside zero')$$,'outside decrease to zero approves');
+select extensions.lives_ok($$select public.request_time_tracking_withdrawal_adjustment_checked('a7310000-0000-4000-8000-000000000004',0,null,'outside zero',1500)$$,'outside decrease to zero approves against the adjusted base');
 create temporary table adj_ids as select id,amount from public.financial_transactions where profile_id='a7310000-0000-4000-8000-000000000003' and type='ADJUSTMENT';
+create temporary table confirm_zero as
+select id, jsonb_build_object('type',type,'amount',amount,'status',status,
+ 'payment_revision',payment_revision,'expense_location_id',expense_location_id,
+ 'latestTarget',0,'latestApprovedAdjustmentId',(select id from adj_ids where amount=0),'pendingAdjustmentId',null) expected
+from public.financial_transactions where id='a7310000-0000-4000-8000-000000000004';
+select extensions.throws_ok(format('select public.delete_time_tracking_transaction_checked(%L,%L::jsonb)',id,expected || patch),
+ 'P0001','PAYROLL_TRANSACTION_STALE','do not delete an adjusted withdrawal after a change to ' || patch::text)
+from confirm_zero cross join (values ('{"latestTarget":1000}'::jsonb),
+ ('{"latestApprovedAdjustmentId":"a7310000-0000-4000-8000-000000000088"}'),
+ ('{"pendingAdjustmentId":"a7310000-0000-4000-8000-000000000089"}')) patches(patch);
+select extensions.throws_like(format('select public.delete_time_tracking_transaction_checked(%L,%L::jsonb)',id,expected),
+ 'REPORT_LOCKED:%','a matching zero still respects the report lock') from confirm_zero;
 select extensions.throws_like(format('select public.delete_time_tracking_source_permanently(''transaction'',%L)',id),'ADJUSTMENT_NOT_LATEST%','cannot delete an earlier adjustment') from adj_ids where amount=1500;
 select extensions.lives_ok(format('select public.delete_time_tracking_source_permanently(''transaction'',%L)',id),'delete latest zero adjustment') from adj_ids where amount=0;
+select extensions.throws_ok(format('select public.delete_time_tracking_transaction_checked(%L,%L::jsonb)',id,expected),
+ 'P0001','PAYROLL_TRANSACTION_STALE','reversing a zero adjustment invalidates the original confirmation') from confirm_zero;
 select extensions.is(private.latest_withdrawal_target('a7310000-0000-4000-8000-000000000004'),1500::numeric,'deleting zero restores the previous target');
 select extensions.is((select remaining_amount from public.financial_transactions where id='a7310000-0000-4000-8000-000000000004'),1500::numeric,'deleting zero seeds remaining even without open deduction rows');
 select extensions.is((select public.get_withdrawal_adjustment_summaries('a7310000-0000-4000-8000-000000000003')->0->>'latestApprovedAdjustmentId'),(select id::text from adj_ids where amount=1500),'summary moves latest ID backward');
@@ -31,6 +66,9 @@ select set_config('request.jwt.claim.sub','a7310000-0000-4000-8000-000000000003'
 select extensions.throws_like(format('select public.delete_time_tracking_source_permanently(''transaction'',%L)',id),'Forbidden','employee cannot delete an approved adjustment') from adj_ids where amount=1500;
 select public.request_time_tracking_withdrawal_adjustment('a7310000-0000-4000-8000-000000000004',1200,null,'pending');
 select set_config('request.jwt.claim.sub','a7310000-0000-4000-8000-000000000002',true);
+select extensions.throws_ok($$select public.decide_time_tracking_withdrawal_adjustment(id,'REJECTED',null,repeat('x',501))
+  from public.financial_transactions where parent_debt_id='a7310000-0000-4000-8000-000000000004'
+  and type='ADJUSTMENT' and status='PENDING'$$,'P0001','ADJUSTMENT_NOTE_TOO_LONG','long decision leaves the request pending');
 select extensions.throws_like(format('select public.delete_time_tracking_source_permanently(''transaction'',%L)',id),'ADJUSTMENT_PENDING_EXISTS%','pending request blocks deleting its base') from adj_ids where amount=1500;
 select public.decide_time_tracking_withdrawal_adjustment(id,'REJECTED',null,null) from public.financial_transactions where parent_debt_id='a7310000-0000-4000-8000-000000000004' and type='ADJUSTMENT' and status='PENDING';
 select extensions.lives_ok(format('select public.delete_time_tracking_source_permanently(''transaction'',%L)',id),'delete last approved adjustment despite the original report') from adj_ids where amount=1500;

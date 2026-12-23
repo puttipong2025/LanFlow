@@ -1,4 +1,4 @@
-import { formatCurrency } from "@/lib/format";
+import { formatPayrollBalance } from "@/lib/time-tracking/format";
 import { TIME_TRACKING_OFFLINE_MESSAGE } from "../policy";
 
 export function EmployeeFinancialSummary({ data, managed, canManageTime, online, onOpenDebt }: {
@@ -16,8 +16,8 @@ export function EmployeeFinancialSummary({ data, managed, canManageTime, online,
         <div className="bg-white p-4 rounded-xl border border-black/10 shadow-sm flex flex-col justify-between overflow-x-auto">
           <div>
             <h3 className="font-semibold text-ink/70">ยอดเงินคงเหลือ</h3>
-            <p className={`text-2xl font-bold mt-2 ${data?.wageInfo?.remainingBalance < 0 ? 'text-clay' : 'text-leaf'}`}>
-              {formatCurrency(data?.wageInfo?.remainingBalance || 0)}
+            <p className="text-2xl font-bold mt-2 text-leaf">
+              {formatPayrollBalance(data?.wageInfo?.remainingBalance ?? 0)}
             </p>
             <p className="text-xs text-ink/50 mt-1">
               (จำนวนวันทำงาน {data?.wageInfo?.totalDays?.toFixed(2) || 0} วัน)
@@ -28,7 +28,7 @@ export function EmployeeFinancialSummary({ data, managed, canManageTime, online,
             <div>
               <h3 className="text-sm font-semibold text-ink/70">ยอดหนี้สินค้างชำระ</h3>
               <p className="text-lg font-bold text-clay mt-1">
-                {formatCurrency(data?.wageInfo?.totalDebt || 0)}
+                {formatPayrollBalance(data?.wageInfo?.totalDebt ?? 0)}
               </p>
             </div>
 

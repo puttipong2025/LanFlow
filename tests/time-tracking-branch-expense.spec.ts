@@ -1,4 +1,5 @@
 import { expect, request as playwrightRequest, test } from "@playwright/test";
+import { confirmedTransaction } from "./helpers/confirmed-payroll-transaction";
 import { createClient } from "@supabase/supabase-js";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "http://127.0.0.1:54321";
@@ -155,7 +156,7 @@ test.describe("Time Tracking branch expense @time-tracking", () => {
 
       const deleted = await request.post("/api/lanflow/time-tracking/admin", { data: {
         action: "DELETE_TRANSACTION",
-        payload: { transaction_id: sourceId },
+        payload: await confirmedTransaction(service, sourceId),
       } });
       expect(deleted.ok()).toBeTruthy();
 
@@ -188,7 +189,7 @@ test.describe("Time Tracking branch expense @time-tracking", () => {
       const service = serviceClient();
       const approvedSlip = await service
         .from("payroll_slips")
-        .select("status, expense_location_id")
+        .select("status, expense_location_id, month, net_pay, payment_revision")
         .eq("id", slip.id)
         .single();
       expect(approvedSlip.error).toBeNull();
@@ -199,7 +200,7 @@ test.describe("Time Tracking branch expense @time-tracking", () => {
 
       const deleted = await request.post("/api/lanflow/time-tracking/admin", { data: {
         action: "DELETE_PAYROLL_SLIP",
-        payload: { slip_id: slip.id },
+        payload: { slip_id: slip.id, expected: approvedSlip.data },
       } });
       expect(deleted.ok()).toBeTruthy();
     } finally {
@@ -447,7 +448,7 @@ test.describe("Time Tracking permission matrix @time-tracking", () => {
 
       const deleted = await managerRequest.post("/api/lanflow/time-tracking/admin", { data: {
         action: "DELETE_TRANSACTION",
-        payload: { transaction_id: sourceId },
+        payload: await confirmedTransaction(service, sourceId),
       } });
       expect(deleted.ok()).toBeTruthy();
     } finally {

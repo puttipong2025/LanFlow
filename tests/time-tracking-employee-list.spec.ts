@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  countWorkItemsForUsers,
+  indexEmployeeWork,
   filterTimeTrackingEmployees,
   resolveEmployeeFilter,
 } from "../src/components/time-tracking/employee-list";
@@ -34,7 +34,22 @@ test.describe("Time Tracking employee list", () => {
       { id: "c", missing_payroll_months: [] },
     ];
 
-    expect(countWorkItemsForUsers(pendingTransactions, pendingSlips, workUsers, new Set(["a"]))).toBe(5);
-    expect(countWorkItemsForUsers(pendingTransactions, pendingSlips, workUsers, new Set(["a", "b", "c"]))).toBe(8);
+    const work = indexEmployeeWork(workUsers, pendingTransactions, pendingSlips);
+    expect(work.get("a")).toEqual({ transactions: 2, slips: 1, missing: 2, total: 5 });
+    const branch = filterTimeTrackingEmployees(users, new Set(), "", "all", "north");
+    expect(branch.reduce((sum, user) => sum + work.get(user.id)!.total, 0)).toBe(5);
+    expect(users.reduce((sum, user) => sum + work.get(user.id)!.total, 0)).toBe(8);
+  });
+
+  test("reads each pending row once and ignores profiles outside the directory", () => {
+    let reads = 0;
+    const staff = Array.from({ length: 1000 }, (_, i) => ({ id: String(i) }));
+    const rows = staff.map(user => ({ get profile_id() { reads++; return user.id; } }));
+    const work = indexEmployeeWork(staff, rows, [...rows, { profile_id: "other" }]);
+    expect(reads).toBe(2000);
+    expect(work.size).toBe(staff.length);
+    expect(work.get("999")?.total).toBe(2);
+    expect(work.has("other")).toBe(false);
+    expect(indexEmployeeWork(users).get("a")?.total).toBe(0);
   });
 });

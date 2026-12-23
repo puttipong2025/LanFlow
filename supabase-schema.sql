@@ -21689,149 +21689,206 @@ CREATE OR REPLACE FUNCTION "public"."delete_rubber_weight_alert_group"("p_group_
 ALTER FUNCTION "public"."delete_rubber_weight_alert_group"("p_group_id" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."delete_time_tracking_payroll_slip_checked"("p_slip_id" "uuid", "p_expected" "jsonb") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare
+  v_profile_id uuid;
+  v_blocked_month text;
+  v_slip public.payroll_slips%rowtype;
+begin
+  if auth.uid() is null or not private.is_active_user() then
+    raise exception 'Authentication required';
+  end if;
+  select profile_id into v_profile_id from public.payroll_slips where id = p_slip_id;
+  if not found then raise exception 'PAYROLL_SLIP_STALE'; end if;
+  if not private.can_manage_time_payroll_profile(v_profile_id) then raise exception 'Forbidden'; end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('time-tracking:' || v_profile_id::text, 0));
+  select * into v_slip from public.payroll_slips
+    where id = p_slip_id and profile_id = v_profile_id for update;
+  if not found then raise exception 'PAYROLL_SLIP_STALE'; end if;
+  if not private.can_manage_time_payroll_profile(v_profile_id) then raise exception 'Forbidden'; end if;
+  if v_slip.cancelled_at is not null or p_expected is distinct from jsonb_build_object(
+    'month', v_slip.month, 'status', v_slip.status, 'net_pay', v_slip.net_pay,
+    'payment_revision', v_slip.payment_revision, 'expense_location_id', v_slip.expense_location_id
+  ) then raise exception 'PAYROLL_SLIP_STALE'; end if;
+
+  if v_slip.status = 'APPROVED'
+    and not private.is_global_time_payroll_manager()
+    and v_slip.expense_location_id is not null
+    and not private.can_assign_time_tracking_expense_location(v_slip.expense_location_id)
+  then raise exception 'Existing expense location access denied'; end if;
+
+  select min(newer.month) into v_blocked_month
+  from public.payroll_slips newer
+  where newer.profile_id = v_slip.profile_id and newer.month > v_slip.month;
+  if v_blocked_month is not null then
+    raise exception 'DELETE_NEWER_SLIP_FIRST:%', v_blocked_month;
+  end if;
+
+  delete from public.time_tracking_audit_logs
+  where target_table = 'payroll_slips' and record_id = v_slip.id;
+
+  perform set_config('app.time_tracking_permanent_delete_rpc', 'true', true);
+  perform private.lock_report_locations(array[v_slip.expense_location_id]);
+  perform private.delete_time_payroll_transfer_for_source('payroll_slip', v_slip.id);
+  delete from public.payroll_slips where id = v_slip.id;
+  if v_slip.status in ('PENDING','APPROVED') then
+    perform private.rebuild_open_time_payroll_deductions(v_slip.profile_id,auth.uid(),'reopen');
+  end if;
+  return jsonb_build_object('status', 'deleted', 'sourceType', 'payroll_slip', 'sourceId', v_slip.id);
+end;
+$$;
+
+
+ALTER FUNCTION "public"."delete_time_tracking_payroll_slip_checked"("p_slip_id" "uuid", "p_expected" "jsonb") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 declare
   v_actor_id uuid := auth.uid();
+begin
+  if v_actor_id is null or not private.is_active_user() then
+    raise exception 'Authentication required';
+  end if;
+  if p_source_type is distinct from 'transaction' then
+    raise exception 'Invalid deletion source';
+  end if;
+
+  if exists(
+    select 1 from public.financial_transactions where id=p_source_id and type='ADJUSTMENT'
+  ) then return private.delete_withdrawal_adjustment(p_source_id); end if;
+
+  raise exception 'Transaction not found';
+end;
+$$;
+
+
+ALTER FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."delete_time_tracking_transaction_checked"("p_transaction_id" "uuid", "p_expected" "jsonb") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+declare
+  v_actor_id uuid := auth.uid();
+  v_profile_id uuid;
   v_tx public.financial_transactions%rowtype;
-  v_slip public.payroll_slips%rowtype;
+  v_confirmed jsonb;
+  v_latest_id uuid;
+  v_target numeric;
+  v_pending_id uuid;
   v_blocked_month text;
 begin
   if v_actor_id is null or not private.is_active_user() then
     raise exception 'Authentication required';
   end if;
-  if p_source_type not in ('transaction', 'payroll_slip') then
-    raise exception 'Invalid deletion source';
+  select profile_id into v_profile_id
+  from public.financial_transactions
+  where id = p_transaction_id and type in ('DEBT', 'WITHDRAWAL');
+  if not found then
+    raise exception 'Transaction not found';
   end if;
 
-  if p_source_type = 'transaction' and exists(
-    select 1 from public.financial_transactions where id=p_source_id and type='ADJUSTMENT'
-  ) then return private.delete_withdrawal_adjustment(p_source_id); end if;
+  perform pg_advisory_xact_lock(hashtextextended('time-tracking:' || v_profile_id::text, 0));
+  select * into v_tx
+  from public.financial_transactions
+  where id = p_transaction_id and profile_id = v_profile_id
+  for update;
+  if not found or v_tx.type not in ('DEBT', 'WITHDRAWAL') then
+    raise exception 'Transaction not found';
+  end if;
+  if not (
+    v_tx.status = 'PENDING'
+    and v_tx.type = 'WITHDRAWAL'
+    and v_tx.profile_id = v_actor_id
+  ) and not private.can_manage_time_payroll_profile(v_tx.profile_id) then
+    raise exception 'Forbidden';
+  end if;
 
-  if p_source_type = 'transaction' then
-    select * into v_tx
+  if v_tx.status = 'APPROVED'
+    and not private.is_global_time_payroll_manager()
+    and v_tx.expense_location_id is not null
+    and not private.can_assign_time_tracking_expense_location(v_tx.expense_location_id)
+  then raise exception 'Existing expense location access denied'; end if;
+
+  v_confirmed := jsonb_build_object(
+    'type', v_tx.type, 'status', v_tx.status, 'amount', v_tx.amount,
+    'payment_revision', v_tx.payment_revision, 'expense_location_id', v_tx.expense_location_id
+  );
+  if v_tx.type = 'WITHDRAWAL' and v_tx.status = 'APPROVED' then
+    -- Match get_withdrawal_adjustment_summaries, scoped to the locked withdrawal.
+    select id, amount into v_latest_id, v_target
     from public.financial_transactions
-    where id = p_source_id;
-    if not found or v_tx.type not in ('DEBT', 'WITHDRAWAL') then
-      raise exception 'Transaction not found';
-    end if;
+    where parent_debt_id = v_tx.id and type = 'ADJUSTMENT'
+      and status = 'APPROVED' and cancelled_at is null
+    order by approved_at desc nulls last, created_at desc, id desc limit 1;
 
-    perform pg_advisory_xact_lock(hashtextextended('time-tracking:' || v_tx.profile_id::text, 0));
-    select * into v_tx
+    select id into v_pending_id
     from public.financial_transactions
-    where id = p_source_id
-    for update;
-    if not found or v_tx.type not in ('DEBT', 'WITHDRAWAL') then
-      raise exception 'Transaction not found';
-    end if;
-    if not (
-      v_tx.status = 'PENDING'
-      and v_tx.type = 'WITHDRAWAL'
-      and v_tx.profile_id = v_actor_id
-    ) and not private.can_manage_time_payroll_profile(v_tx.profile_id) then
-      raise exception 'Forbidden';
-    end if;
+    where parent_debt_id = v_tx.id and type = 'ADJUSTMENT'
+      and status = 'PENDING' and cancelled_at is null
+    order by created_at desc, id desc limit 1;
 
-    if v_tx.status = 'APPROVED'
-      and not private.is_global_time_payroll_manager()
-      and v_tx.expense_location_id is not null
-      and not private.can_assign_time_tracking_expense_location(v_tx.expense_location_id)
-    then raise exception 'Existing expense location access denied'; end if;
+    v_confirmed := v_confirmed || jsonb_build_object(
+      'latestTarget', coalesce(v_target, v_tx.amount),
+      'latestApprovedAdjustmentId', v_latest_id, 'pendingAdjustmentId', v_pending_id
+    );
+  end if;
+  if v_tx.cancelled_at is not null or p_expected is distinct from v_confirmed then
+    raise exception 'PAYROLL_TRANSACTION_STALE';
+  end if;
 
-    select ps.month into v_blocked_month
-    from public.payroll_slips ps
-    where ps.profile_id = v_tx.profile_id
-      and (
-        ps.month = to_char(v_tx.effective_date, 'YYYY-MM')
-        or exists (
-          select 1
-          from public.financial_transactions child
-          where child.parent_debt_id = v_tx.id
-            and child.applied_month is not null
-            and ps.month = to_char(child.applied_month, 'YYYY-MM')
-        )
+  select ps.month into v_blocked_month
+  from public.payroll_slips ps
+  where ps.profile_id = v_tx.profile_id
+    and (
+      ps.month = to_char(v_tx.effective_date, 'YYYY-MM')
+      or exists (
+        select 1
+        from public.financial_transactions child
+        where child.parent_debt_id = v_tx.id
+          and child.applied_month is not null
+          and ps.month = to_char(child.applied_month, 'YYYY-MM')
       )
-    order by ps.month
-    limit 1;
-    if v_blocked_month is not null then
-      raise exception 'MONTH_CLOSED:%', v_blocked_month;
-    end if;
-
-    delete from public.time_tracking_audit_logs
-    where target_table = 'financial_transactions'
-      and (
-        record_id = v_tx.id
-        or record_id in (
-          select id from public.financial_transactions where parent_debt_id = v_tx.id
-        )
-      );
-
-    perform set_config('app.time_tracking_permanent_delete_rpc', 'true', true);
-    delete from public.financial_transactions where parent_debt_id = v_tx.id;
-    perform private.lock_report_locations(array[v_tx.expense_location_id]);
-    perform private.delete_time_payroll_transfer_for_source('transaction', v_tx.id);
-    delete from public.financial_transactions where id = v_tx.id;
-  else
-    select * into v_slip
-    from public.payroll_slips
-    where id = p_source_id;
-    if not found then
-      raise exception 'Payroll slip not found';
-    end if;
-
-    perform pg_advisory_xact_lock(hashtextextended('time-tracking:' || v_slip.profile_id::text, 0));
-    select * into v_slip
-    from public.payroll_slips
-    where id = p_source_id
-    for update;
-    if not found then
-      raise exception 'Payroll slip not found';
-    end if;
-    if not private.can_manage_time_payroll_profile(v_slip.profile_id) then
-      raise exception 'Forbidden';
-    end if;
-
-    if v_slip.status = 'APPROVED'
-      and not private.is_global_time_payroll_manager()
-      and v_slip.expense_location_id is not null
-      and not private.can_assign_time_tracking_expense_location(v_slip.expense_location_id)
-    then raise exception 'Existing expense location access denied'; end if;
-
-    if exists (
-      select 1
-      from public.payroll_slips newer
-      where newer.profile_id = v_slip.profile_id and newer.month > v_slip.month
-    ) then
-      select min(newer.month) into v_blocked_month
-      from public.payroll_slips newer
-      where newer.profile_id = v_slip.profile_id and newer.month > v_slip.month;
-      raise exception 'DELETE_NEWER_SLIP_FIRST:%', v_blocked_month;
-    end if;
-
-    delete from public.time_tracking_audit_logs
-    where target_table = 'payroll_slips' and record_id = v_slip.id;
-
-    perform set_config('app.time_tracking_permanent_delete_rpc', 'true', true);
-    perform private.lock_report_locations(array[v_slip.expense_location_id]);
-    perform private.delete_time_payroll_transfer_for_source('payroll_slip', v_slip.id);
-    delete from public.payroll_slips where id = v_slip.id;
-    if v_slip.status in ('PENDING','APPROVED') and v_slip.cancelled_at is null then
-      perform private.rebuild_open_time_payroll_deductions(v_slip.profile_id,v_actor_id,'reopen');
-    end if;
+    )
+  order by ps.month
+  limit 1;
+  if v_blocked_month is not null then
+    raise exception 'MONTH_CLOSED:%', v_blocked_month;
   end if;
+
+  delete from public.time_tracking_audit_logs
+  where target_table = 'financial_transactions'
+    and (
+      record_id = v_tx.id
+      or record_id in (
+        select id from public.financial_transactions where parent_debt_id = v_tx.id
+      )
+    );
+
+  perform set_config('app.time_tracking_permanent_delete_rpc', 'true', true);
+  delete from public.financial_transactions where parent_debt_id = v_tx.id;
+  perform private.lock_report_locations(array[v_tx.expense_location_id]);
+  perform private.delete_time_payroll_transfer_for_source('transaction', v_tx.id);
+  delete from public.financial_transactions where id = v_tx.id;
 
   return jsonb_build_object(
     'status', 'deleted',
-    'sourceType', p_source_type,
-    'sourceId', p_source_id
+    'sourceType', 'transaction',
+    'sourceId', p_transaction_id
   );
 end
 $$;
 
 
-ALTER FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") OWNER TO "postgres";
+ALTER FUNCTION "public"."delete_time_tracking_transaction_checked"("p_transaction_id" "uuid", "p_expected" "jsonb") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."deliver_sms_challenge"("p_id" "uuid") RETURNS "void"
@@ -30241,6 +30298,33 @@ $$;
 
 
 ALTER FUNCTION "public"."request_time_tracking_withdrawal_adjustment"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."request_time_tracking_withdrawal_adjustment_checked"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text", "p_expected_base_amount" numeric) RETURNS "jsonb"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+declare
+  v_result jsonb;
+  v_base numeric;
+begin
+  if p_expected_base_amount is null then raise exception 'ADJUSTMENT_STALE'; end if;
+  -- The existing RPC locks payroll and returns the base used for this exact
+  -- adjustment. Raising here rolls back its approval, payment and audit too.
+  v_result := public.request_time_tracking_withdrawal_adjustment(
+    p_withdrawal_id, p_target_amount, p_expense_location_id, p_reason
+  );
+  v_base := case v_result->>'status'
+    when 'approved' then (v_result #>> '{decision,baseAmount}')::numeric
+    when 'pending' then (v_result->>'baseAmount')::numeric
+  end;
+  if v_base is distinct from p_expected_base_amount then raise exception 'ADJUSTMENT_STALE'; end if;
+  return v_result;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."request_time_tracking_withdrawal_adjustment_checked"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text", "p_expected_base_amount" numeric) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."reserve_sms_challenge"("p_user" "uuid", "p_session" "uuid", "p_id" "uuid", "p_digest" "text") RETURNS "jsonb"
@@ -46412,9 +46496,21 @@ GRANT ALL ON FUNCTION "public"."delete_rubber_weight_alert_group"("p_group_id" "
 
 
 
+REVOKE ALL ON FUNCTION "public"."delete_time_tracking_payroll_slip_checked"("p_slip_id" "uuid", "p_expected" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delete_time_tracking_payroll_slip_checked"("p_slip_id" "uuid", "p_expected" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."delete_time_tracking_payroll_slip_checked"("p_slip_id" "uuid", "p_expected" "jsonb") TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_time_tracking_source_permanently"("p_source_type" "text", "p_source_id" "uuid") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."delete_time_tracking_transaction_checked"("p_transaction_id" "uuid", "p_expected" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delete_time_tracking_transaction_checked"("p_transaction_id" "uuid", "p_expected" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."delete_time_tracking_transaction_checked"("p_transaction_id" "uuid", "p_expected" "jsonb") TO "service_role";
 
 
 
@@ -47422,6 +47518,12 @@ GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal"("p_amount" num
 REVOKE ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment_checked"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text", "p_expected_base_amount" numeric) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment_checked"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text", "p_expected_base_amount" numeric) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."request_time_tracking_withdrawal_adjustment_checked"("p_withdrawal_id" "uuid", "p_target_amount" numeric, "p_expense_location_id" "uuid", "p_reason" "text", "p_expected_base_amount" numeric) TO "service_role";
 
 
 

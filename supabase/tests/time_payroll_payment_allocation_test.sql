@@ -65,19 +65,13 @@ select extensions.ok(
   'payment allocation changes share the report branch serialization lock'
 );
 select extensions.ok(
-  position(
-    'private.lock_report_locations' in
-    pg_get_functiondef('public.delete_time_tracking_source_permanently(text,uuid)'::regprocedure)
-  ) > 0
-  and position(
-    'private.lock_report_locations' in
-    pg_get_functiondef('public.delete_time_tracking_source_permanently(text,uuid)'::regprocedure)
-  ) < position(
-    'private.delete_time_payroll_transfer_for_source' in
-    pg_get_functiondef('public.delete_time_tracking_source_permanently(text,uuid)'::regprocedure)
-  ),
-  'time/payroll source deletion shares the report branch serialization lock'
-);
+  position('private.lock_report_locations' in body) > 0
+  and position('private.lock_report_locations' in body) < position('private.delete_time_payroll_transfer_for_source' in body),
+  source || ' deletion locks report locations before removing transfers'
+) from (values
+  ('transaction',pg_get_functiondef('public.delete_time_tracking_transaction_checked(uuid,jsonb)'::regprocedure)),
+  ('slip',pg_get_functiondef('public.delete_time_tracking_payroll_slip_checked(uuid,jsonb)'::regprocedure))
+) routines(source,body);
 
 reset role;
 insert into public.payroll_slips (
@@ -133,12 +127,12 @@ select extensions.is(
   'rejected payment input leaves the approval state unchanged'
 );
 
-select public.delete_time_tracking_source_permanently(
-  'payroll_slip', '74000000-0000-4000-8000-000000000010'
-);
-select public.delete_time_tracking_source_permanently(
-  'payroll_slip', '74000000-0000-4000-8000-000000000011'
-);
+select public.delete_time_tracking_payroll_slip_checked(id,jsonb_build_object(
+  'month',month,'status',status,'net_pay',net_pay,'payment_revision',payment_revision,'expense_location_id',expense_location_id))
+from public.payroll_slips where id='74000000-0000-4000-8000-000000000010';
+select public.delete_time_tracking_payroll_slip_checked(id,jsonb_build_object(
+  'month',month,'status',status,'net_pay',net_pay,'payment_revision',payment_revision,'expense_location_id',expense_location_id))
+from public.payroll_slips where id='74000000-0000-4000-8000-000000000011';
 
 reset role;
 update public.profiles set daily_wage = 0
@@ -481,9 +475,9 @@ select extensions.throws_like($$
   )
 $$, 'PAYMENT_TRANSFER_HAS_SLIPS%', 'a payment allocation cannot be rewritten after transfer slips exist');
 select extensions.lives_ok($$
-  select public.delete_time_tracking_source_permanently(
-    'payroll_slip', '74000000-0000-4000-8000-000000000001'
-  )
+  select public.delete_time_tracking_payroll_slip_checked(id,jsonb_build_object(
+  'month',month,'status',status,'net_pay',net_pay,'payment_revision',payment_revision,'expense_location_id',expense_location_id))
+from public.payroll_slips where id='74000000-0000-4000-8000-000000000001'
 $$, 'deleting the source removes its owned transfer and slips atomically');
 select extensions.is(
   (select count(*) from public.money_transfers where payroll_slip_id = '74000000-0000-4000-8000-000000000001'),

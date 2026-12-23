@@ -9,6 +9,7 @@ export function rpcConnectionFailure(error: { code?: string }) {
 }
 
 export function rpcErrorStatus(message: string) {
+  if (message.includes("PAYROLL_TRANSACTION_STALE")) return 409;
   if (/ADJUSTMENT_NOT_LATEST|CASH_COUNT_ACTIVE|ADJUSTMENT_NOT_FOUND|Transaction not found/i.test(message)) return 409;
   if (/Authentication required/i.test(message)) return 401;
   if (/Forbidden|access denied/i.test(message)) return 403;
@@ -17,6 +18,7 @@ export function rpcErrorStatus(message: string) {
 }
 
 export function rpcErrorMessage(message: string) {
+  if (message.includes("PAYROLL_TRANSACTION_STALE")) return "ข้อมูลการเบิกหรือหนี้เปลี่ยนแล้ว กรุณาตรวจสอบรายการล่าสุดอีกครั้ง";
   if (/Authentication required/i.test(message)) return "กรุณาเข้าสู่ระบบใหม่ก่อนทำรายการ";
   if (/CASH_COUNT_ACTIVE/i.test(message)) return "สาขากำลังนับเงิน กรุณารอให้บันทึก ยกเลิก หรือหมดเวลาก่อน";
   if (/ADJUSTMENT_NOT_LATEST/i.test(message)) return "ลบได้เฉพาะการปรับยอดล่าสุด กรุณารีเฟรชข้อมูล";
@@ -96,7 +98,7 @@ export function rpcErrorMessage(message: string) {
   if (/PRIMARY_BRANCH_REQUIRED/i.test(message)) return "พนักงานบางคนไม่มีสาขาหลักที่ใช้งานอยู่ กรุณาตั้งค่าสาขาหลักก่อน";
   if (/DESCRIPTION_REQUIRED/i.test(message)) return "กรุณาระบุรายละเอียดหนี้";
   if (/INVALID_WAGE_PRECISION|INVALID_WAGE/i.test(message)) return "ค่าแรงต้องเป็น 0 ขึ้นไปและมีทศนิยมไม่เกิน 4 ตำแหน่ง";
-  if (/INVALID_AMOUNT/i.test(message)) return "จำนวนเงินต้องมากกว่า 0";
+  if (/INVALID_AMOUNT/i.test(message)) return "จำนวนเงินต้องไม่น้อยกว่า 0.01 บาท และมีทศนิยมไม่เกิน 2 ตำแหน่ง";
   if (/INVALID_ADJUSTMENT_TARGET/i.test(message)) return "ยอดเบิกใหม่ต้องเป็น 0 ขึ้นไปและมีทศนิยมไม่เกิน 2 ตำแหน่ง";
   if (/WITHDRAWAL_NOT_REPORT_LOCKED/i.test(message)) return "ปรับยอดได้เฉพาะรายการเบิกที่ถูกล็อกโดยรายงานแล้ว";
   if (/ADJUSTMENT_BRANCH_REQUIRED/i.test(message)) return "กรุณาเลือกสาขาที่จะรับหรือจ่ายผลต่าง";
@@ -104,7 +106,7 @@ export function rpcErrorMessage(message: string) {
   if (/ADJUSTMENT_NO_OP/i.test(message)) return "ยอดเบิกใหม่ต้องต่างจากยอดปัจจุบัน";
   if (/ADJUSTMENT_STALE/i.test(message)) return "ยอดเบิกปัจจุบันเปลี่ยนแล้ว กรุณารีเฟรชและตรวจยอดใหม่";
   const adjustmentFloor = message.match(/ADJUSTMENT_BELOW_CLOSED_FLOOR:([0-9.]+)/i)?.[1];
-  if (adjustmentFloor) return `ยอดเบิกใหม่ต้องไม่น้อยกว่ายอดที่ปิดสลิปแล้ว ${adjustmentFloor} บาท`;
+  if (adjustmentFloor) return `ยอดเบิกใหม่ต้องไม่น้อยกว่า ${adjustmentFloor} บาท ซึ่งหักไว้แล้วจากสลิปที่ปิดหรือเงินพิเศษ`;
   if (/INVALID_ATTENDANCE_SELECTIONS/i.test(message)) return "ข้อมูลข้อยกเว้นวันทำงานไม่ถูกต้อง";
   if (/INVALID_MONTH/i.test(message)) return "เดือนไม่ถูกต้องหรือเป็นเดือนในอนาคต";
   if (/Expense location.*access denied|New expense location access denied/i.test(message)) return "คุณไม่มีสิทธิ์ดูแลสาขาค่าใช้จ่ายที่เลือก";

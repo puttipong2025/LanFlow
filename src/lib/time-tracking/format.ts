@@ -27,3 +27,7 @@ export function formatPayrollMoney(value: number) {
 export function formatPayrollCurrency(value: number) {
   return `฿${formatPayrollMoney(value)}`;
 }
+
+export function formatPayrollBalance(value: number) {
+  return formatPayrollCurrency(value).replace(/\.00$/, "");
+}

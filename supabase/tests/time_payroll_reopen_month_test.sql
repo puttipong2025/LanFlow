@@ -23,7 +23,27 @@ values ('7ef20000-0000-4000-8000-000000000011','7ef10000-0000-4000-8000-00000000
  'DEBT',50,'APPROVED',50,(date_trunc('month',now() at time zone 'Asia/Bangkok')-interval '2 months')::date,
  '7ef10000-0000-4000-8000-000000000011',now());
 select private.apply_time_tracking_deductions('7ef10000-0000-4000-8000-000000000011',date_trunc('month',now() at time zone 'Asia/Bangkok')::date);
-select public.delete_time_tracking_source_permanently('payroll_slip','7ef30000-0000-4000-8000-000000000002');
+select extensions.ok(not has_function_privilege('anon','public.delete_time_tracking_payroll_slip_checked(uuid,jsonb)','EXECUTE'),
+  'anonymous clients cannot call the checked delete');
+create temp table confirmed_slip as
+  select id, jsonb_build_object('month', month, 'status', status, 'net_pay', net_pay,
+    'payment_revision', payment_revision, 'expense_location_id', expense_location_id) as expected
+  from public.payroll_slips where id='7ef30000-0000-4000-8000-000000000002';
+select extensions.throws_ok(format('select public.delete_time_tracking_payroll_slip_checked(%L,%L::jsonb)',id,expected || patch),
+  'P0001','PAYROLL_SLIP_STALE','reject changed or missing slip confirmation ' || coalesce(patch::text,'null'))
+from confirmed_slip cross join (values (null::jsonb), ('{"payment_revision":1}'), ('{"net_pay":1}'),
+  ('{"status":"PENDING"}'), ('{"month":"2000-01"}'), ('{"expense_location_id":"7ef30000-0000-4000-8000-000000000003"}')) p(patch);
+select extensions.is((select count(*) from public.payroll_slips join confirmed_slip using(id)),1::bigint,
+  'stale confirmations leave the payroll month closed');
+select extensions.throws_ok(format('select public.delete_time_tracking_source_permanently(%L,%L)',kind,id),
+  'P0001','Invalid deletion source','legacy delete rejects ' || coalesce(kind,'null'))
+from confirmed_slip cross join (values ('payroll_slip'), (null), ('unknown')) source(kind);
+select extensions.throws_like($$
+  select public.delete_time_tracking_payroll_slip_checked(id,jsonb_build_object(
+    'month',month,'status',status,'net_pay',net_pay,'payment_revision',payment_revision,'expense_location_id',expense_location_id))
+  from public.payroll_slips where id='7ef30000-0000-4000-8000-000000000003'
+$$, 'DELETE_NEWER_SLIP_FIRST:%','a matching confirmation cannot skip a newer month');
+select public.delete_time_tracking_payroll_slip_checked(id,expected) from confirmed_slip;
 select extensions.is((select min(applied_month) from public.financial_transactions where parent_debt_id='7ef20000-0000-4000-8000-000000000011'),
  (date_trunc('month',now() at time zone 'Asia/Bangkok')-interval '2 months')::date,
  'deleting a closed slip immediately reallocates debt to the older available wage');
@@ -44,7 +64,9 @@ select extensions.is((select min(applied_month) from public.financial_transactio
  'rejecting a pending slip also reallocates withdrawals immediately');
 create temp table unchanged_children as select id from public.financial_transactions where parent_debt_id is not null and profile_id='7ef10000-0000-4000-8000-000000000011';
 select public.decide_time_tracking_approval_with_payment('payroll_slip','7ef30000-0000-4000-8000-000000000004','REJECTED',null,null);
-select public.delete_time_tracking_source_permanently('payroll_slip','7ef30000-0000-4000-8000-000000000004');
+select public.delete_time_tracking_payroll_slip_checked(id,jsonb_build_object(
+  'month',month,'status',status,'net_pay',net_pay,'payment_revision',payment_revision,'expense_location_id',expense_location_id))
+from public.payroll_slips where id='7ef30000-0000-4000-8000-000000000004';
 select extensions.is((select count(*) from unchanged_children c join public.financial_transactions f using(id)),(select count(*) from unchanged_children),'repeated rejection and deleting a rejected slip preserve allocation identities');
 
 -- A failure after deleting the slip must roll back that deletion as well.
@@ -63,7 +85,9 @@ begin
 end; $$;
 create trigger test_payroll_settlement_failure before delete on public.financial_transactions
  for each row execute function pg_temp.fail_payroll_settlement();
-select extensions.throws_ok($$select public.delete_time_tracking_source_permanently('payroll_slip','7ef30000-0000-4000-8000-000000000005')$$,
+select extensions.throws_ok($$select public.delete_time_tracking_payroll_slip_checked(id,jsonb_build_object(
+  'month',month,'status',status,'net_pay',net_pay,'payment_revision',payment_revision,'expense_location_id',expense_location_id))
+from public.payroll_slips where id='7ef30000-0000-4000-8000-000000000005'$$,
  'P0001','TEST_SETTLEMENT_FAILURE','settlement failure rejects the entire reopening command');
 select extensions.is((select count(*) from public.payroll_slips where id='7ef30000-0000-4000-8000-000000000005'),1::bigint,'failed settlement leaves the slip closed');
 select extensions.is((select remaining_amount from public.financial_transactions where id='7ef20000-0000-4000-8000-000000000013'),0::numeric,'failed settlement preserves the parent balance');

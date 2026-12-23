@@ -1,11 +1,10 @@
 import type { Dispatch, SetStateAction } from "react";
 import { TablePageSizeSelect, TablePagination } from "@/components/shared/TablePagination";
-import { formatCurrency } from "@/lib/format";
 import type { PayrollPeriodStateDto } from "@/lib/time-tracking/attendance-contract";
-import { formatDailyWageCurrency } from "@/lib/time-tracking/format";
+import { formatDailyWageCurrency, formatPayrollBalance } from "@/lib/time-tracking/format";
 import type { Location } from "@/types";
 import { formatThaiDate, payrollPeriodActionLabel } from "../display";
-import { missingPayrollMonthCount } from "../employee-list";
+import type { EmployeeWork } from "../employee-list";
 import { TIME_TRACKING_OFFLINE_MESSAGE } from "../policy";
 import { cn } from "@/lib/cn";
 
@@ -13,7 +12,7 @@ export function ManagerEmployeeDirectory({
   employeeSearch, setEmployeeSearch, employeeBranchFilter, setEmployeeBranchFilter, setEmployeePage,
   branchOptions, hasUnassignedUsers, activeEmployeeFilter, branchPendingCount, setEmployeeFilter,
   employeePageSize, setEmployeePageSize, visibleUsers, profileId, online, canConfigure, canManage,
-  wagePreviewingUserId, wageChangeError, pendingTransactions, pendingSlips, filteredUserCount,
+  wagePreviewingUserId, wageChangeError, workByUser, filteredUserCount,
   currentEmployeePage, onOpenDashboard, onEditWage, onOpenPayroll,
 }: {
   employeeSearch: string; setEmployeeSearch: Dispatch<SetStateAction<string>>; employeeBranchFilter: string;
@@ -22,13 +21,11 @@ export function ManagerEmployeeDirectory({
   branchPendingCount: number; setEmployeeFilter: Dispatch<SetStateAction<"pending" | "all" | null>>;
   employeePageSize: number; setEmployeePageSize: Dispatch<SetStateAction<number>>; visibleUsers: any[];
   profileId: string; online: boolean; canConfigure: boolean; canManage: boolean; wagePreviewingUserId: string | null;
-  wageChangeError: { userId: string; message: string } | null; pendingTransactions?: Array<{ profile_id: string }>;
-  pendingSlips?: Array<{ profile_id: string }>; filteredUserCount: number; currentEmployeePage: number;
+  wageChangeError: { userId: string; message: string } | null; workByUser: ReadonlyMap<string, EmployeeWork>;
+  filteredUserCount: number; currentEmployeePage: number;
   onOpenDashboard: (id: string) => void; onEditWage: (user: any, trigger: HTMLButtonElement) => void;
   onOpenPayroll: (user: any) => void;
 }) {
-  const pendingCountForUser = (items: Array<{ profile_id: string }> | undefined, userId: string) =>
-    items?.filter((item) => item.profile_id === userId).length || 0;
   return (
     <>
        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -84,7 +81,7 @@ export function ManagerEmployeeDirectory({
             <tr className="border-b border-black/10 text-ink/65">
               <th className="pb-3 font-semibold">จัดการ</th>
               <th className="pb-3 font-semibold">พนักงาน</th>
-              <th className="pb-3 font-semibold">ค่าแรง/วัน</th>
+              <th className="pb-3 font-semibold">ค่าแรง</th>
               <th className="pb-3 font-semibold">สถานะ</th>
               <th className="pb-3 font-semibold">หนี้สิน</th>
             </tr>
@@ -95,9 +92,8 @@ export function ManagerEmployeeDirectory({
                   const periodState = user.period_state as PayrollPeriodStateDto | undefined;
                   const status = periodState?.currentStatus === "ACTIVE" ? 'ACTIVE_PERIOD' : 'INACTIVE_PERIOD';
                const debtRemainingAmount = Number(user.debt_remaining_amount || 0);
-                const dashboardPendingCount = pendingCountForUser(pendingTransactions, user.id);
-                const payrollPendingCount = pendingCountForUser(pendingSlips, user.id);
-                const missingPayrollCount = missingPayrollMonthCount(user);
+                const { transactions: dashboardPendingCount, slips: payrollPendingCount,
+                  missing: missingPayrollCount } = workByUser.get(user.id)!;
                 const payrollWorkCount = payrollPendingCount + missingPayrollCount;
                const overviewAction = canManage
                  ? `จัดการปฏิทินวันทำงานของ ${user.name}`
@@ -138,8 +134,8 @@ export function ManagerEmployeeDirectory({
                             onEditWage(user, event.currentTarget);
                           }}
                           disabled={!online || wagePreviewingUserId !== null}
-                          title={online ? `แก้ไขค่าแรงรายวันของ ${user.name}` : TIME_TRACKING_OFFLINE_MESSAGE}
-                          aria-label={`แก้ไขค่าแรงรายวันของ ${user.name}`}
+                          title={online ? `แก้ไขค่าแรง${user.monthly_wage != null ? "รายเดือน" : "รายวัน"}ของ ${user.name}` : TIME_TRACKING_OFFLINE_MESSAGE}
+                          aria-label={`แก้ไขค่าแรง${user.monthly_wage != null ? "รายเดือน" : "รายวัน"}ของ ${user.name}`}
                           className="focus-ring inline-flex size-10 items-center justify-center rounded-md bg-amber text-lg text-white hover:bg-amber/90 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <span aria-hidden="true">✏️</span>
@@ -166,7 +162,7 @@ export function ManagerEmployeeDirectory({
                      {missingPayrollCount > 0 && <span className="ml-2 rounded-full bg-clay/10 px-2 py-0.5 text-xs font-bold text-clay tabular-nums">ขาดสลิป {missingPayrollCount} เดือน</span>}
                   </td>
                   <td className="py-3">
-                    <span className="tabular-nums">{formatDailyWageCurrency(user.daily_wage || 0)}</span>
+                    <span className="tabular-nums">{formatDailyWageCurrency(user.monthly_wage ?? user.daily_wage ?? 0)}/{user.monthly_wage != null ? "เดือน" : "วัน"}</span>
                     {wageChangeError?.userId === user.id && (
                       <p role="alert" className="mt-1 max-w-56 text-pretty text-xs font-semibold text-rose-700">
                         {wageChangeError?.message}
@@ -184,7 +180,7 @@ export function ManagerEmployeeDirectory({
                       )}
                    </td>
                   <td className="py-3">
-                     <span className="text-clay font-bold">{formatCurrency(debtRemainingAmount)}</span>
+                     <span className="text-clay font-bold">{formatPayrollBalance(debtRemainingAmount)}</span>
                   </td>
                 </tr>
               )

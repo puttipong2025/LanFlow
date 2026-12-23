@@ -10,7 +10,7 @@ insert into public.profiles(
   id, phone, name, role, is_active, can_manage_time_payroll,
   can_access_super_admin_features, daily_wage
 ) values
-  ('7c100000-0000-4000-8000-000000000001', '0897310001', 'Wage Manager', 'admin', true, true, false, 500),
+  ('7c100000-0000-4000-8000-000000000001', '0897310001', 'Wage Manager', 'admin', true, true, true, 500),
   ('7c100000-0000-4000-8000-000000000002', '0897310002', 'Wage Employee', 'user', true, false, false, 500),
   ('7c100000-0000-4000-8000-000000000003', '0897310003', 'Ordinary Employee', 'user', true, false, false, 500),
   ('7c100000-0000-4000-8000-000000000004', '0897310004', 'Global Wage Manager', 'admin', true, false, true, 500),

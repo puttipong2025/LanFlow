@@ -24,28 +24,25 @@ export function filterTimeTrackingEmployees<T extends { id: string; name: string
   ));
 }
 
-export function missingPayrollMonthCount(user: { missing_payroll_months?: unknown }) {
-  return Array.isArray(user.missing_payroll_months) ? user.missing_payroll_months.length : 0;
-}
+export type EmployeeWork = { transactions: number; slips: number; missing: number; total: number };
 
-export function hasEmployeeWork(
-  user: { id: string; missing_payroll_months?: unknown },
-  pendingTransactions: Array<{ profile_id: string }> | undefined,
-  pendingSlips: Array<{ profile_id: string }> | undefined,
-) {
-  return missingPayrollMonthCount(user) + [...(pendingTransactions || []), ...(pendingSlips || [])]
-    .filter((item) => item.profile_id === user.id).length > 0;
-}
-
-export function countWorkItemsForUsers(
-  pendingTransactions: Array<{ profile_id: string }> | undefined,
-  pendingSlips: Array<{ profile_id: string }> | undefined,
+export function indexEmployeeWork(
   users: Array<{ id: string; missing_payroll_months?: unknown }>,
-  userIds: Set<string>,
+  pendingTransactions: Array<{ profile_id: string }> = [],
+  pendingSlips: Array<{ profile_id: string }> = [],
 ) {
-  const pendingCount = [...(pendingTransactions || []), ...(pendingSlips || [])]
-    .filter((item) => userIds.has(item.profile_id)).length;
-  return pendingCount + users
-    .filter((user) => userIds.has(user.id))
-    .reduce((sum, user) => sum + missingPayrollMonthCount(user), 0);
+  const work = new Map<string, EmployeeWork>();
+  for (const user of users) {
+    const missing = Array.isArray(user.missing_payroll_months) ? user.missing_payroll_months.length : 0;
+    work.set(user.id, { transactions: 0, slips: 0, missing, total: missing });
+  }
+  for (const [kind, rows] of [["transactions", pendingTransactions], ["slips", pendingSlips]] as const) {
+    for (const row of rows) {
+      const counts = work.get(row.profile_id);
+      if (!counts) continue;
+      counts[kind]++;
+      counts.total++;
+    }
+  }
+  return work;
 }

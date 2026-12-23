@@ -2,29 +2,38 @@ import { useEffect, useState } from "react";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { authFetch } from "@/lib/auth-fetch";
 import { formatBangkokDateTime } from "@/lib/bangkok-date";
+import { isPayrollAuditHistory, type PayrollAuditLog } from "@/lib/time-tracking/audit-history";
+import { isJsonObject } from "@/lib/validation/primitives";
 import { formatDailyWageCurrency, formatPayrollCurrency } from "@/lib/time-tracking/format";
 
 function auditActionLabel(action: string) {
+  if (action === "CREATE_EXTRA_PAY") return "อนุมัติเงินพิเศษ";
+  if (action === "DELETE_EXTRA_PAY") return "ลบเงินพิเศษ";
   return action === "RECALCULATE_WAGE_DEDUCTIONS"
     ? "แก้ค่าแรงและคำนวณยอดหักใหม่"
     : action;
 }
 
-function auditDataLabel(action: string, data: any) {
-  if (!data) return "-";
-  if (action !== "RECALCULATE_WAGE_DEDUCTIONS") return JSON.stringify(data);
-  return `${formatDailyWageCurrency(Number(data.dailyWage) || 0)} · ยอดหัก ${formatPayrollCurrency(Number(data.totalDeduction) || 0)}`;
+function AuditValue({ action, data }: { action: string; data: unknown }) {
+  const raw = data == null ? "-" : JSON.stringify(data);
+  let label = raw;
+  if (action === "RECALCULATE_WAGE_DEDUCTIONS" && isJsonObject(data)
+    && typeof data.dailyWage === "number" && Number.isFinite(data.dailyWage)
+    && typeof data.totalDeduction === "number" && Number.isFinite(data.totalDeduction)
+    && (data.monthly === undefined || typeof data.monthly === "boolean")) {
+    label = `${formatDailyWageCurrency(data.dailyWage)}/${data.monthly ? "เดือน" : "วัน"} · ยอดหัก ${formatPayrollCurrency(data.totalDeduction)}`;
+  }
+  return <td className="max-w-[180px] truncate py-3 text-xs text-ink/60" title={raw}>{label}</td>;
 }
 
 export function AuditLogsModal({ adminId, adminName, onClose }: { adminId: string, adminName: string, onClose: () => void }) {
-  const [logs, setLogs] = useState<any[]>([]);
+  const [logs, setLogs] = useState<PayrollAuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     async function load() {
-      setLoadError(null);
       try {
         const res = await authFetch("/api/lanflow/time-tracking/admin", {
           method: 'POST',
@@ -34,7 +43,8 @@ export function AuditLogsModal({ adminId, adminName, onClose }: { adminId: strin
         if (!res.ok) throw new Error("โหลดประวัติไม่สำเร็จ");
         const json = await res.json();
         if (!active) return;
-        setLogs(json.logs || []);
+        if (!isPayrollAuditHistory(json?.logs, adminId)) throw new Error("โหลดประวัติไม่สำเร็จ");
+        setLogs(json.logs);
       } catch {
         if (!active) return;
         setLoadError("โหลดประวัติไม่สำเร็จ");
@@ -79,9 +89,9 @@ export function AuditLogsModal({ adminId, adminName, onClose }: { adminId: strin
                 <tr key={log.id} className="hover:bg-sand/30">
                   <td className="py-3">{formatBangkokDateTime(log.created_at)}</td>
                   <td className="py-3 font-bold text-river">{auditActionLabel(log.action)}</td>
-                  <td className="max-w-[180px] truncate py-3 text-xs text-ink/60" title={JSON.stringify(log.old_data)}>{auditDataLabel(log.action, log.old_data)}</td>
-                  <td className="max-w-[180px] truncate py-3 text-xs text-ink/60" title={JSON.stringify(log.new_data)}>{auditDataLabel(log.action, log.new_data)}</td>
-                  <td className="py-3 text-ink/80 truncate max-w-[150px]" title={log.comment}>{log.comment || '-'}</td>
+                  <AuditValue action={log.action} data={log.old_data} />
+                  <AuditValue action={log.action} data={log.new_data} />
+                  <td className="py-3 text-ink/80 truncate max-w-[150px]" title={log.comment ?? undefined}>{log.comment || '-'}</td>
                 </tr>
               ))}
             </tbody>

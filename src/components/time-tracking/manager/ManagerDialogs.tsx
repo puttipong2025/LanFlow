@@ -5,39 +5,41 @@ import { canManageSystemFeatures } from "@/lib/permissions";
 import type { Location, Profile } from "@/types";
 import { LazyExpenseLocationChangeModal as ExpenseLocationChangeModal } from "../LazyExpenseLocationChangeModal";
 import { LazyPaymentAllocationModal as PaymentAllocationModal } from "../LazyPaymentAllocationModal";
-import { WageRecalculationDialog, type WageRecalculationPreview } from "../WageRecalculationDialog";
-import { AuditLogsModal } from "../audit/AuditLogsModal";
+import dynamic from "next/dynamic";
+import type { WageRecalculationPreview } from "@/lib/time-tracking/wage-recalculation";
+
 import type { ApprovalType, PaymentAllocationInput } from "../contracts";
 import { EmployeeWorkspace } from "../employee/EmployeeWorkspace";
 import { PayrollModal } from "../payroll/PayrollModal";
 
-type Approval = {
+const AuditLogsModal = dynamic(() => import("../audit/AuditLogsModal").then(module => module.AuditLogsModal), { ssr: false });
+const WageRecalculationDialog = dynamic(() => import("../WageRecalculationDialog").then(module => module.WageRecalculationDialog), { ssr: false });
+
+export type Approval = {
   type: ApprovalType; id: string; title: string; amount: number; primaryLocationId?: string | null;
   currentLocationId?: string | null; adjustment?: boolean;
 };
-type PaymentChange = {
-  sourceType: "transaction" | "payroll_slip"; sourceId: string; expectedPaymentRevision?: number; paymentAmount: number; amountLabel: string;
-  primaryLocationId?: string | null; currentLocationId?: string | null;
-};
-type WageChange = { userId: string; employeeName: string; wageText: string; preview: WageRecalculationPreview };
+export type WageChange = { userId: string; employeeName: string; wageText: string; preview: WageRecalculationPreview };
 
 export function ManagerDialogs({
   profile, online, dashboardUser, viewDashboardUserId, setViewDashboardUserId, expenseLocations,
-  canManage, canDecide, canConfigure, setPendingExpenseApproval, handleApprove, submitApproval,
-  viewAuditLogsAdminId, adminName, closeAuditLogs, payrollUser, setPayrollUser, setPendingPaymentChange,
-  pendingExpenseApproval, pendingPaymentChange, submitPaymentChange, pendingWageChange,
+  canManage, canDecide, decisionBlock, paymentReadError, canConfigure, canManageCompensation, setPendingExpenseApproval, handleApprove, submitApproval,
+  viewAuditLogsAdminId, adminName, closeAuditLogs, payrollUser, setPayrollUser,
+  pendingExpenseApproval, pendingWageChange,
   wageDialogOpen, wageCommitBusy, wageDialogError, setWageDialogOpen, commitWageChange,
   setPendingWageChange, setWageDialogError, wageEditTriggerRef,
 }: {
   profile: Profile; online: boolean; dashboardUser: any; viewDashboardUserId: string | null;
+  canManageCompensation: boolean;
+  decisionBlock: string | null;
+  paymentReadError: string | null;
   setViewDashboardUserId: Dispatch<SetStateAction<string | null>>; expenseLocations: Location[];
   canManage: boolean; canDecide: boolean; canConfigure: boolean; setPendingExpenseApproval: Dispatch<SetStateAction<Approval | null>>;
   handleApprove: (type: ApprovalType, id: string, expense?: { title: string; amount: number; primaryLocationId?: string | null }) => Promise<boolean>;
   submitApproval: (type: ApprovalType, id: string, status: "APPROVED" | "REJECTED", locationId?: string | null, comment?: string, adjustment?: boolean, payment?: PaymentAllocationInput) => Promise<boolean>;
   viewAuditLogsAdminId: string | null; adminName?: string; closeAuditLogs: () => void; payrollUser: any;
-  setPayrollUser: Dispatch<SetStateAction<any>>; setPendingPaymentChange: Dispatch<SetStateAction<PaymentChange | null>>;
-  pendingExpenseApproval: Approval | null; pendingPaymentChange: PaymentChange | null;
-  submitPaymentChange: (payment: PaymentAllocationInput, comment: string) => Promise<boolean>; pendingWageChange: WageChange | null;
+  setPayrollUser: Dispatch<SetStateAction<any>>;
+  pendingExpenseApproval: Approval | null; pendingWageChange: WageChange | null;
   wageDialogOpen: boolean; wageCommitBusy: boolean; wageDialogError: string | null; setWageDialogOpen: Dispatch<SetStateAction<boolean>>;
   commitWageChange: () => Promise<void>; setPendingWageChange: Dispatch<SetStateAction<WageChange | null>>;
   setWageDialogError: Dispatch<SetStateAction<string | null>>; wageEditTriggerRef: MutableRefObject<HTMLButtonElement | null>;
@@ -57,12 +59,15 @@ export function ManagerDialogs({
           <EmployeeWorkspace
             profile={profile}
             targetUserId={viewDashboardUserId}
+            targetName={dashboardUser.name}
             targetPrimaryLocationId={dashboardUser.primary_location_id ?? null}
             online={online}
              expenseLocations={expenseLocations}
              onSavingChange={setDashboardBusy}
              hideHeading
              allowManagerActions={canManage}
+             paymentReadError={paymentReadError}
+             canManageCompensation={canManageCompensation}
              canDecide={canDecide}
              canConfigure={canConfigure}
              onApprove={canDecide ? (type, item) => {
@@ -93,6 +98,7 @@ export function ManagerDialogs({
 
       {viewAuditLogsAdminId && (
         <AuditLogsModal
+          key={viewAuditLogsAdminId}
           adminId={viewAuditLogsAdminId}
           adminName={adminName ?? ""}
           onClose={closeAuditLogs}
@@ -108,20 +114,14 @@ export function ManagerDialogs({
           globalManager={canManageSystemFeatures(profile)}
           onApprove={canDecide ? (slip) => handleApprove('SLIP', slip.id, Number(slip.net_pay) > 0 ? { title: `เงินเดือนของ ${payrollUser.name} เดือน ${slip.month}`, amount: Number(slip.net_pay), primaryLocationId: payrollUser.primary_location_id } : undefined) : undefined}
           onReject={canDecide ? (slip) => submitApproval('SLIP', slip.id, 'REJECTED', undefined, undefined) : undefined}
-          onChangePayment={(slip) => setPendingPaymentChange({
-            sourceType: 'payroll_slip',
-            sourceId: slip.id,
-            expectedPaymentRevision: slip.payment_revision ?? 0,
-            paymentAmount: Number(slip.net_pay) || 0,
-            amountLabel: 'ยอดสุทธิที่ใช้จ่าย',
-            primaryLocationId: payrollUser.primary_location_id,
-            currentLocationId: slip.expense_location_id ?? null,
-          })}
+          canManage={canManage}
+          paymentReadError={paymentReadError}
           onClose={() => setPayrollUser(null)}
         />
       )}
       {pendingExpenseApproval?.adjustment && (
         <ExpenseLocationChangeModal
+          blockedReason={decisionBlock}
           paymentAmount={pendingExpenseApproval.amount}
           amountLabel={pendingExpenseApproval.title}
           locations={expenseLocations}
@@ -130,7 +130,7 @@ export function ManagerDialogs({
           onClose={() => setPendingExpenseApproval(null)}
           onSubmit={async (locationId, comment) => {
             const approval = pendingExpenseApproval;
-            const success = await submitApproval(approval.type, approval.id, 'APPROVED', locationId, comment, Boolean(approval.adjustment));
+            const success = await submitApproval(approval.type, approval.id, 'APPROVED', locationId, comment, true);
             if (success) {
               setPendingExpenseApproval(null);
             }
@@ -154,20 +154,10 @@ export function ManagerDialogs({
           }}
         />
       )}
-       {pendingPaymentChange && (
-        <PaymentAllocationModal
-          locations={expenseLocations}
-          paymentAmount={pendingPaymentChange.paymentAmount}
-          expectedPaymentRevision={pendingPaymentChange.expectedPaymentRevision ?? 0}
-          amountLabel={pendingPaymentChange.amountLabel}
-          primaryLocationId={pendingPaymentChange.primaryLocationId}
-          onClose={() => setPendingPaymentChange(null)}
-          onSubmit={submitPaymentChange}
-        />
-       )}
       {pendingWageChange && (
         <WageRecalculationDialog
           open={wageDialogOpen}
+          online={online}
           employeeName={pendingWageChange.employeeName}
           preview={pendingWageChange.preview}
           busy={wageCommitBusy}

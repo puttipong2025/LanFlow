@@ -1,5 +1,6 @@
 import { billPayment, isCurrencyPayment, type CurrencyPayment } from "@/lib/currency/payment";
-import { isNonNegativePostgresInteger, isUuid } from "@/lib/validation/primitives";
+import { isJsonObject, isNonNegativePostgresInteger, isUuid, sameUuid } from "@/lib/validation/primitives";
+import { isPayrollMoney } from "./validation";
 
 export type PaymentChannel = "branch_and_transfer" | "outside_system";
 
@@ -56,13 +57,53 @@ export function resolveDefaultPaymentLocationId(
 
 export function parseCanonicalPaymentAmount(value: PaymentAllocationInput["transferAmount"]) {
   const raw = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
-  return MONEY_PATTERN.test(raw) ? Number(raw) : null;
+  if (!MONEY_PATTERN.test(raw)) return null;
+  const amount = Number(raw);
+  return Number.isFinite(amount) ? amount : null;
 }
 
-function parseTransferAmount(value: PaymentAllocationInput["transferAmount"]) {
-  const amount = parseCanonicalPaymentAmount(value);
-  if (amount === null) throw new Error("PAYMENT_INVALID_SPLIT");
-  return amount;
+export function parseTimePayrollPayment(value: unknown) {
+  if (!isJsonObject(value)) return null;
+  const payment = value as PaymentAllocationInput;
+  try {
+    return parsePaymentAllocationInput(payment, payment.expectedSourceAmount);
+  } catch {
+    return null;
+  }
+}
+
+function matchesCurrencyPayment(data: unknown, expected: PaymentAllocation["currencyPayment"]) {
+  if (!expected) return data == null;
+  if (!isCurrencyPayment(data)) return false;
+  // PostgreSQL stores exact decimals. Allow float differences only in the calculation metadata.
+  return data.kind === expected.kind && data.mode === expected.mode
+    && data.baht === expected.baht && data.kip === expected.kip
+    && data.rate === expected.rate && data.rateRevision === expected.rateRevision
+    && data.kipRoundingStep === expected.kipRoundingStep
+    && Math.abs(data.kipBeforeRounding - expected.kipBeforeRounding) <= KIP_PAYMENT_METADATA_TOLERANCE
+    && Math.abs(data.roundingDifference - expected.roundingDifference) <= KIP_PAYMENT_METADATA_TOLERANCE;
+}
+
+export function matchesPaymentAllocation(data: unknown, expected: PaymentAllocation) {
+  return isJsonObject(data) && data.contractVersion === expected.contractVersion && data.channel === expected.channel
+    && data.expectedSourceAmount === expected.expectedSourceAmount && data.transferAmount === expected.transferAmount
+    && data.branchPaidAmount === expected.branchPaidAmount
+    && matchesCurrencyPayment(data.currencyPayment, expected.currencyPayment)
+    && (expected.expenseLocationId === null
+      ? data.expenseLocationId === null
+      : sameUuid(data.expenseLocationId, expected.expenseLocationId));
+}
+
+export function isTimePayrollPaymentChangeReceipt(data: unknown, expected: PaymentAllocation) {
+  return isJsonObject(data) && data.status === "updated" && matchesPaymentAllocation(data.payment, expected);
+}
+
+export function matchesPayrollPayout(net: number, channel: unknown, location: unknown, transfer: unknown, currency: unknown) {
+  if (net === 0) return channel == null && location == null && (transfer == null || transfer === 0) && currency == null;
+  if (channel === "outside_system") return location == null && transfer === 0 && currency == null;
+  return channel === "branch_and_transfer" && isPayrollMoney(transfer) && parseTimePayrollPayment({
+    channel, expenseLocationId: location, transferAmount: transfer, expectedSourceAmount: net, currencyPayment: currency,
+  }) !== null;
 }
 
 export function parsePaymentAllocationInput(
@@ -95,8 +136,8 @@ export function parsePaymentAllocationInput(
   if (input.channel !== "branch_and_transfer" || !isUuid(input.expenseLocationId)) {
     throw new Error("PAYMENT_BRANCH_REQUIRED");
   }
-  const transferAmount = parseTransferAmount(input.transferAmount);
-  if (transferAmount < 0 || transferAmount > sourceAmount) throw new Error("PAYMENT_INVALID_SPLIT");
+  const transferAmount = parseCanonicalPaymentAmount(input.transferAmount);
+  if (transferAmount === null || transferAmount > sourceAmount) throw new Error("PAYMENT_INVALID_SPLIT");
   const amounts = derivePaymentAmounts(sourceAmount, transferAmount);
   const cash = input.currencyPayment;
   if (cash != null) {

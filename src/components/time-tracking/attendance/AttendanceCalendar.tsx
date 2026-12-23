@@ -24,19 +24,18 @@ function calendarStatusLabel(status: "FULL" | "HALF_DAY" | "OFF" | "INACTIVE" | 
   if (status === "PENDING") return "ยังไม่ถึงวันทำงาน";
   return statusLabel(status);
 }
-function dayOfWeek(date: string) {
-  return new Intl.DateTimeFormat("th-TH", { weekday: "short", timeZone: "Asia/Bangkok" }).format(new Date(`${date}T00:00:00+07:00`));
-}
+const weekdayFormatter = new Intl.DateTimeFormat("th-TH", { weekday: "short", timeZone: "Asia/Bangkok" });
 
 export function AttendanceCalendar({
   attendance,
   month,
-  editable = false,
+  editable: allowEditing = false,
   saving = false,
   disabledReason,
   onMonthChange,
   onSave,
 }: AttendanceCalendarProps) {
+  const editable = allowEditing && !!attendance.revision;
   const editingRevision = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
   const [draft, setDraft] = useState<Record<string, "HALF_DAY" | "OFF"> | null>(null);
@@ -44,7 +43,9 @@ export function AttendanceCalendar({
   const exceptions = useMemo(() => Object.fromEntries(attendance.exceptions.map((item) => [item.date, item.status])), [attendance.exceptions]);
   const selections = draft ?? exceptions;
   const dirty = draft !== null;
-  const days = useMemo(() => monthDays(month), [month]);
+  const days = useMemo(() => monthDays(month).map(date => ({
+    date, weekday: weekdayFormatter.format(new Date(`${date}T00:00:00+07:00`)),
+  })), [month]);
   // A missing boundary means this client is ahead of the server contract. Keep
   // the calendar read-only instead of assuming a future date is a paid full day.
   const eligibleThrough = attendance.eligibleThrough ?? "0000-00-00";
@@ -58,6 +59,12 @@ export function AttendanceCalendar({
     editingRevision.current = undefined;
     setSaveError(null);
   }, [month, attendance.month]);
+
+  useEffect(() => {
+    if (!dirty || submitting.current || editingRevision.current === attendance.revision) return;
+    setDraft(null);
+    setSaveError("ข้อมูลเปลี่ยน ระบบโหลดปฏิทินล่าสุดแล้ว กรุณาตรวจวันทำงานอีกครั้ง");
+  }, [attendance.revision, dirty]);
 
   function cycleDay(date: string) {
     if (!editable || saving || !isActiveDate(date) || !isEligibleDate(date)) return;
@@ -73,7 +80,7 @@ export function AttendanceCalendar({
   }
 
   async function save() {
-    if (!onSave || !dirty || submitting.current || saving) return;
+    if (!editable || !onSave || !dirty || submitting.current || saving || editingRevision.current !== attendance.revision) return;
     submitting.current = true;
     setSaveError(null);
     try {
@@ -88,6 +95,16 @@ export function AttendanceCalendar({
       setDraft(null);
     } finally { submitting.current = false; }
   }
+
+  if (month !== attendance.month) return (
+    <section aria-busy="true" className="rounded-xl border border-black/10 bg-white p-4 shadow-sm">
+      <p role="status" className="text-center font-semibold">กำลังโหลดปฏิทิน {monthLabel(month)}</p>
+      <div className="mt-3 grid grid-cols-7 gap-1">
+        {days.map(({ date }) => <button type="button" key={date} disabled aria-label={`${date} กำลังโหลด`}
+          className="min-h-14 rounded-md bg-black/5 text-sm text-ink/60">{date.slice(-2)}</button>)}
+      </div>
+    </section>
+  );
 
   return (
     <section className="rounded-xl border border-black/10 bg-white p-4 shadow-sm" aria-busy={saving}>
@@ -113,7 +130,7 @@ export function AttendanceCalendar({
       </div>
 
       <div className="mt-3 grid grid-cols-7 gap-1" aria-label={`ปฏิทิน ${monthLabel(month)}`}>
-        {days.map((date) => {
+        {days.map(({ date, weekday }) => {
           const activeDate = isActiveDate(date);
           const eligibleDate = isEligibleDate(date);
           const status = !activeDate ? "INACTIVE" : !eligibleDate ? "PENDING" : selections[date] ?? "FULL";
@@ -133,10 +150,10 @@ export function AttendanceCalendar({
               onClick={() => cycleDay(date)}
               disabled={!activeDate || !eligibleDate || !editable || saving}
               title={`${date}: ${calendarStatusLabel(status)}${activeDate && eligibleDate && editable ? " — กดเพื่อเปลี่ยน" : ""}`}
-              aria-label={`${date} ${dayOfWeek(date)}: ${calendarStatusLabel(status)}${activeDate && eligibleDate && editable ? ", กดเพื่อเปลี่ยน" : ""}`}
+              aria-label={`${date} ${weekday}: ${calendarStatusLabel(status)}${activeDate && eligibleDate && editable ? ", กดเพื่อเปลี่ยน" : ""}`}
               className={`focus-ring min-h-14 rounded-md border px-1 py-1 text-center text-xs font-semibold tabular-nums ${color} ${activeDate && eligibleDate && editable ? "hover:brightness-95" : "cursor-default"} disabled:cursor-not-allowed disabled:opacity-60`}
             >
-              <span className="block text-[10px] font-medium opacity-80">{dayOfWeek(date)}</span>
+              <span className="block text-[10px] font-medium opacity-80">{weekday}</span>
               <span className="block text-sm">{date.slice(-2)}</span>
               <span className="block text-[10px]">{status === "INACTIVE" ? "ไม่คิดค่าแรง" : status === "PENDING" ? "ยังไม่ถึงวันทำงาน" : statusLabel(status)}</span>
             </button>
@@ -156,6 +173,7 @@ export function AttendanceCalendar({
         )}
       </div>
       {saveError && <p id="attendance-calendar-error" role="alert" className="mt-2 text-pretty text-sm font-semibold text-danger">{saveError}</p>}
+      {allowEditing && !attendance.revision && <p role="alert" className="mt-2 text-sm text-clay">ยังแก้ไขปฏิทินไม่ได้ กรุณาโหลดข้อมูลใหม่</p>}
       {editable && <p className="mt-2 text-pretty text-xs text-ink/55">กดวันที่หนึ่งครั้งเป็นครึ่งวัน สองครั้งเป็นหยุด และสามครั้งกลับเป็นเต็มวัน</p>}
     </section>
   );

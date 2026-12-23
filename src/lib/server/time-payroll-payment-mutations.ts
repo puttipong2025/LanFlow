@@ -1,34 +1,21 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { parsePaymentAllocationInput, type PaymentAllocationInput } from "@/lib/time-tracking/payment-allocation";
-import { isJsonObject, isUuid } from "@/lib/validation/primitives";
-
-export function parseTimePayrollPayment(value: unknown) {
-  if (!isJsonObject(value)) return null;
-  const payment = value as PaymentAllocationInput;
-  try {
-    return parsePaymentAllocationInput(payment, payment.expectedSourceAmount);
-  } catch {
-    return null;
-  }
-}
+import { parseTimePayrollPayment } from "@/lib/time-tracking/payment-allocation";
+import { isUuid } from "@/lib/validation/primitives";
+import { isOptionalPayrollText } from "@/lib/time-tracking/validation";
 
 export function parseTimePayrollPaymentChange(payload: Record<string, unknown>) {
   if ((payload.source_type !== "transaction" && payload.source_type !== "payroll_slip")
     || !isUuid(payload.source_id) || payload.expense_location_id !== undefined
-    || (payload.admin_comment != null && typeof payload.admin_comment !== "string")) return null;
+    || !isOptionalPayrollText(payload.admin_comment)) return null;
   return parseTimePayrollPayment(payload.payment);
 }
 
-export function isValidPayrollSlipCreationPayment(payload: Record<string, any>) {
-  const expectedNetPay = payload.expected_net_pay;
-  if (typeof expectedNetPay !== "number" || !Number.isFinite(expectedNetPay) || expectedNetPay < 0) return false;
-  if (expectedNetPay === 0) return payload.payment == null;
-  try {
-    parsePaymentAllocationInput(payload.payment, expectedNetPay);
-    return true;
-  } catch {
-    return false;
-  }
+export function parsePayrollSlipCreationPayment(payload: Record<string, unknown>) {
+  const net = payload.expected_net_pay;
+  if (typeof net !== "number" || !Number.isSafeInteger(net) || net < 0) return null;
+  if (net === 0) return payload.payment == null ? { payment: null } : null;
+  const payment = parseTimePayrollPayment(payload.payment);
+  return payment?.expectedSourceAmount === net ? { payment } : null;
 }
 
 export function createTimePayrollTransaction(

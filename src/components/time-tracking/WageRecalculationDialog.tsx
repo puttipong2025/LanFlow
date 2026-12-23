@@ -3,51 +3,18 @@
 import { AlertTriangle } from "lucide-react";
 
 import { AlertDialog } from "@/components/shared/AlertDialog";
+import { monthLabel } from "./display";
+import { TIME_TRACKING_OFFLINE_MESSAGE } from "./policy";
 import {
   formatDailyWageCurrency,
   formatPayrollCurrency,
 } from "@/lib/time-tracking/format";
 
-type WageRecalculationMonth = {
-  month: string;
-  closed: boolean;
-  slipStatus: string | null;
-  paidDays: number | null;
-  grossPay: number | null;
-  oldDeduction: number;
-  newDeduction: number;
-  delta: number;
-  restoredAmount: number;
-  additionalDeduction: number;
-};
-
-export type WageRecalculationPreview = {
-  profileId: string;
-  oldWage: number;
-  newWage: number;
-  throughMonth: string;
-  noOp: boolean;
-  digest: string;
-  months: WageRecalculationMonth[];
-  totals: {
-    oldDeduction: number;
-    newDeduction: number;
-    delta: number;
-    restoredAmount: number;
-    additionalDeduction: number;
-  };
-};
-
-function monthLabel(month: string) {
-  return new Intl.DateTimeFormat("th-TH", {
-    month: "long",
-    year: "numeric",
-    timeZone: "Asia/Bangkok",
-  }).format(new Date(`${month}-01T00:00:00+07:00`));
-}
+import type { WageRecalculationPreview } from "@/lib/time-tracking/wage-recalculation";
 
 export function WageRecalculationDialog({
   open,
+  online,
   employeeName,
   preview,
   busy,
@@ -57,6 +24,7 @@ export function WageRecalculationDialog({
   onClosed,
 }: {
   open: boolean;
+  online: boolean;
   employeeName: string;
   preview: WageRecalculationPreview;
   busy: boolean;
@@ -76,6 +44,7 @@ export function WageRecalculationDialog({
       title={`ตรวจยอดก่อนแก้ค่าแรงของ ${employeeName}`}
       description="ค่าแรงใหม่จะใช้กับทุกเดือนที่ยังไม่มีสลิป PENDING หรือ APPROVED ระบบจะคืนยอดจัดสรรเดิมแล้วคำนวณหนี้และเงินเบิกใหม่เมื่อยืนยัน"
       confirmLabel="ยืนยันแก้ค่าแรง"
+      confirmDisabled={!online}
       busy={busy}
       confirmClassName="bg-commit"
       onCancel={onCancel}
@@ -93,11 +62,11 @@ export function WageRecalculationDialog({
         <div className="grid grid-cols-2 gap-3">
           <div className="rounded-md border border-black/10 bg-field p-3">
             <p className="text-pretty text-xs text-ink/60">ค่าแรงเดิม</p>
-            <p className="mt-1 font-bold tabular-nums text-ink">{formatDailyWageCurrency(preview.oldWage)}</p>
+            <p className="mt-1 font-bold tabular-nums text-ink">{formatDailyWageCurrency(preview.oldWage)}/{preview.oldMonthly ? "เดือน" : "วัน"}</p>
           </div>
           <div className="rounded-md border border-leaf/20 bg-mint p-3">
             <p className="text-pretty text-xs text-ink/60">ค่าแรงใหม่</p>
-            <p className="mt-1 font-bold tabular-nums text-leaf">{formatDailyWageCurrency(preview.newWage)}</p>
+            <p className="mt-1 font-bold tabular-nums text-leaf">{formatDailyWageCurrency(preview.newWage)}/{preview.newMonthly ? "เดือน" : "วัน"}</p>
           </div>
         </div>
 
@@ -146,13 +115,13 @@ export function WageRecalculationDialog({
         ) : (
           <div className="rounded-md border border-black/10 bg-field p-3">
             <p className="text-pretty text-sm font-semibold text-ink">ไม่มีหนี้หรือเงินเบิกในเดือนเปิดที่ต้องจัดสรรใหม่</p>
-            <p className="mt-1 text-pretty text-xs text-ink/60">ยืนยันเพื่อเปลี่ยนเฉพาะค่าแรงรายวัน</p>
+            <p className="mt-1 text-pretty text-xs text-ink/60">ยืนยันเพื่อเปลี่ยนฐานค่าแรง</p>
           </div>
         )}
 
-        {error && (
+        {(!online || error) && (
           <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 p-3 text-pretty text-sm font-semibold text-rose-700">
-            {error}
+            {online ? error : TIME_TRACKING_OFFLINE_MESSAGE}
           </p>
         )}
       </div>

@@ -113,6 +113,7 @@ type PayrollSource = ApprovalFields & {
   net_pay: number;
   created_at: string;
   slip_data: {
+    monthlyWage?: number | null;
     segments?: PaidWorkSegment[] | null;
     transactions?: SnapshotTransaction[] | null;
     attendance?: AttendanceSnapshot | null;
@@ -399,7 +400,9 @@ export function buildPayrollSlipDocument({
         { label: "วันหยุด", value: formatDays(attendance.summary.offDays) },
       ] : []),
       { label: "จำนวนวันทำงานรวม", value: formatDays(source.total_days) },
-      { label: "ค่าแรงต่อวัน", value: formatDailyWageMoney(source.daily_wage) },
+      source.slip_data?.monthlyWage != null
+        ? { label: "ค่าแรงต่อเดือน", value: formatDailyWageMoney(source.slip_data.monthlyWage) }
+        : { label: "ค่าแรงต่อวัน", value: formatDailyWageMoney(source.daily_wage) },
     ],
     summary: [
       { label: "ค่าแรงรวม", value: formatPayrollMoneyValue(source.gross_pay) },

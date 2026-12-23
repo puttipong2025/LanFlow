@@ -6,5 +6,5 @@ export function parseDailyWageInput(raw: unknown): number | null {
   if (!DAILY_WAGE_PATTERN.test(value)) return null;
 
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  return parsed >= 0 && parsed <= 1_000_000_000 ? parsed : null;
 }

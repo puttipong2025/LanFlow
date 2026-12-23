@@ -77,6 +77,7 @@ export default defineConfig({
     '**/income-expense-approval-cache-scrutiny.spec.ts',
     '**/income-expense-approval-scrutiny.spec.ts',
     '**/income-expense-approval-settings.spec.ts',
+    '**/time-payroll-extra-route.spec.ts',
     '**/time-payroll-adjustment-errors.spec.ts',
     '**/time-payroll-route-failures.spec.ts',
     '**/time-payroll-attendance-route.spec.ts',

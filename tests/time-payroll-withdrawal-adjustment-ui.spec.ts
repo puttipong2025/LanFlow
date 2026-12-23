@@ -43,6 +43,7 @@ const withdrawal = {
   approved_at: "2026-09-01T01:10:00Z",
   updated_at: "2026-09-19T01:10:00Z",
   report_lock_no: "RPT-20260901-001",
+  payment_revision: 0,
   expense_location_id: branch.id,
   expense_location_name: branch.name,
 };
@@ -66,12 +67,14 @@ test("latest delete moves backward only after success and outside settlement is 
       target = adjustments.find((item) => item.id === latestId)!.adjustment_base_amount;
       adjustments = adjustments.filter((item) => item.id !== latestId);
       latestId = adjustments[0]?.id ?? null;
-      return route.fulfill({ json: { success: true } });
+      return route.fulfill({ json: { success: true, deleted: true, result: {
+        status: "deleted", sourceType: "transaction", sourceId: payload.transaction_id,
+      } } });
     }
     if (action === "ADMIN_REQUEST_WITHDRAWAL_ADJUSTMENT") {
       expect(payload.expense_location_id).toBeNull();
       expect(payload.target_amount).toBe(1300);
-      return route.fulfill({ json: { success: true } });
+      return route.fulfill({ json: { success: true, result: { id: "74000000-0000-4000-8000-000000000013", status: "approved" } } });
     }
     await route.continue();
   });
@@ -144,6 +147,7 @@ test("manager adjusts a locked withdrawal with a clear signed preview and branch
       postCalls += 1;
       expect(payload).toMatchObject({
         withdrawal_id: withdrawal.id,
+        expected_base_amount: 1000,
         target_amount: 600,
         expense_location_id: sourceBranch.id,
         reason: "คืนส่วนที่เบิกเกิน",
@@ -159,7 +163,7 @@ test("manager adjusts a locked withdrawal with a clear signed preview and branch
         description: "ปรับยอดเบิก 73000000: 1000.00 → 600.00 (ลด 400.00)",
       }];
       latestTarget = 600;
-      await route.fulfill({ json: { success: true } });
+      await route.fulfill({ json: { success: true, result: { id: adjustments[0].id, status: "approved" } } });
       return;
     }
     await route.continue();
@@ -177,6 +181,7 @@ test("manager adjusts a locked withdrawal with a clear signed preview and branch
         adjustmentSummaries: [{
           withdrawalId: withdrawal.id,
           latestTarget,
+          latestApprovedAdjustmentId: adjustments[0]?.id ?? null,
           closedSlipFloor: 300,
           pendingAdjustmentId: null,
         }],
@@ -204,7 +209,7 @@ test("manager adjusts a locked withdrawal with a clear signed preview and branch
   await expect(adjustmentDialog.getByText("฿1,000.00", { exact: true })).toBeVisible();
   await expect(adjustmentDialog.getByText("฿300.00", { exact: true })).toBeVisible();
   await adjustmentDialog.getByLabel("ยอดเบิกใหม่ (บาท)").fill("200");
-  await expect(adjustmentDialog.getByText("ยอดใหม่ต่ำกว่ายอดที่ถูกหักในสลิปเก่าซึ่งปิดแล้ว")).toBeVisible();
+  await expect(adjustmentDialog.getByText("ยอดใหม่ต่ำกว่ายอดที่หักไว้แล้วจากสลิปที่ปิดหรือเงินพิเศษ")).toBeVisible();
   await expect(adjustmentDialog.getByRole("button", { name: "บันทึกและอนุมัติ" })).toBeDisabled();
 
   await adjustmentDialog.getByLabel("ยอดเบิกใหม่ (บาท)").fill("600");
@@ -323,7 +328,7 @@ test("manager API rejects an omitted settlement before calling the RPC", async (
   const response = await request.post("/api/lanflow/time-tracking/admin", {
     data: {
       action: "ADMIN_REQUEST_WITHDRAWAL_ADJUSTMENT",
-      payload: { withdrawal_id: withdrawal.id, target_amount: 600 },
+      payload: { withdrawal_id: withdrawal.id, expected_base_amount: 1000, target_amount: 600 },
     },
   });
   expect(response.status()).toBe(400);
@@ -335,8 +340,8 @@ test.describe("employee self-service adjustment", () => {
 
   test("employee API rejects malformed targets and withdrawal identifiers", async ({ request }) => {
     for (const payload of [
-      { withdrawal_id: withdrawal.id, target_amount: "NaN" },
-      { withdrawal_id: "not-a-uuid", target_amount: 600 },
+      { withdrawal_id: withdrawal.id, expected_base_amount: 1000, target_amount: "NaN" },
+      { withdrawal_id: "not-a-uuid", expected_base_amount: 1000, target_amount: 600 },
     ]) {
       const response = await request.post("/api/lanflow/time-tracking/user", {
         data: { action: "REQUEST_WITHDRAWAL_ADJUSTMENT", payload },
@@ -371,6 +376,7 @@ test.describe("employee self-service adjustment", () => {
           adjustmentSummaries: [{
             withdrawalId: withdrawal.id,
             latestTarget: 1000,
+            latestApprovedAdjustmentId: null,
             closedSlipFloor: 0,
             pendingAdjustmentId: pending ? adjustmentId : null,
           }],
@@ -384,6 +390,7 @@ test.describe("employee self-service adjustment", () => {
       if (action === "REQUEST_WITHDRAWAL_ADJUSTMENT") {
         expect(payload).toMatchObject({
           withdrawal_id: withdrawal.id,
+          expected_base_amount: 1000,
           target_amount: 600,
           reason: "",
         });
@@ -396,7 +403,7 @@ test.describe("employee self-service adjustment", () => {
       } else {
         throw new Error(`Unexpected employee action: ${action}`);
       }
-      await route.fulfill({ json: { success: true } });
+      await route.fulfill({ json: { success: true, result: { id: adjustmentId, status: pending ? "pending" : "withdrawn" } } });
     });
 
     await page.goto("/");

@@ -7,9 +7,11 @@ import { readAllSupabaseRows } from "@/lib/supabase-pages";
 import { readTimeTrackingActionRequest } from "../action-request";
 import { cashCountLockResponse } from "@/lib/server/cash-count-lock-response";
 import { rpcConnectionFailure, rpcErrorMessage, rpcErrorStatus } from "@/lib/server/time-payroll-rpc-errors";
-import { readTimePayrollAmounts } from "@/lib/server/time-payroll-readback";
-import { isDeletedTimePayrollSourceReceipt, isNewTimePayrollRequestReceipt, unconfirmedTimePayrollMutation } from "@/lib/server/time-payroll-mutation-receipts";
-import { isJsonObject, isUuid, sameUuid } from "@/lib/validation/primitives";
+import { hasWithdrawalSummaries, readPayrollSlipHistory, readTimePayrollAmounts } from "@/lib/server/time-payroll-readback";
+import { isPayrollExtraHistory, unconfirmedTimePayrollMutation } from "@/lib/server/time-payroll-mutation-receipts";
+import { isDeletedTimePayrollSourceReceipt, isNewTimePayrollRequestReceipt, isWithdrawnAdjustmentReceipt, transactionDeletionSnapshot } from "@/lib/time-tracking/slip-receipts";
+import { isAdjustmentTarget, isPayrollMoney, isPayrollMonth, isPayrollNote, PAYROLL_NOTE_ERROR } from "@/lib/time-tracking/validation";
+import { isJsonObject, isUuid } from "@/lib/validation/primitives";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +28,8 @@ export async function GET(request: NextRequest) {
   const result = await requireAuth(request, { allowUserLanflow: true });
   if (!result.ok) return result.response;
 
-  const requestedUserId = new URL(request.url).searchParams.get("userId");
+  const { searchParams } = new URL(request.url);
+  const requestedUserId = searchParams.get("userId");
   const targetUserId = requestedUserId || result.auth.sub;
   if (
     !isUuid(targetUserId)
@@ -37,8 +40,8 @@ export async function GET(request: NextRequest) {
 
   try {
     const today = bangkokDateString();
-    const month = new URL(request.url).searchParams.get("month") || today.slice(0, 7);
-    if (!/^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    const month = searchParams.get("month") || today.slice(0, 7);
+    if (!isPayrollMonth(month)) {
       return NextResponse.json({ error: "เดือนไม่ถูกต้อง" }, { status: 400 });
     }
     const supabase = result.supabase;
@@ -97,13 +100,7 @@ export async function GET(request: NextRequest) {
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
         .range(from, to)),
-      readAllSupabaseRows((from, to) => supabase
-        .from("payroll_slips")
-        .select("id, profile_id, month, gross_pay, total_deductions, net_pay, status, created_at, history_creator_name, approved_at, cancelled_at, expense_location_id, expense_location_name, payment_channel, payment_transfer_amount, currency_payment, payment_revision, admin_comment, report_lock_no")
-        .eq("profile_id", targetUserId)
-        .order("month", { ascending: false })
-        .order("id", { ascending: false })
-        .range(from, to)),
+      readPayrollSlipHistory(supabase, targetUserId),
       supabase.rpc("get_time_payroll_attendance_month", {
         p_profile_id: targetUserId,
         p_month: month,
@@ -138,7 +135,19 @@ export async function GET(request: NextRequest) {
     }
     const { paidDays, grossPay, usedThisMonth, totalDebt } = readTimePayrollAmounts(attendance.data, totals.data, month);
 
-    const recentTransactionRows = transactions.data || [];
+    const managed = result.auth.canAccessSystemManager === true;
+    let extras: unknown = totals.data?.extras;
+    if (extras !== undefined) {
+      if (!isPayrollExtraHistory(extras, managed)) throw new Error("Invalid payroll extra history");
+      if (!managed) {
+        extras = { items: extras.items.map(({ id, approved_at, gross, deducted, net }) =>
+          ({ id, approved_at, gross, deducted, net })) };
+      }
+    }
+    const recentTransactionRows = transactions.data;
+    if (!Array.isArray(recentTransactionRows) || !recentTransactionRows.every(row => isJsonObject(row) && isUuid(row.id))) {
+      return NextResponse.json({ error: "ข้อมูลรายการไม่ครบ กรุณาโหลดใหม่" }, { status: 503 });
+    }
     const actionableIds = new Set(actionableTransactions.map((row) => row.id));
     const transactionRows = [
       ...actionableTransactions,
@@ -159,9 +168,17 @@ export async function GET(request: NextRequest) {
           .eq("status", "APPROVED")
           .in("id", ids);
         if (adjustmentSources.error) throw adjustmentSources.error;
-        return adjustmentSources.data || [];
+        if (!Array.isArray(adjustmentSources.data)) throw new Error("Missing adjustment sources");
+        return adjustmentSources.data;
       }));
       adjustmentSourceRows = sourceChunks.flat();
+    }
+
+    const visibleTransactions = result.auth.canManageTimePayroll
+      ? transactionRows : transactionRows.filter((item) => item.status !== "REJECTED");
+    const history = [...visibleTransactions, ...adjustmentSourceRows];
+    if (!hasWithdrawalSummaries(adjustmentSummaries.data, history)) {
+      return NextResponse.json({ error: "ข้อมูลยอดเบิกไม่ครบ กรุณาโหลดใหม่" }, { status: 503 });
     }
 
     const periodState = buildPayrollPeriodState(
@@ -178,24 +195,23 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
+      extras,
       wageInfo: {
         totalDays: paidDays,
         grossPay,
-        remainingBalance: Math.max(grossPay - usedThisMonth, 0),
+        remainingBalance: Math.max(Math.round(grossPay * 100) - Math.round(usedThisMonth * 100), 0) / 100,
         totalDebt,
       },
       attendance: attendance.data,
       periodState,
       debts: activeDebts,
-      transactions: result.auth.canManageTimePayroll
-        ? [...transactionRows, ...adjustmentSourceRows]
-        : [...transactionRows.filter((item) => item.status !== "REJECTED"), ...adjustmentSourceRows],
+      transactions: history,
       deductions,
       slips: result.auth.canManageTimePayroll
         ? slips
         : slips.filter((item) => item.status !== "REJECTED"),
       adjustments,
-      adjustmentSummaries: adjustmentSummaries.data || [],
+      adjustmentSummaries: adjustmentSummaries.data,
     });
   } catch (error) {
     if (
@@ -227,8 +243,8 @@ export async function POST(request: NextRequest) {
 
     if (body.action === "REQUEST_WITHDRAWAL") {
       const { amount } = payload;
-      if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0.01) {
-        return NextResponse.json({ error: "ยอดเบิกต้องไม่น้อยกว่า 0.01 บาท" }, { status: 400 });
+      if (!isPayrollMoney(amount) || amount === 0) {
+        return NextResponse.json({ error: rpcErrorMessage("INVALID_AMOUNT") }, { status: 400 });
       }
       const { data, error } = await supabase.rpc("request_time_tracking_withdrawal", {
         p_amount: amount,
@@ -239,20 +255,17 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === "REQUEST_WITHDRAWAL_ADJUSTMENT") {
-      const { withdrawal_id, target_amount, reason } = payload;
-      if (
-        !isUuid(withdrawal_id)
-        || typeof target_amount !== "number"
-        || !Number.isFinite(target_amount)
-        || (reason != null && typeof reason !== "string")
-      ) {
+      const { withdrawal_id, expected_base_amount, target_amount, reason } = payload;
+      if (!isPayrollNote(reason)) return NextResponse.json({ error: PAYROLL_NOTE_ERROR }, { status: 400 });
+      if (!isUuid(withdrawal_id) || !isPayrollMoney(expected_base_amount) || !isAdjustmentTarget(target_amount)) {
         return NextResponse.json({ error: "ข้อมูลปรับยอดเบิกไม่ถูกต้อง" }, { status: 400 });
       }
-      const { data, error } = await supabase.rpc("request_time_tracking_withdrawal_adjustment", {
+      const { data, error } = await supabase.rpc("request_time_tracking_withdrawal_adjustment_checked", {
         p_withdrawal_id: withdrawal_id,
+        p_expected_base_amount: expected_base_amount,
         p_target_amount: target_amount,
         p_expense_location_id: null,
-        p_reason: typeof reason === "string" ? reason.slice(0, 500) : null,
+        p_reason: reason ?? null,
       });
       if (error) return rpcFailure(error);
       if (!isNewTimePayrollRequestReceipt(data)) return unconfirmedTimePayrollMutation();
@@ -268,9 +281,7 @@ export async function POST(request: NextRequest) {
         p_adjustment_id: adjustment_id,
       });
       if (error) return rpcFailure(error);
-      if (!isJsonObject(data) || data.status !== "withdrawn" || !sameUuid(data.id, adjustment_id)) {
-        return unconfirmedTimePayrollMutation();
-      }
+      if (!isWithdrawnAdjustmentReceipt(data, adjustment_id)) return unconfirmedTimePayrollMutation();
       return NextResponse.json({ success: true, result: data });
     }
 
@@ -279,9 +290,12 @@ export async function POST(request: NextRequest) {
       if (!isUuid(transaction_id)) {
         return NextResponse.json({ error: "รหัสรายการไม่ถูกต้อง" }, { status: 400 });
       }
-      const { data, error } = await supabase.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "transaction",
-        p_source_id: transaction_id,
+      const expected = transactionDeletionSnapshot(payload.expected);
+      if (expected?.type !== "WITHDRAWAL" || expected.status !== "PENDING") {
+        return NextResponse.json({ error: "กรุณาโหลดคำขอเบิกเงินใหม่ก่อนถอน" }, { status: 400 });
+      }
+      const { data, error } = await supabase.rpc("delete_time_tracking_transaction_checked", {
+        p_transaction_id: transaction_id, p_expected: expected,
       });
       if (error) return rpcFailure(error);
       if (!isDeletedTimePayrollSourceReceipt(data, "transaction", transaction_id)) {

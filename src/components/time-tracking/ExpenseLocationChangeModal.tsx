@@ -4,6 +4,7 @@ import { useId, useRef, useState } from "react";
 
 import { ModalShell } from "@/components/shared/ModalShell";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
+import { isPayrollNote, PAYROLL_NOTE_ERROR } from "@/lib/time-tracking/validation";
 import type { Location } from "@/types";
 
 export function ExpenseLocationChangeModal({
@@ -12,6 +13,7 @@ export function ExpenseLocationChangeModal({
   amountLabel,
   primaryLocationId,
   currentLocationId,
+  blockedReason,
   onClose,
   onSubmit,
 }: {
@@ -20,6 +22,7 @@ export function ExpenseLocationChangeModal({
   amountLabel: string;
   primaryLocationId?: string | null;
   currentLocationId?: string | null;
+  blockedReason?: string | null;
   onClose: () => void;
   onSubmit: (locationId: string | null, comment: string) => Promise<boolean>;
 }) {
@@ -37,9 +40,14 @@ export function ExpenseLocationChangeModal({
   const [comment, setComment] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const validComment = isPayrollNote(comment);
+  const missingLocation = locationId !== "" && locationId !== "__central_outside_system__"
+    && !locations.some(item => item.id === locationId);
+  const warning = blockedReason || (missingLocation ? "สาขาที่เลือกไม่พร้อมใช้งาน กรุณาเลือกวิธีจ่ายใหม่" : error);
+  const disabled = saving || !!blockedReason || missingLocation || !locationId || !validComment;
 
   async function submit() {
-    if (!locationId || submitting.current) return;
+    if (disabled || submitting.current) return;
     submitting.current = true;
     setSaving(true);
     setError(null);
@@ -72,11 +80,12 @@ export function ExpenseLocationChangeModal({
         <label className="mt-4 block text-sm font-semibold text-ink" htmlFor={`${fieldId}-location`}>วิธีจ่าย</label>
         <select
           id={`${fieldId}-location`}
-          value={locationId}
+          value={missingLocation ? "" : locationId}
           onChange={(event) => setLocationId(event.target.value)}
           disabled={saving}
           className="mt-2 w-full rounded-md border border-black/15 bg-white px-3 py-2"
         >
+          <option value="" disabled>เลือกวิธีจ่าย</option>
           {orderedLocations.map((location) => (
             <option key={location.id} value={location.id}>{location.name}{location.id === primaryLocationId ? " (สาขาหลัก)" : ""}</option>
           ))}
@@ -88,13 +97,16 @@ export function ExpenseLocationChangeModal({
         </label>
         <textarea
           id={`${fieldId}-comment`}
+          aria-invalid={!validComment}
+          aria-describedby={validComment ? undefined : `${fieldId}-comment-error`}
           rows={3}
           value={comment}
           onChange={(event) => setComment(event.target.value)}
           disabled={saving}
           className="mt-2 w-full rounded-md border border-black/15 px-3 py-2"
         />
-        {error && <p role="alert" className="mt-3 text-sm font-semibold text-danger">{error}</p>}
+        {!validComment && <p id={`${fieldId}-comment-error`} role="alert" className="mt-1 text-sm text-danger">{PAYROLL_NOTE_ERROR}</p>}
+        {warning && <p role="alert" className="mt-3 text-sm font-semibold text-danger">{warning}</p>}
         <div className="mt-6 flex justify-end gap-3">
           <button
             type="button"
@@ -106,7 +118,7 @@ export function ExpenseLocationChangeModal({
           </button>
           <button
             type="submit"
-            disabled={saving || !locationId}
+            disabled={disabled}
             className="rounded-md bg-commit px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
           >
             {saving ? "กำลังบันทึก..." : "อนุมัติ"}

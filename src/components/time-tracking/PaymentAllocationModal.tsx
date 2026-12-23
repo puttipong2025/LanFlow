@@ -41,6 +41,7 @@ export type PaymentAllocationModalProps = {
   mode?: "change" | "approve" | "create";
   returnFocusElement?: HTMLElement | null;
   expectedPaymentRevision?: number;
+  blockedReason?: string | null;
 };
 
 export function PaymentAllocationModal({
@@ -53,6 +54,7 @@ export function PaymentAllocationModal({
   mode = "change",
   returnFocusElement,
   expectedPaymentRevision,
+  blockedReason,
 }: PaymentAllocationModalProps) {
   const fieldId = useId();
   const submitting = useRef(false);
@@ -68,6 +70,7 @@ export function PaymentAllocationModal({
   const [cashBaht, setCashBaht] = useState("");
   const [locationId, setLocationId] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
+  const [badTransferInput, setBadTransferInput] = useState(false);
   const [transferEnabled, setTransferEnabled] = useState(false);
   const [comment, setComment] = useState("");
   const [saving, setSaving] = useState(false);
@@ -109,7 +112,7 @@ export function PaymentAllocationModal({
           : "ยังไม่มีรับ–จ่ายสุทธิของสาขานี้ ระบบแนะนำโอนเต็มจำนวน";
   const parsedTransfer = transferEnabled ? parseCanonicalPaymentAmount(transferAmount || "0") : 0;
   const invalidTransfer = channel === "branch_and_transfer" && (
-    parsedTransfer === null || parsedTransfer < 0 || parsedTransfer > paymentAmount
+    badTransferInput || parsedTransfer === null || parsedTransfer > paymentAmount
   );
   const amounts = !invalidTransfer && parsedTransfer !== null
     ? derivePaymentAmounts(paymentAmount, parsedTransfer)
@@ -151,12 +154,14 @@ export function PaymentAllocationModal({
       summary?.summary?.netCashFlow,
     ).transferAmount);
     preserveTransferAmount.current = false;
+    setBadTransferInput(false);
     setTransferAmount(nextTransfer);
   }
 
   function selectChannel(nextChannel: PaymentChannel) {
     setChannel(nextChannel);
     setTransferEnabled(false);
+    setBadTransferInput(false);
     setTransferAmount("");
     preserveTransferAmount.current = false;
     setError(null);
@@ -167,9 +172,10 @@ export function PaymentAllocationModal({
   }
 
   async function submit() {
-    if (!online || !channel || submitting.current || invalidCash) return;
-    if (invalidLocation || invalidTransfer) {
-      setError(invalidLocation ? "กรุณาเลือกสาขาที่จ่ายส่วนต่าง" : "ยอดโอนต้องอยู่ระหว่าง 0 ถึงยอดรายการ และมีทศนิยมไม่เกิน 2 ตำแหน่ง");
+    if (blockedReason || !online || !channel || submitting.current || invalidCash) return;
+    if (invalidTransfer) return;
+    if (invalidLocation) {
+      setError("กรุณาเลือกสาขาที่จ่ายส่วนต่าง");
       return;
     }
     // A retry must send the same amount even if branch totals refresh.
@@ -303,14 +309,20 @@ export function PaymentAllocationModal({
                 max={paymentAmount}
                 step="0.01"
                 value={transferAmount}
+                aria-invalid={invalidTransfer}
+                aria-describedby={invalidTransfer ? `${fieldId}-transfer-error` : undefined}
+                onInput={(event) => {
+                  // A number input exposes both incomplete numbers and empty fields as "".
+                  setBadTransferInput(event.currentTarget.validity.badInput);
+                }}
                 onFocus={() => {
                   if (parseCanonicalPaymentAmount(transferAmount) === 0) {
                     preserveTransferAmount.current = true;
                     setTransferAmount("");
                   }
                 }}
-                onBlur={() => {
-                  if (transferAmount.trim() === "") {
+                onBlur={(event) => {
+                  if (!event.currentTarget.validity.badInput && transferAmount.trim() === "") {
                     preserveTransferAmount.current = true;
                     setTransferAmount("0");
                   }
@@ -324,6 +336,9 @@ export function PaymentAllocationModal({
                 className="focus-ring mt-2 w-full rounded-md border border-black/15 bg-white px-3 py-2 tabular-nums"
                 required
               />
+              {invalidTransfer && <p id={`${fieldId}-transfer-error`} className="mt-1 text-sm text-danger">
+                ยอดโอนต้องอยู่ระหว่าง 0 ถึงยอดรายการ และมีทศนิยมไม่เกิน 2 ตำแหน่ง
+              </p>}
               <p className="mt-1 text-pretty text-xs text-ink/60">
                 ค่าแนะนำจากรับ–จ่ายสุทธิ แก้ไขได้ไม่เกิน {formatPayrollCurrency(paymentAmount)}
               </p>
@@ -374,11 +389,11 @@ export function PaymentAllocationModal({
 
         <label className="mt-4 block text-sm font-semibold text-ink" htmlFor={`${fieldId}-comment`}>หมายเหตุ (ถ้ามี)</label>
         <textarea id={`${fieldId}-comment`} rows={3} value={comment} onChange={(event) => setComment(event.target.value)} disabled={saving} className="focus-ring mt-2 w-full rounded-md border border-black/15 px-3 py-2" />
-        {error && <p role="alert" className="mt-3 text-pretty text-sm font-semibold text-danger">{error}</p>}
+        {(blockedReason || error) && <p role="alert" className="mt-3 text-pretty text-sm font-semibold text-danger">{blockedReason || error}</p>}
         {!online && <p role="status" className="mt-3 text-sm font-semibold text-clay">{TIME_TRACKING_OFFLINE_MESSAGE}</p>}
         <div className="mt-6 flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={saving} className="focus-ring rounded-md bg-actionSecondary px-4 py-2 text-sm font-bold text-white hover:bg-actionSecondary/90">ยกเลิก</button>
-          <button type="submit" disabled={!online || saving || invalidCash || !channel || invalidLocation || invalidTransfer} className={cn("focus-ring rounded-md px-4 py-2 text-sm font-bold text-white disabled:opacity-50", "bg-commit hover:bg-commit/90")}>
+          <button type="submit" disabled={!!blockedReason || !online || saving || invalidCash || !channel || invalidLocation || invalidTransfer} className={cn("focus-ring rounded-md px-4 py-2 text-sm font-bold text-white disabled:opacity-50", "bg-commit hover:bg-commit/90")}>
             {saving ? "กำลังบันทึก..." : submitLabel}
           </button>
         </div>

@@ -4,6 +4,7 @@ import { useId, useMemo, useRef, useState } from "react";
 
 import { ModalShell } from "@/components/shared/ModalShell";
 import { formatPayrollCurrency } from "@/lib/time-tracking/format";
+import { isAdjustmentTarget, isPayrollNote, PAYROLL_NOTE_ERROR } from "@/lib/time-tracking/validation";
 import { cn } from "@/lib/cn";
 import type { Location } from "@/types";
 
@@ -17,6 +18,7 @@ export function WithdrawalAdjustmentModal({
   currentAmount,
   closedSlipFloor,
   managerMode,
+  blockedReason,
   locations,
   primaryLocationId,
   sourceLocationId,
@@ -26,6 +28,7 @@ export function WithdrawalAdjustmentModal({
   currentAmount: number;
   closedSlipFloor: number;
   managerMode: boolean;
+  blockedReason?: string | null;
   locations: Location[];
   primaryLocationId?: string | null;
   sourceLocationId?: string | null;
@@ -51,16 +54,14 @@ export function WithdrawalAdjustmentModal({
   const [error, setError] = useState<string | null>(null);
 
   const targetAmount = Number(targetText);
-  const validTarget = targetText.trim() !== ""
-    && /^\d+(?:\.\d{1,2})?$/.test(targetText.trim())
-    && Number.isFinite(targetAmount)
-    && targetAmount >= 0
-    && targetAmount <= 1_000_000_000;
+  const validTarget = /^\d+(?:\.\d{1,2})?$/.test(targetText.trim()) && isAdjustmentTarget(targetAmount);
+  const validReason = isPayrollNote(reason);
   const delta = validTarget ? Math.round((targetAmount - currentAmount) * 100) / 100 : 0;
   const belowFloor = validTarget && targetAmount < closedSlipFloor;
   const noOp = validTarget && delta === 0;
   const outsideSystem = managerMode && locationId === "__central_outside_system__";
-  const disabled = saving || !validTarget || belowFloor || noOp || (managerMode && !locationId);
+  const validLocation = !managerMode || outsideSystem || locations.some(item => item.id === locationId);
+  const disabled = saving || !!blockedReason || !validTarget || !validReason || belowFloor || noOp || !validLocation;
 
   async function submit() {
     if (disabled || submitting.current) return;
@@ -126,8 +127,8 @@ export function WithdrawalAdjustmentModal({
           {!validTarget
             ? "กรอกยอดตั้งแต่ 0 บาท และทศนิยมไม่เกิน 2 ตำแหน่ง"
             : belowFloor
-              ? "ยอดใหม่ต่ำกว่ายอดที่ถูกหักในสลิปเก่าซึ่งปิดแล้ว"
-              : noOp ? "ยอดใหม่ต้องต่างจากยอดปัจจุบัน" : "ปรับได้เฉพาะยอดของเดือนที่ยังไม่ปิดสลิป"}
+              ? "ยอดใหม่ต่ำกว่ายอดที่หักไว้แล้วจากสลิปที่ปิดหรือเงินพิเศษ"
+              : noOp ? "ยอดใหม่ต้องต่างจากยอดปัจจุบัน" : "ปรับลดได้เฉพาะส่วนที่ยังไม่ได้หักจากสลิปที่ปิดหรือเงินพิเศษ"}
         </p>
         {validTarget && !belowFloor && !noOp && (
           <div className={cn("mt-3 rounded-lg border p-3", delta > 0 ? "border-amber/30 bg-amber/10" : "border-leaf/25 bg-mint/30")}>
@@ -168,7 +169,7 @@ export function WithdrawalAdjustmentModal({
         <textarea
           id={`${fieldId}-reason`}
           rows={3}
-          maxLength={500}
+          aria-invalid={!validReason}
           value={reason}
           onChange={(event) => setReason(event.target.value)}
           disabled={saving}
@@ -176,8 +177,10 @@ export function WithdrawalAdjustmentModal({
           placeholder="เช่น คืนเงินส่วนที่เบิกเกิน หรือเพิ่มยอดตามหลักฐาน"
           className="mt-2 w-full rounded-md border border-black/15 px-3 py-2"
         />
-        <p id={`${fieldId}-reason-help`} className="mt-1 text-pretty text-xs text-ink/55">ไม่บังคับ สูงสุด 500 ตัวอักษร</p>
-        {error && <p role="alert" className="mt-3 text-pretty text-sm font-semibold text-danger">{error}</p>}
+        <p id={`${fieldId}-reason-help`} aria-live="polite" className={cn("mt-1 text-pretty text-xs", validReason ? "text-ink/55" : "text-danger")}>
+          {validReason ? "ไม่บังคับ สูงสุด 500 ตัวอักษร" : PAYROLL_NOTE_ERROR}
+        </p>
+        {(blockedReason || error) && <p role="alert" className="mt-3 text-pretty text-sm font-semibold text-danger">{blockedReason || error}</p>}
 
         <div className="mt-6 flex justify-end gap-3 border-t border-black/10 pt-4">
           <button

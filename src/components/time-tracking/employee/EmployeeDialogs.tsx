@@ -8,6 +8,7 @@ import { SlipPreviewModal } from "../SlipPreviewModal";
 import { LazyWithdrawalAdjustmentModal as WithdrawalAdjustmentModal } from "../LazyWithdrawalAdjustmentModal";
 import { bangkokToday, TIME_TRACKING_OFFLINE_MESSAGE } from "../policy";
 import type { PaymentAllocationInput } from "../contracts";
+import type { adjustmentDraft } from "./withdrawal-adjustment";
 
 type PreviewSource = { type: "withdrawal" | "payroll"; id: string };
 type PendingWithdrawal = { amount: number; effectiveDate: string };
@@ -15,25 +16,25 @@ type PendingWithdrawal = { amount: number; effectiveDate: string };
 export function EmployeeDialogs({
   isDebtModalOpen, onCloseDebt, saving, debtDueDate, setDebtDueDate, debtDescription,
   setDebtDescription, debtAmount, setDebtAmount, online, managedUserId, loadData, pendingWithdrawal,
-  setPendingWithdrawal, expenseLocations, primaryLocationId, createWithdrawal, pendingExpenseLocationTx,
-  setPendingExpenseLocationTx, submitWithdrawalExpenseLocation, adjustingWithdrawal, setAdjustingWithdrawal,
-  adjustmentSummaryByWithdrawal, canManageTime, submitWithdrawalAdjustment, previewSource, setPreviewSource, inputDialog,
+  setPendingWithdrawal, withdrawalBlock, expenseLocations, primaryLocationId, createWithdrawal, adjustingWithdrawal, setAdjustingWithdrawal,
+  adjustmentBlock, submitWithdrawalAdjustment, previewSource, setPreviewSource, inputDialog,
   setMutation,
 }: {
   isDebtModalOpen: boolean; onCloseDebt: () => void; saving: boolean;
   debtDueDate: string; setDebtDueDate: Dispatch<SetStateAction<string>>; debtDescription: string;
   setDebtDescription: Dispatch<SetStateAction<string>>; debtAmount: string; setDebtAmount: Dispatch<SetStateAction<string>>;
   online: boolean; managedUserId: string; loadData: () => Promise<void>; pendingWithdrawal: PendingWithdrawal | null;
+  withdrawalBlock: string | null;
   setPendingWithdrawal: Dispatch<SetStateAction<PendingWithdrawal | null>>; expenseLocations: Location[]; primaryLocationId?: string | null;
   createWithdrawal: (amount: number, effectiveDate: string | null, payment?: PaymentAllocationInput, comment?: string) => Promise<boolean>;
-  pendingExpenseLocationTx: any; setPendingExpenseLocationTx: Dispatch<SetStateAction<any>>;
-  submitWithdrawalExpenseLocation: (payment: PaymentAllocationInput, comment: string) => Promise<boolean>;
-  adjustingWithdrawal: any; setAdjustingWithdrawal: Dispatch<SetStateAction<any>>; adjustmentSummaryByWithdrawal: Map<any, any>;
-  canManageTime: boolean; submitWithdrawalAdjustment: (value: { targetAmount: number; locationId: string | null; reason: string }) => Promise<boolean>;
+  adjustingWithdrawal: ReturnType<typeof adjustmentDraft>; setAdjustingWithdrawal: (value: null) => void;
+  adjustmentBlock: string | null; submitWithdrawalAdjustment: (value: { targetAmount: number; locationId: string | null; reason: string }) => Promise<boolean>;
   previewSource: PreviewSource | null; setPreviewSource: Dispatch<SetStateAction<PreviewSource | null>>; inputDialog: ReactNode;
   setMutation: (next: boolean) => boolean;
 }) {
   const [debtError, setDebtError] = useState<string | null>(null);
+  const amount = Number(debtAmount);
+  const validAmount = /^\d+(?:\.\d{1,2})?$/.test(debtAmount) && Number.isFinite(amount) && amount > 0;
   return (
     <>
       {isDebtModalOpen && (
@@ -77,11 +78,17 @@ export function EmployeeDialogs({
                   disabled={saving}
                   id="time-payroll-debt-amount"
                   type="number"
+                  min="0.01"
+                  step="0.01"
+                  aria-invalid={!!debtAmount && !validAmount}
                   value={debtAmount}
                   onChange={(e) => setDebtAmount(e.target.value)}
                   className="w-full p-2 border border-black/20 rounded-md"
                   placeholder="0.00"
                 />
+                {debtAmount && !validAmount && (
+                  <p role="alert" className="text-sm text-clay">กรอกยอดอย่างน้อย 0.01 บาท ทศนิยมไม่เกิน 2 ตำแหน่ง</p>
+                )}
               </div>
             {debtError && <p role="alert" className="text-pretty text-sm text-clay">{debtError}</p>}
             <div className="flex justify-end gap-2 border-t border-black/10 pt-4">
@@ -95,7 +102,7 @@ export function EmployeeDialogs({
               </button>
               <button
                 type="button"
-                disabled={saving || !online || !debtDueDate || !debtAmount || !Number.isFinite(Number(debtAmount)) || Number(debtAmount) <= 0 || !debtDescription}
+                disabled={saving || !online || !debtDueDate || !validAmount || !debtDescription}
                 title={online ? undefined : TIME_TRACKING_OFFLINE_MESSAGE}
                 onClick={async () => {
                   if (!online) {
@@ -112,7 +119,7 @@ export function EmployeeDialogs({
                   try {
                     const res = await authFetch("/api/lanflow/time-tracking/admin", {
                       method: "POST", headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "CREATE_DEBT", payload: { user_id: managedUserId, amount: Number(debtAmount), effective_date: debtDueDate, description: debtDescription } })
+                      body: JSON.stringify({ action: "CREATE_DEBT", payload: { user_id: managedUserId, amount, effective_date: debtDueDate, description: debtDescription } })
                     });
                     if (res.ok) {
                       onCloseDebt();
@@ -139,40 +146,35 @@ export function EmployeeDialogs({
       {pendingWithdrawal && (
         <PaymentAllocationModal
           mode="create"
+          blockedReason={withdrawalBlock}
           locations={expenseLocations}
           paymentAmount={pendingWithdrawal.amount}
           amountLabel="ยอดเบิกที่ใช้จ่าย"
           primaryLocationId={primaryLocationId}
           onClose={() => setPendingWithdrawal(null)}
-          onSubmit={(payment, comment) => createWithdrawal(pendingWithdrawal.amount, pendingWithdrawal.effectiveDate, payment, comment)}
+          onSubmit={async (payment, comment) => {
+            if (!setMutation(true)) return false;
+            try {
+              return await createWithdrawal(pendingWithdrawal.amount, pendingWithdrawal.effectiveDate, payment, comment);
+            } finally {
+              setMutation(false);
+            }
+          }}
         />
       )}
-      {pendingExpenseLocationTx && (
-        <PaymentAllocationModal
+      {adjustingWithdrawal && (
+        <WithdrawalAdjustmentModal
+          currentAmount={adjustingWithdrawal.source.latestTarget}
+          closedSlipFloor={adjustingWithdrawal.closedSlipFloor}
+          managerMode={adjustingWithdrawal.managerMode}
+          blockedReason={adjustmentBlock}
           locations={expenseLocations}
-          paymentAmount={Number(pendingExpenseLocationTx.amount) || 0}
-          expectedPaymentRevision={pendingExpenseLocationTx.payment_revision ?? 0}
-          amountLabel="ยอดเบิกที่ใช้จ่าย"
           primaryLocationId={primaryLocationId}
-          onClose={() => setPendingExpenseLocationTx(null)}
-          onSubmit={submitWithdrawalExpenseLocation}
+          sourceLocationId={adjustingWithdrawal.source.expense_location_id}
+          onClose={() => setAdjustingWithdrawal(null)}
+          onSubmit={submitWithdrawalAdjustment}
         />
       )}
-      {adjustingWithdrawal && (() => {
-        const summary: any = adjustmentSummaryByWithdrawal.get(adjustingWithdrawal.id);
-        return (
-          <WithdrawalAdjustmentModal
-            currentAmount={Number(summary?.latestTarget ?? adjustingWithdrawal.amount) || 0}
-            closedSlipFloor={Number(summary?.closedSlipFloor) || 0}
-            managerMode={canManageTime}
-            locations={expenseLocations}
-            primaryLocationId={primaryLocationId}
-            sourceLocationId={adjustingWithdrawal.expense_location_id ?? null}
-            onClose={() => setAdjustingWithdrawal(null)}
-            onSubmit={submitWithdrawalAdjustment}
-          />
-        );
-      })()}
       {previewSource && (
         <SlipPreviewModal
           sourceType={previewSource.type}

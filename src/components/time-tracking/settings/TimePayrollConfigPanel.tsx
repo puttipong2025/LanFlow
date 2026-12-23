@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Settings2 } from "lucide-react";
 import { ModalShell } from "@/components/shared/ModalShell";
 import type { TimePayrollSettingsDto } from "@/lib/time-tracking/attendance-contract";
+import { WORKDAY_END_TIME } from "@/lib/time-tracking/attendance-validation";
 
 export function TimePayrollConfigPanel({
   settings,
@@ -25,9 +26,9 @@ export function TimePayrollConfigPanel({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || pending || !online) return;
+    if (submitting.current || pending || !online || !canConfigure) return;
     setError(null);
-    if (!/^\d{2}:\d{2}$/.test(time)) {
+    if (!WORKDAY_END_TIME.test(time)) {
       setError("กรุณาระบุเวลาในรูปแบบ ชั่วโมง:นาที");
       return;
     }
@@ -36,7 +37,7 @@ export function TimePayrollConfigPanel({
     try {
       if (await onSave(time)) setOpen(false);
       else setError("บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองใหม่");
-    } catch { setError("บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองใหม่"); }
+    } catch (error) { setError(error instanceof Error ? error.message : "บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองใหม่"); }
     finally { submitting.current = false; setBusy(false); }
   }
 
@@ -59,7 +60,8 @@ export function TimePayrollConfigPanel({
               <input disabled={pending} type="time" value={time} onChange={(event) => setTime(event.target.value)} className="focus-ring h-10 rounded-md border border-black/15 px-3" required aria-invalid={Boolean(error)} aria-describedby={error ? "time-payroll-config-error" : undefined} />
             </label>
             {error && <p id="time-payroll-config-error" role="alert" className="text-sm font-semibold text-danger">{error}</p>}
-            <button type="submit" disabled={pending || !online} className="focus-ring h-10 rounded-md bg-commit px-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{pending ? "กำลังบันทึก..." : "บันทึกให้มีผลวันถัดไป"}</button>
+            {!canConfigure && <p role="alert" className="text-sm font-semibold text-danger">ไม่มีสิทธิ์แก้ไขเวลาสิ้นสุดวันทำงาน</p>}
+            <button type="submit" disabled={pending || !online || !canConfigure} className="focus-ring h-10 rounded-md bg-commit px-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{pending ? "กำลังบันทึก..." : "บันทึกให้มีผลวันถัดไป"}</button>
           </form>
         </ModalShell>
       )}

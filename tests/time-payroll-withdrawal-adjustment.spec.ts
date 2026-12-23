@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { deleteConfirmedTransaction } from "./helpers/confirmed-payroll-transaction";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "http://127.0.0.1:54321";
@@ -121,12 +122,12 @@ test.describe.serial("locked withdrawal adjustment @time-payroll-withdrawal-adju
     try {
       for (const expenseLocation of [undefined, "bad-branch"]) {
         const invalid = await request.post(`${appUrl}/api/lanflow/time-tracking/admin`, {
-          headers, data: { action: "ADMIN_REQUEST_WITHDRAWAL_ADJUSTMENT", payload: { withdrawal_id: sourceId, target_amount: 1500, expense_location_id: expenseLocation } },
+          headers, data: { action: "ADMIN_REQUEST_WITHDRAWAL_ADJUSTMENT", payload: { withdrawal_id: sourceId, expected_base_amount: 1000, target_amount: 1500, expense_location_id: expenseLocation } },
         });
         expect(invalid.status()).toBe(400);
       }
       const created = await request.post(`${appUrl}/api/lanflow/time-tracking/admin`, {
-        headers, data: { action: "ADMIN_REQUEST_WITHDRAWAL_ADJUSTMENT", payload: { withdrawal_id: sourceId, target_amount: 1500, expense_location_id: null } },
+        headers, data: { action: "ADMIN_REQUEST_WITHDRAWAL_ADJUSTMENT", payload: { withdrawal_id: sourceId, expected_base_amount: 1000, target_amount: 1500, expense_location_id: null } },
       });
       expect(created.status(), await created.text()).toBe(200);
       const adjustmentId = (await created.json()).result.id;
@@ -137,19 +138,19 @@ test.describe.serial("locked withdrawal adjustment @time-payroll-withdrawal-adju
         .toMatchObject({ latestApprovedAdjustmentId: adjustmentId, latestTarget: 1500 });
       expect(data.adjustments.find((item: { id: string }) => item.id === adjustmentId)).toMatchObject({ expense_location_id: null, report_lock_no: null });
       const removed = await request.post(`${appUrl}/api/lanflow/time-tracking/admin`, {
-        headers, data: { action: "DELETE_TRANSACTION", payload: { transaction_id: adjustmentId } },
+        headers, data: { action: "DELETE_TRANSACTION", payload: { transaction_id: adjustmentId, adjustment: true } },
       });
       expect(removed.status(), await removed.text()).toBe(200);
       const target = await service.from("financial_transactions").select("remaining_amount,report_lock_no").eq("id", sourceId).single();
       expect(target.data).toMatchObject({ remaining_amount: 1000 });
       expect(target.data!.report_lock_no).toBeTruthy();
       const retry = await request.post(`${appUrl}/api/lanflow/time-tracking/admin`, {
-        headers, data: { action: "DELETE_TRANSACTION", payload: { transaction_id: adjustmentId } },
+        headers, data: { action: "DELETE_TRANSACTION", payload: { transaction_id: adjustmentId, adjustment: true } },
       });
       expect(retry.status()).toBe(409);
     } finally {
       await manager.rpc("delete_report_batch", { p_report_id: reportId });
-      await manager.rpc("delete_time_tracking_source_permanently", { p_source_type: "transaction", p_source_id: sourceId });
+      await deleteConfirmedTransaction(service, manager, sourceId);
       await service.auth.admin.deleteUser(employee.id);
     }
   });
@@ -201,10 +202,7 @@ test.describe.serial("locked withdrawal adjustment @time-payroll-withdrawal-adju
 
     const unlocked = await manager.rpc("delete_report_batch", { p_report_id: reportId });
     expect(unlocked.error).toBeNull();
-    const deleted = await manager.rpc("delete_time_tracking_source_permanently", {
-      p_source_type: "transaction",
-      p_source_id: source.data!.id,
-    });
+    const deleted = await deleteConfirmedTransaction(service, manager, source.data!.id);
     expect(deleted.error).toBeNull();
 
     const events = await service.from("dashboard_money_events")

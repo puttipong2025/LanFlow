@@ -64,7 +64,7 @@ test("approval uses the shared payment dialog and persists the displayed payer o
     }
     const { action, payload } = route.request().postDataJSON();
     if (action === "LIST_PAYROLL_SLIPS") {
-      await route.fulfill({ json: { slips: [{ ...slip, status, expense_location_id: payer, expense_location_name: payer ? branch.name : null, payment_channel: payer ? "branch_and_transfer" : "outside_system", payment_transfer_amount: transferAmount }] } });
+      await route.fulfill({ json: { slips: [{ ...slip, status, payment_revision: 0, expense_location_id: payer, expense_location_name: payer ? branch.name : null, payment_channel: payer ? "branch_and_transfer" : "outside_system", payment_transfer_amount: transferAmount }] } });
     } else if (action === "APPROVE_PAYROLL_SLIP") {
       approvalCalls++;
       expect(payload.payment).toMatchObject({ channel: "branch_and_transfer", expenseLocationId: branch.id, transferAmount: "125", expectedSourceAmount: 500 });
@@ -75,12 +75,19 @@ test("approval uses the shared payment dialog and persists the displayed payer o
       payer = payload.payment.expenseLocationId;
       transferAmount = Number(payload.payment.transferAmount);
       status = "APPROVED";
-      await route.fulfill({ json: { success: true } });
+      await route.fulfill({ json: { success: true, result: {
+        sourceType: "payroll_slip", sourceId: slip.id, status: "approved",
+        payment: { contractVersion: 1, channel: "branch_and_transfer", expenseLocationId: payer,
+          transferAmount, expectedSourceAmount: 500, branchPaidAmount: 375 },
+      } } });
     } else if (action === "CHANGE_PAYMENT_ALLOCATION") {
       expect(payload.payment).toMatchObject({ channel: "outside_system", expenseLocationId: null, transferAmount: null, expectedSourceAmount: 500 });
       payer = null;
       transferAmount = 0;
-      await route.fulfill({ json: { success: true } });
+      await route.fulfill({ json: { success: true, result: { status: "updated", payment: {
+        channel: "outside_system", contractVersion: 1, expenseLocationId: null,
+        expectedSourceAmount: 500, transferAmount: 0, branchPaidAmount: 0,
+      } } } });
     } else await route.continue();
   });
   await page.goto("/");
@@ -161,7 +168,7 @@ test("auto-approved payroll chooses the payer before creation and fits a narrow 
     if (action === "LIST_PAYROLL_SLIPS") {
       await route.fulfill({ json: { slips: created ? [{ ...slip, status: "APPROVED", expense_location_id: branch.id, expense_location_name: branch.name, payment_channel: "branch_and_transfer", payment_transfer_amount: 250 }] : [] } });
     } else if (action === "PREVIEW_PAYROLL_SLIP") {
-      await route.fulfill({ json: { preview: { netPay: 500 } } });
+      await route.fulfill({ json: { preview: { grossPay: 500, deductions: 0, netBeforeRounding: 500, netPay: 500 } } });
     } else if (action === "CREATE_PAYROLL_SLIP") {
       expect(payload).toMatchObject({
         user_id: employee.id,
@@ -171,7 +178,10 @@ test("auto-approved payroll chooses the payer before creation and fits a narrow 
       });
       createCalls++;
       created = true;
-      await route.fulfill({ json: { success: true } });
+      await route.fulfill({ json: { success: true, slip: { ...slip, status: "APPROVED", payment: {
+        contractVersion: 1, channel: "branch_and_transfer", expenseLocationId: branch.id,
+        expectedSourceAmount: 500, branchPaidAmount: 250, transferAmount: 250,
+      } } } });
     } else await route.continue();
   });
   await page.goto("/");

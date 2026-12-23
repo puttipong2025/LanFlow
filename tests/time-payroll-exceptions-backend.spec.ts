@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { deleteConfirmedPayrollSlip } from "./helpers/delete-confirmed-payroll-slip";
+import { deleteConfirmedTransaction } from "./helpers/confirmed-payroll-transaction";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "http://127.0.0.1:54321";
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
@@ -133,28 +135,34 @@ async function deleteEmployee(service: SupabaseClient, id: string, cleanupManage
   if (cleanupManager) {
     const slips = await service
       .from("payroll_slips")
-      .select("id")
+      .select("id,month,status,net_pay,payment_revision,expense_location_id")
       .eq("profile_id", id)
       .order("month", { ascending: false });
     expect(slips.error).toBeNull();
-    for (const slip of slips.data || []) {
-      const deleted = await cleanupManager.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "payroll_slip",
-        p_source_id: slip.id,
+    for (const { id: slipId, ...expected } of slips.data || []) {
+      const deleted = await cleanupManager.rpc("delete_time_tracking_payroll_slip_checked", {
+        p_slip_id: slipId, p_expected: expected,
       });
       expect(deleted.error).toBeNull();
     }
     const withdrawals = await service
       .from("financial_transactions")
-      .select("id")
+      .select("id,type,status,amount,payment_revision,expense_location_id")
       .eq("profile_id", id)
       .eq("type", "WITHDRAWAL")
       .is("parent_debt_id", null);
     expect(withdrawals.error).toBeNull();
-    for (const withdrawal of withdrawals.data || []) {
-      const deleted = await cleanupManager.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "transaction",
-        p_source_id: withdrawal.id,
+    const confirmations = new Map<string, object>();
+    if (withdrawals.data?.some(row => row.status === "APPROVED")) {
+      const summaries = await cleanupManager.rpc("get_withdrawal_adjustment_summaries", { p_profile_id: id });
+      expect(summaries.error).toBeNull();
+      for (const { withdrawalId, latestTarget, latestApprovedAdjustmentId, pendingAdjustmentId } of summaries.data) {
+        confirmations.set(withdrawalId, { latestTarget, latestApprovedAdjustmentId, pendingAdjustmentId });
+      }
+    }
+    for (const { id: transactionId, ...expected } of withdrawals.data || []) {
+      const deleted = await cleanupManager.rpc("delete_time_tracking_transaction_checked", {
+        p_transaction_id: transactionId, p_expected: { ...expected, ...confirmations.get(transactionId) },
       });
       expect(deleted.error).toBeNull();
     }
@@ -520,10 +528,7 @@ test.describe.serial("Exception attendance backend contract @time-payroll-except
         .single();
       expect(afterResume.error).toBeNull();
       expect(Number(afterResume.data!.remaining_amount)).toBe(1000);
-      const cleanup = await manager.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "transaction",
-        p_source_id: withdrawalId,
-      });
+      const cleanup = await deleteConfirmedTransaction(service, manager, withdrawalId);
       expect(cleanup.error).toBeNull();
     } finally {
       await deleteEmployee(service, employeeId);
@@ -2312,10 +2317,7 @@ test.describe.serial("Exception attendance backend contract @time-payroll-except
         p_expense_location_id: branchA,
       });
       expect(delegatedDecision.error).toBeNull();
-      const delegatedDelete = await delegated.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "transaction",
-        p_source_id: pendingWithdrawal.data!.id,
-      });
+      const delegatedDelete = await deleteConfirmedTransaction(service, delegated, pendingWithdrawal.data!.id);
       expect(delegatedDelete.error).toBeNull();
 
       const employeeOwnRead = await employee.rpc("get_time_payroll_attendance_month", {
@@ -2569,10 +2571,7 @@ test.describe.serial("Exception attendance backend contract @time-payroll-except
       expect(delegatedCreated.error).toBeNull();
       expect(delegatedCreated.data).toMatchObject({ status: "APPROVED", net_pay: 500 });
       const createdSlipId = (delegatedCreated.data as { id: string }).id;
-      const deletedOwnCreated = await delegated.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "payroll_slip",
-        p_source_id: createdSlipId,
-      });
+      const deletedOwnCreated = await deleteConfirmedPayrollSlip(service, delegated, createdSlipId);
       expect(deletedOwnCreated.error).toBeNull();
 
       const delegatedApproved = await delegated.rpc("create_time_tracking_payroll_slip", {
@@ -2593,10 +2592,7 @@ test.describe.serial("Exception attendance backend contract @time-payroll-except
         p_comment: null,
       });
       expect(delegatedMoveApproved.error).toBeNull();
-      const delegatedDeleteApproved = await delegated.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "payroll_slip",
-        p_source_id: approvedSlipId,
-      });
+      const delegatedDeleteApproved = await deleteConfirmedPayrollSlip(service, delegated, approvedSlipId);
       expect(delegatedDeleteApproved.error).toBeNull();
     } finally {
       for (const profileId of [

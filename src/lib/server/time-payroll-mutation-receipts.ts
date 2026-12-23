@@ -1,54 +1,47 @@
-import { isJsonObject, isUuid, sameUuid } from "@/lib/validation/primitives";
-import { isCurrencyPayment } from "@/lib/currency/payment";
-import { KIP_PAYMENT_METADATA_TOLERANCE, type PaymentAllocation } from "@/lib/time-tracking/payment-allocation";
+import { isIsoTimestamp, isoTimestampMicros, isJsonObject, isNonNegativePostgresInteger, isUuid, sameUuid } from "@/lib/validation/primitives";
+import { isPayrollMoney } from "@/lib/time-tracking/validation";
+import { matchesPayrollPayout } from "@/lib/time-tracking/payment-allocation";
 import { NextResponse } from "next/server";
 
-export function isNewTimePayrollRequestReceipt(data: unknown): data is Record<string, unknown> {
-  return isJsonObject(data) && isUuid(data.id) && (data.status === "pending" || data.status === "approved");
+export { isTimePayrollPaymentChangeReceipt, matchesPaymentAllocation } from "@/lib/time-tracking/payment-allocation";
+
+export function isExpenseLocationChangeReceipt(data: unknown, locationId: string | null) {
+  if (!isJsonObject(data)) return false;
+  // The legacy RPC returns only the status when the requested branch is already set.
+  if (data.status === "unchanged") return data.expenseLocationId === undefined && data.oldExpenseLocationId === undefined;
+  return data.status === "updated"
+    && (locationId === null ? data.expenseLocationId === null : sameUuid(data.expenseLocationId, locationId))
+    && (data.oldExpenseLocationId === null ? locationId !== null
+      : isUuid(data.oldExpenseLocationId) && !sameUuid(data.oldExpenseLocationId, locationId));
 }
 
-export function isDeletedTimePayrollSourceReceipt(data: unknown, sourceType: "transaction" | "payroll_slip", sourceId: string) {
-  return isJsonObject(data) && data.status === "deleted" && data.sourceType === sourceType
-    && sameUuid(data.sourceId, sourceId);
-}
+type EmployeeExtra = { id: string; approved_at: string; gross: number; deducted: number; net: number };
 
-function matchesCurrencyPayment(data: unknown, expected: PaymentAllocation["currencyPayment"]) {
-  if (!expected) return data == null;
-  if (!isCurrencyPayment(data)) return false;
-  // PostgreSQL stores exact decimals. Allow float differences only in the calculation metadata.
-  return data.kind === expected.kind && data.mode === expected.mode
-    && data.baht === expected.baht && data.kip === expected.kip
-    && data.rate === expected.rate && data.rateRevision === expected.rateRevision
-    && data.kipRoundingStep === expected.kipRoundingStep
-    && Math.abs(data.kipBeforeRounding - expected.kipBeforeRounding) <= KIP_PAYMENT_METADATA_TOLERANCE
-    && Math.abs(data.roundingDifference - expected.roundingDifference) <= KIP_PAYMENT_METADATA_TOLERANCE;
-}
-
-export function matchesPaymentAllocation(data: unknown, expected: PaymentAllocation) {
-  return isJsonObject(data) && data.contractVersion === expected.contractVersion && data.channel === expected.channel
-    && data.expectedSourceAmount === expected.expectedSourceAmount && data.transferAmount === expected.transferAmount
-    && data.branchPaidAmount === expected.branchPaidAmount
-    && matchesCurrencyPayment(data.currencyPayment, expected.currencyPayment)
-    && (expected.expenseLocationId === null
-      ? data.expenseLocationId === null
-      : sameUuid(data.expenseLocationId, expected.expenseLocationId));
-}
-
-export function isTimePayrollApprovalReceipt(
-  data: unknown, sourceType: "transaction" | "payroll_slip", sourceId: string,
-  decision: "APPROVED" | "REJECTED", expectedPayment: PaymentAllocation | null,
-) {
-  if (!isJsonObject(data) || data.status !== decision.toLowerCase()) return false;
-  if (expectedPayment ? !matchesPaymentAllocation(data.payment, expectedPayment) : data.payment != null) return false;
-  // The SQL replay path already checks the saved allocation of this locked source.
-  // Its legacy receipt omits both identity fields.
-  if (data.replayed === true && decision === "APPROVED" && expectedPayment
-    && data.sourceId === undefined && data.sourceType === undefined) return true;
-  return data.sourceType === sourceType && sameUuid(data.sourceId, sourceId);
-}
-
-export function isTimePayrollPaymentChangeReceipt(data: unknown, expected: PaymentAllocation) {
-  return isJsonObject(data) && data.status === "updated" && matchesPaymentAllocation(data.payment, expected);
+export function isPayrollExtraHistory(data: unknown, managed: boolean): data is Record<string, unknown> & { items: EmployeeExtra[] } {
+  if (!isJsonObject(data) || !Array.isArray(data.items)) return false;
+  if (managed && (!isPayrollMoney(data.balance) || typeof data.version !== "string"
+    || !/^[a-f0-9]{32}$/.test(data.version))) return false;
+  const seen = new Set<string>();
+  let previousTime: bigint | undefined;
+  let previousId = "";
+  for (const item of data.items) {
+    if (!isJsonObject(item) || !isUuid(item.id) || !isIsoTimestamp(item.approved_at)
+      || !isPayrollMoney(item.gross) || item.gross === 0 || !isPayrollMoney(item.deducted) || !isPayrollMoney(item.net)
+      || Math.round((item.net + item.deducted) * 100) !== Math.round(item.gross * 100)) return false;
+    if (managed && (!isNonNegativePostgresInteger(item.payment_revision)
+      || (item.report_lock_no != null && typeof item.report_lock_no !== "string")
+      || !matchesPayrollPayout(item.net, item.payment_channel, item.expense_location_id,
+        item.payment_transfer_amount, item.currency_payment))) return false;
+    // The delete button uses the same approved_at DESC, id DESC ordering as the database.
+    const time = isoTimestampMicros(item.approved_at);
+    const id = item.id.toLowerCase();
+    if (seen.has(id) || (previousTime !== undefined
+      && (time > previousTime || (time === previousTime && id >= previousId)))) return false;
+    seen.add(id);
+    previousTime = time;
+    previousId = id;
+  }
+  return true;
 }
 
 export function unconfirmedTimePayrollMutation() {

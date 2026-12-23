@@ -1,5 +1,7 @@
 import { expect, request as playwrightRequest, test } from "@playwright/test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { deleteConfirmedPayrollSlip } from "./helpers/delete-confirmed-payroll-slip";
+import { confirmedTransaction, deleteConfirmedTransaction } from "./helpers/confirmed-payroll-transaction";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "http://127.0.0.1:54321";
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
@@ -401,7 +403,7 @@ test.describe.serial("Time and Payroll delegated access @time-payroll-access", (
 
           const cleanup = await request.post("/api/lanflow/time-tracking/admin", { data: {
             action: "DELETE_TRANSACTION",
-            payload: { transaction_id: allowedTransactionId },
+            payload: await confirmedTransaction(service, allowedTransactionId),
           } });
           expect(cleanup.ok(), await cleanup.text()).toBeTruthy();
 
@@ -520,6 +522,8 @@ test.describe.serial("Time and Payroll delegated access @time-payroll-access", (
       }).select("id").single();
       expect(approvedSlip.error).toBeNull();
       approvedSlipId = approvedSlip.data!.id;
+      if (!pendingSlipId || !approvedSlipId) throw new Error("Missing payroll slip fixture ID");
+      if (!pendingTransactionId || !approvedTransactionId) throw new Error("Missing transaction fixture ID");
 
       const delegatedPaymentChange = await delegated.client.rpc("change_time_tracking_expense_location", {
         p_source_type: "transaction",
@@ -533,10 +537,9 @@ test.describe.serial("Time and Payroll delegated access @time-payroll-access", (
         ["transaction", approvedTransactionId],
         ["payroll_slip", approvedSlipId],
       ] as const) {
-        const deletion = await delegated.client.rpc("delete_time_tracking_source_permanently", {
-          p_source_type: sourceType,
-          p_source_id: sourceId,
-        });
+        const deletion = sourceType === "payroll_slip"
+          ? await deleteConfirmedPayrollSlip(service, delegated.client, sourceId)
+          : await deleteConfirmedTransaction(service, delegated.client, sourceId);
         expect(deletion.error?.message).toContain("Existing expense location access denied");
       }
 
@@ -546,23 +549,20 @@ test.describe.serial("Time and Payroll delegated access @time-payroll-access", (
       } });
       expect(zeroNetApproval.ok(), await zeroNetApproval.text()).toBeTruthy();
       const approvedZeroNetSlip = await service.from("payroll_slips")
-        .select("status, payment_contract_version")
+        .select("status, payment_contract_version, month, net_pay, payment_revision, expense_location_id")
         .eq("id", routePendingSlipId)
         .single();
       expect(approvedZeroNetSlip.error).toBeNull();
-      expect(approvedZeroNetSlip.data).toEqual({ status: "APPROVED", payment_contract_version: null });
+      expect(approvedZeroNetSlip.data).toMatchObject({ status: "APPROVED", payment_contract_version: null });
 
       const routeCreatorDelete = await delegatedRequest.post("/api/lanflow/time-tracking/admin", { data: {
         action: "DELETE_PAYROLL_SLIP",
-        payload: { slip_id: routePendingSlipId },
+        payload: { slip_id: routePendingSlipId, expected: approvedZeroNetSlip.data },
       } });
       expect(routeCreatorDelete.ok(), await routeCreatorDelete.text()).toBeTruthy();
       routePendingSlipId = null;
 
-      const creatorPendingSlipDelete = await delegated.client.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "payroll_slip",
-        p_source_id: pendingSlipId,
-      });
+      const creatorPendingSlipDelete = await deleteConfirmedPayrollSlip(service, delegated.client, pendingSlipId);
       expect(creatorPendingSlipDelete.error).toBeNull();
       pendingSlipId = null;
 
@@ -575,8 +575,10 @@ test.describe.serial("Time and Payroll delegated access @time-payroll-access", (
             expense_location_id: locationId,
           },
         },
-        { action: "DELETE_TRANSACTION", payload: { transaction_id: approvedTransactionId } },
-        { action: "DELETE_PAYROLL_SLIP", payload: { slip_id: approvedSlipId } },
+        { action: "DELETE_TRANSACTION", payload: await confirmedTransaction(service, approvedTransactionId) },
+        { action: "DELETE_PAYROLL_SLIP", payload: { slip_id: approvedSlipId, expected: {
+          status: "APPROVED", month: "2026-06", net_pay: 500, payment_revision: 0, expense_location_id: outsidePaymentLocationId,
+        } } },
       ]) {
         const response = await delegatedRequest.post("/api/lanflow/time-tracking/admin", { data: request });
         expect(response.status(), await response.text()).toBe(403);
@@ -590,24 +592,15 @@ test.describe.serial("Time and Payroll delegated access @time-payroll-access", (
       });
       expect(globalPaymentChange.error).toBeNull();
 
-      const globalApprovedTransactionDelete = await global.client.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "transaction",
-        p_source_id: approvedTransactionId,
-      });
+      const globalApprovedTransactionDelete = await deleteConfirmedTransaction(service, global.client, approvedTransactionId);
       expect(globalApprovedTransactionDelete.error).toBeNull();
       approvedTransactionId = null;
 
-      const globalPendingTransactionDelete = await global.client.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "transaction",
-        p_source_id: pendingTransactionId,
-      });
+      const globalPendingTransactionDelete = await deleteConfirmedTransaction(service, global.client, pendingTransactionId);
       expect(globalPendingTransactionDelete.error).toBeNull();
       pendingTransactionId = null;
 
-      const globalApprovedSlipDelete = await global.client.rpc("delete_time_tracking_source_permanently", {
-        p_source_type: "payroll_slip",
-        p_source_id: approvedSlipId,
-      });
+      const globalApprovedSlipDelete = await deleteConfirmedPayrollSlip(service, global.client, approvedSlipId);
       expect(globalApprovedSlipDelete.error).toBeNull();
       approvedSlipId = null;
     } finally {
@@ -618,11 +611,10 @@ test.describe.serial("Time and Payroll delegated access @time-payroll-access", (
         ["payroll_slip", routePendingSlipId],
         ["payroll_slip", approvedSlipId],
       ] as const) {
-        if (sourceId) {
-          await global.client.rpc("delete_time_tracking_source_permanently", {
-            p_source_type: sourceType,
-            p_source_id: sourceId,
-          });
+        if (sourceId && sourceType === "payroll_slip") {
+          await deleteConfirmedPayrollSlip(service, global.client, sourceId);
+        } else if (sourceId) {
+          await deleteConfirmedTransaction(service, global.client, sourceId);
         }
       }
       await delegatedRequest.dispose();

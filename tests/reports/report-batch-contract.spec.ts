@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type BrowserContext } from "@playwright/test";
+import { confirmedTransaction } from "../helpers/confirmed-payroll-transaction";
 import { createClient } from "@supabase/supabase-js";
 import { selectAppLocation } from "../helpers/select-app-location";
 import type { ReportDetails } from "@/types/reports";
@@ -1287,7 +1288,7 @@ test.describe.serial("Report batch contract @report-batch", () => {
       const lockedDelete = await superAdmin.request.post("/api/lanflow/time-tracking/admin", {
         data: {
           action: "DELETE_TRANSACTION",
-          payload: { transaction_id: withdrawal!.id },
+          payload: await confirmedTransaction(db, withdrawal!.id),
         },
       });
       expect(lockedDelete.status()).toBe(409);
@@ -1298,7 +1299,7 @@ test.describe.serial("Report batch contract @report-batch", () => {
       expect((await superAdmin.request.post("/api/lanflow/time-tracking/admin", {
         data: {
           action: "DELETE_TRANSACTION",
-          payload: { transaction_id: withdrawal!.id },
+          payload: await confirmedTransaction(db, withdrawal!.id),
         },
       })).ok()).toBeTruthy();
       withdrawalId = undefined;
