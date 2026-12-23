@@ -11,8 +11,6 @@ import { formatPayrollBalance } from "@/lib/time-tracking/format";
 import { canManageSystemFeatures, canManageTimePayroll } from "@/lib/permissions";
 import type { AttendanceMonthDto, PayrollPeriodStateDto } from "@/lib/time-tracking/attendance-contract";
 import type { Location, Profile } from "@/types";
-import { AttendanceCalendar } from "../attendance/AttendanceCalendar";
-import { AttendancePeriodControls } from "../periods/AttendancePeriodControls";
 import type { ApprovalType, PaymentAllocationInput } from "../contracts";
 import { usePayrollRefresh } from "../PayrollRefresh";
 import dynamic from "next/dynamic";
@@ -27,6 +25,8 @@ import { invalidatePaymentLocations } from "../invalidate-payment";
 import { PaymentChangeDialog, type PaymentSource } from "../PaymentChangeDialog";
 
 const ExtraPay = dynamic(() => import("./ExtraPay").then(module => module.ExtraPay), { ssr: false });
+const AttendanceCalendar = dynamic(() => import("../attendance/AttendanceCalendar").then(module => module.AttendanceCalendar), { ssr: false });
+const AttendancePeriodControls = dynamic(() => import("../periods/AttendancePeriodControls").then(module => module.AttendancePeriodControls), { ssr: false });
 
 export function EmployeeWorkspace({ profile, targetUserId, targetName, targetPrimaryLocationId, online, expenseLocations = [], hideHeading = false, allowManagerActions, paymentReadError, canManageCompensation = false, canDecide, canConfigure, onSavingChange, onApprove, onReject }: { profile: Profile, targetUserId?: string, targetName?: string, targetPrimaryLocationId?: string | null, online: boolean, expenseLocations?: Location[], hideHeading?: boolean, allowManagerActions?: boolean, paymentReadError?: string | null, canManageCompensation?: boolean, canDecide?: boolean, canConfigure?: boolean, onSavingChange?: (saving: boolean) => void, onApprove?: (type: ApprovalType, item: any) => Promise<boolean>, onReject?: (type: ApprovalType, item: any) => Promise<boolean> }) {
   const queryClient = useQueryClient();

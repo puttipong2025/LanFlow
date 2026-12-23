@@ -10,8 +10,7 @@ import type { WageRecalculationPreview } from "@/lib/time-tracking/wage-recalcul
 
 import type { ApprovalType, PaymentAllocationInput } from "../contracts";
 import { EmployeeWorkspace } from "../employee/EmployeeWorkspace";
-import { PayrollModal } from "../payroll/PayrollModal";
-
+const PayrollModal = dynamic(() => import("../payroll/PayrollModal").then(module => module.PayrollModal), { ssr: false });
 const AuditLogsModal = dynamic(() => import("../audit/AuditLogsModal").then(module => module.AuditLogsModal), { ssr: false });
 const WageRecalculationDialog = dynamic(() => import("../WageRecalculationDialog").then(module => module.WageRecalculationDialog), { ssr: false });
 
