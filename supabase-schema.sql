@@ -3247,7 +3247,14 @@ begin
         (select b.net_weight from public.rubber_bills b where b.id=new.bill_id));
     end if;
   end if;
-  if new.locked_correction and not private.rubber_actor_manager() then
+  -- The worker inserts a pending proposal then records the price snapshots.
+  -- Neither step may grant the submitter decision or cancellation rights.
+  if new.locked_correction and not private.rubber_actor_manager() and not (
+    new.operation='update' and not new.purchase_cancellation and new.request_status='pending'
+    and new.requested_by_user_id=private.rubber_execution_actor()
+    and 'locked_correction'=any(new.matched_reasons)
+    and private.queued_rubber_edit(new.location_id,new.client_temp_id,new.idempotency_key)
+  ) then
     raise exception 'PURCHASE_CORRECTION_FORBIDDEN: ต้องเป็น Super Admin หรือ System Manager';
   end if;
   return new;
@@ -10168,8 +10175,8 @@ begin
             code:='BILL_ALREADY_DELETED'; terminal:=true;
           elsif j.action in ('update','delete') and bill.id is not null and
             (bill.revision_no is distinct from (j.payload->>'expectedRevisionNo')::integer
-              or (private.active_report_no('rubber_bill',bill.id) is not null and (j.action<>'update' or not private.rubber_actor_manager()))
-              or (private.rubber_bill_has_active_transfer(bill.id) and (j.action<>'update' or not private.rubber_actor_manager()))) then
+              or (private.active_report_no('rubber_bill',bill.id) is not null and (j.action<>'update' or (j.product_type<>'rubber' and not private.rubber_actor_manager())))
+              or (private.rubber_bill_has_active_transfer(bill.id) and (j.action<>'update' or (j.product_type<>'rubber' and not private.rubber_actor_manager())))) then
             code:='BILL_CHANGED_OR_LOCKED'; terminal:=true;
           else
             r:=public.sync_rubber_bill(j.payload);
@@ -10588,6 +10595,22 @@ $$;
 
 
 ALTER FUNCTION "private"."purchase_dashboard_metrics"("p_location_id" "uuid", "p_product" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."queued_rubber_edit"("loc" "uuid", "client" "text", "key_text" "text") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  select exists (
+    select 1 from private.rubber_execution_job() j
+    join public.profiles p on p.id=j.actor_user_id and p.is_active and p.role='admin'
+    where j.product_type='rubber' and j.action='update'
+      and j.location_id=loc and j.client_temp_id=client and j.command_id::text=key_text
+  )
+$$;
+
+
+ALTER FUNCTION "private"."queued_rubber_edit"("loc" "uuid", "client" "text", "key_text" "text") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "private"."raise_report_lock"("p_report_no" "text") RETURNS "void"
@@ -12812,10 +12835,12 @@ begin
   end if;
 
   if v_bill.id is not null then
-    if private.active_report_no('rubber_bill', v_bill.id) is not null and (payload->>'operation'<>'update' or not private.rubber_actor_manager()) then
+    if private.active_report_no('rubber_bill', v_bill.id) is not null and (payload->>'operation'<>'update' or not (private.rubber_actor_manager()
+        or private.queued_rubber_edit(v_location_id,payload->>'clientTempId',payload->>'idempotencyKey'))) then
       return jsonb_build_object('disposition', 'failed', 'errorMessage', 'บิลอยู่ในรายงานแล้ว จึงดำเนินการไม่ได้');
     end if;
-    if private.rubber_bill_has_active_transfer(v_bill.id) and (payload->>'operation'<>'update' or not private.rubber_actor_manager()) then
+    if private.rubber_bill_has_active_transfer(v_bill.id) and (payload->>'operation'<>'update' or not (private.rubber_actor_manager()
+        or private.queued_rubber_edit(v_location_id,payload->>'clientTempId',payload->>'idempotencyKey'))) then
       return jsonb_build_object('disposition', 'failed', 'errorMessage', 'บิลอยู่ในรายการโอนเงินแล้ว จึงดำเนินการไม่ได้');
     end if;
     if private.rubber_evaluation_time() >= v_bill.created_at
@@ -14710,7 +14735,9 @@ begin
     end if;
 
     if private.currency_correction_requires_approval(payload,true) then v_reasons:=array_append(v_reasons,'currency_correction'); end if; if v_operation = 'update' and private.purchase_bill_locked(v_bill.id) then
-       if not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+       if not private.rubber_actor_manager()
+          and not private.queued_rubber_edit(v_location_id,v_client_temp_id,v_idempotency_key)
+       then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
        if not ('locked_correction' = any(v_reasons)) then v_reasons := array_append(v_reasons, 'locked_correction'); end if;
      end if;
      if cardinality(v_reasons) = 0 then
@@ -14791,14 +14818,16 @@ begin
     end if;
 
     v_report_no := private.active_report_no('rubber_bill', v_bill.id);
-    if v_report_no is not null and (v_operation <> 'update' or not private.rubber_actor_manager()) then
+    if v_report_no is not null and (v_operation <> 'update' or not (private.rubber_actor_manager()
+        or private.queued_rubber_edit(v_location_id,v_client_temp_id,v_idempotency_key))) then
       return jsonb_build_object(
         'status', 'failed',
         'errorMessage', 'บิลอยู่ในรายงาน ' || v_report_no || ' แล้ว จึงสร้างคำขอไม่ได้'
       );
     end if;
 
-    if private.rubber_bill_has_active_transfer(v_bill.id) and (v_operation <> 'update' or not private.rubber_actor_manager()) then
+    if private.rubber_bill_has_active_transfer(v_bill.id) and (v_operation <> 'update' or not (private.rubber_actor_manager()
+        or private.queued_rubber_edit(v_location_id,v_client_temp_id,v_idempotency_key))) then
       return jsonb_build_object(
         'status', 'failed',
         'errorMessage', 'บิลอยู่ในรายการโอนเงินแล้ว จึงสร้างคำขอไม่ได้'
@@ -14822,7 +14851,9 @@ begin
     end if;
 
     if private.currency_correction_requires_approval(payload,true) then v_reasons:=array_append(v_reasons,'currency_correction'); end if; if v_operation = 'update' and private.purchase_bill_locked(v_bill.id) then
-       if not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+       if not private.rubber_actor_manager()
+          and not private.queued_rubber_edit(v_location_id,v_client_temp_id,v_idempotency_key)
+       then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
        if not ('locked_correction' = any(v_reasons)) then v_reasons := array_append(v_reasons, 'locked_correction'); end if;
      end if;
      if cardinality(v_reasons) = 0 then
@@ -33433,7 +33464,10 @@ begin
   if payload->>'operation'='update' and payload->>'queueAction' is null then
     select id into bill from public.rubber_bills where client_temp_id=payload->>'clientTempId'
       and location_id=(payload->>'locationId')::uuid;
-    if private.purchase_bill_locked(bill) and not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
+    if private.purchase_bill_locked(bill) and not private.rubber_actor_manager()
+       and not (private.purchase_product()='rubber' and exists (
+         select 1 from public.profiles where id=auth.uid() and is_active and role='admin'
+       )) then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
   elsif payload->>'queueAction' in ('approve','cancel') then
     select * into request from public.rubber_bill_approval_requests where id=(payload->>'targetRequestId')::uuid;
     if request.locked_correction and not private.rubber_actor_manager() then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
@@ -34286,6 +34320,11 @@ begin
     select * into v_old from public.rubber_bill_approval_requests
       where location_id=v_location and client_temp_id=v_client and request_status='pending' for update;
     if v_old.id is not null then
+      -- Replacing the pending proposal would implicitly reject it.
+      if v_old.product_type='rubber' and v_old.locked_correction and not private.rubber_actor_manager() then
+        return jsonb_build_object('status','conflict','errorCode','STALE_COMMAND_CONTEXT',
+          'errorMessage','บิลนี้มีคำขอที่รอผู้จัดการตรวจสอบ','commandId',v_command);
+      end if;
       if v_old.operation='create' and payload->>'operation' <> 'create' then
         return jsonb_build_object('status','failed','errorMessage','บิลยังไม่ถูกสร้าง กรุณาจัดการคำขอสร้างก่อน','errorCode','PENDING_CREATE');
       end if;
@@ -45559,6 +45598,10 @@ REVOKE ALL ON FUNCTION "private"."purchase_daily_source_id"("p_product" "text", 
 
 
 REVOKE ALL ON FUNCTION "private"."purchase_dashboard_metrics"("p_location_id" "uuid", "p_product" "text") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."queued_rubber_edit"("loc" "uuid", "client" "text", "key_text" "text") FROM PUBLIC;
 
 
 

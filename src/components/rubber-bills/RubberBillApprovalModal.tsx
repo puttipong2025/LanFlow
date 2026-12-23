@@ -37,6 +37,10 @@ const reasonLabels: Record<RubberBillApprovalReason, string> = {
   locked_correction: "แก้บิลที่ผูกเอกสาร",
 };
 
+function isLockedEdit(request: RubberBill) {
+  return request.approvalOperation === "update" && request.approvalReasons?.includes("locked_correction");
+}
+
 function approvalSummary(request: RubberBill) {
   return request.approvalProposedSummary ?? {
     customerName: request.customerName,
@@ -157,6 +161,7 @@ export function RubberBillApprovalModal({
     return null;
   }
   const selectedBlock = confirmation && actionBlock(confirmation.bill);
+  const rejectingEdit = confirmation?.kind === "delete" && isLockedEdit(confirmation.bill);
   const requestChanged = confirmation && !selectedBlock && !queue.bills.some(bill => matchesReviewedRequest(bill, confirmation.bill));
   const canReview = confirmation?.kind === "approve" && !selectedBlock && !requestChanged;
   const needsPrice = canReview && !canManageSettings;
@@ -239,7 +244,7 @@ export function RubberBillApprovalModal({
     try {
       setBusyIds(previous => new Set(previous).add(request.approvalRequestId!));
       await deleteRequest(request.approvalRequestId, request.locationId);
-      toast.message("ส่งคำสั่งลบแล้ว รอยืนยันผล");
+      toast.message(isLockedEdit(request) ? "ส่งคำสั่งปฏิเสธคำขอแล้ว รอยืนยันผล" : "ส่งคำสั่งลบแล้ว รอยืนยันผล");
     } catch (error) {
       setBusyIds(previous => { const next = new Set(previous); next.delete(request.approvalRequestId!); return next; });
       const message = error instanceof Error ? error.message : "ลบคำขอไม่สำเร็จ";
@@ -342,6 +347,7 @@ export function RubberBillApprovalModal({
             ) : visibleRequests.map((request) => {
               const summary = approvalSummary(request);
               const blocked = actionBlock(request);
+              const rejectLabel = isLockedEdit(request) ? "ปฏิเสธคำขอแก้ไข" : "ลบคำขอถาวร";
               return (
                 <article key={request.id} className="rounded-lg border border-black/10 bg-field/20 p-4 text-sm">
                   {actionErrors[`${profile.id}:${request.locationId}:${request.approvalRequestId}`] && (
@@ -369,12 +375,12 @@ export function RubberBillApprovalModal({
                         disabled={Boolean(blocked) || busyIds.has(request.approvalRequestId ?? "")}
                         onClick={() => setConfirmation({ kind: "delete", bill: request })}
                         className="focus-ring inline-flex h-11 items-center gap-1.5 rounded-lg bg-rose-600 px-3 font-bold text-white disabled:opacity-50"
-                        title="ลบคำขอถาวร"
-                        aria-label={busyIds.has(request.approvalRequestId ?? "") ? "รอผลคำสั่ง" : "ลบคำขอถาวร"}
+                        title={rejectLabel}
+                        aria-label={busyIds.has(request.approvalRequestId ?? "") ? "รอผลคำสั่ง" : rejectLabel}
                         aria-busy={busyIds.has(request.approvalRequestId ?? "")}
                       >
                         <Trash2 size={16} />
-                        {busyIds.has(request.approvalRequestId ?? "") ? "รอผล" : "ลบ"}
+                        {busyIds.has(request.approvalRequestId ?? "") ? "รอผล" : isLockedEdit(request) ? "ปฏิเสธ" : "ลบ"}
                       </button>
                     </div>
                     <div className="min-w-0 flex-1 space-y-2">
@@ -432,9 +438,12 @@ export function RubberBillApprovalModal({
       </div>
       <AlertDialog confirmClassName={confirmation?.kind === "delete" ? undefined : "bg-commit hover:bg-commit/90"}
         open={confirmation !== null}
-        title={confirmation?.kind === "delete" ? "ลบคำขอถาวร?" : "อนุมัติคำขอนี้?"}
-        description={approvalBlock ?? (confirmation?.kind === "delete" ? "คำขอจะถูกลบถาวรและกู้คืนไม่ได้ แต่บิลจริงจะไม่ถูกสร้างหรือแก้ไข" : "ระบบจะตรวจ revision และ relation lock ล่าสุดก่อนบันทึก")}
-        confirmLabel={confirmation?.kind === "delete" ? "ยืนยันลบคำขอ" : "ยืนยันอนุมัติ"}
+        title={rejectingEdit ? "ปฏิเสธคำขอแก้ไขบิล?" : confirmation?.kind === "delete" ? "ลบคำขอถาวร?" : "อนุมัติคำขอนี้?"}
+        description={approvalBlock ?? (rejectingEdit
+          ? "ระบบจะลบเฉพาะคำขอแก้ไข บิลเดิมและเอกสารที่เกี่ยวข้องจะคงเดิม"
+          : confirmation?.kind === "delete" ? "คำขอจะถูกลบถาวรและกู้คืนไม่ได้ แต่บิลจริงจะไม่ถูกสร้างหรือแก้ไข"
+          : "ระบบจะตรวจรุ่นบิลและเอกสารที่เกี่ยวข้องอีกครั้งก่อนบันทึก")}
+        confirmLabel={rejectingEdit ? "ยืนยันปฏิเสธ" : confirmation?.kind === "delete" ? "ยืนยันลบคำขอ" : "ยืนยันอนุมัติ"}
         confirmDisabled={confirmDisabled}
         busy={false}
         onCancel={() => setConfirmation(null)}

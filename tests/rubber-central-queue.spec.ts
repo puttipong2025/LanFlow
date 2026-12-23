@@ -993,6 +993,34 @@ for (const operation of ['create', 'update'] as const) test(`lost admission ackn
   expect(requests).toEqual([`GET:${stuck.payload.commandId}`, `POST:${waiting.payload.commandId}`]);
 });
 
+test("a previously unacknowledged locked edit releases the following bill on pending approval", async () => {
+  const first = await independentBill(7);
+  const edit = { ...first, operation: "update" as const, serverId: server, serverSubmissionAttempted: true,
+    payload: { ...first.payload, operation: "update", expectedServerId: server, expectedRevisionNo: 2 } };
+  await queue.updateSyncEvent(edit);
+  const next = await independentBill(8);
+  const requests: string[] = [];
+  const sync = runner(async (_url, init) => {
+    if (init?.method !== "POST") {
+      requests.push("lookup");
+      return Response.json({}, { status: 404 });
+    }
+    const payload = JSON.parse(String(init.body));
+    requests.push(payload.commandId);
+    if (payload.commandId === edit.payload.commandId) {
+      return Response.json({ ...row(edit, true), result: { commandId: payload.commandId,
+        operation: "update", clientTempId: edit.id, status: "pending_approval", requestId: crypto.randomUUID() } });
+    }
+    const receipt = row(next, true);
+    return Response.json({ ...receipt, result: { ...receipt.result, serverBillNo: next.payload.localBillNo + "-1" } });
+  });
+  const queryClient = new QueryClient();
+  await sync.runRubberCentralQueue(queryClient, owner);
+  expect(requests).toEqual(["lookup", edit.payload.commandId, next.payload.commandId]);
+  expect(await sync.rubberOwnerWork(owner)).toHaveLength(0);
+  queryClient.clear();
+});
+
 test('explicit receipt recovery preserves admission backoff for an unknown command', async () => {
   const event = await fixture();
   await queue.updateSyncEvent({ ...event, serverSubmissionAttempted: true, nextAttemptAt: Date.now() + 30_000 } as queue.SyncEvent);

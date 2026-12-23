@@ -224,6 +224,8 @@ export function RubberBillsTable({
                       <span
                         className="w-fit rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800"
                         title={bill.approvalReasons?.map((reason) => {
+                          if (reason === "locked_correction") return "บิลติดล็อกเอกสาร ต้องรอ System Manager หรือ Super Admin ตรวจสอบ";
+                          if (reason === "currency_correction") return "แก้สกุลเงินที่ยืนยันแล้ว";
                           if (reason === "price") return "ราคาเกินเพดาน";
                           if (reason === "non_current_date") return "วันที่ไม่ใช่วันปัจจุบัน";
                           return "พ้นเวลาที่กำหนด";
@@ -233,6 +235,8 @@ export function RubberBillsTable({
                           ? bill.approvalReasons?.includes("locked_correction") ? "ยกเลิกบิล" : "ลบ" : "แก้ไข"}
                         {bill.approvalReasons?.length
                           ? ` · ${bill.approvalReasons.map((reason) => {
+                            if (reason === "locked_correction") return "บิลติดล็อก";
+                            if (reason === "currency_correction") return "สกุลเงิน";
                             if (reason === "price") return "ราคา";
                             if (reason === "non_current_date") return "วันที่";
                             return "เวลา";

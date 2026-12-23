@@ -418,7 +418,10 @@ test("approval confirmation keeps blocked requests open and still deduplicates s
   priceError = true;
   expect(render("0", "approve", false).description).toContain("ตรวจเพดานไม่สำเร็จ");
   missingPrice = false; priceError = false;
-  locked = true; cancellation = true;
+  locked = true;
+  expect(render("0", "delete").description).toContain("ลบเฉพาะคำขอแก้ไข");
+  expect(render("0", "delete").confirmDisabled).toBe(false);
+  cancellation = true;
   expect(render("0", "approve").confirmDisabled).toBe(true);
   reviewReady = true;
   expect(render("0", "approve").confirmDisabled).toBe(false);
