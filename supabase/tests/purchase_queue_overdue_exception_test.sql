@@ -55,7 +55,7 @@ select extensions.ok((select bool_and(next_attempt_at<=clock_timestamp()) from p
  where client_temp_id='lock-fixture-13'),'ending the cash-count session wakes the paused job before manual unlock');
 insert into public.cash_count_sessions(id,location_id,cutoff_at,expires_at,started_by_user_id,started_by_name,started_by_phone)
 values('dd170001-0000-4000-8000-000000000004','dd170001-0000-4000-8000-000000000002',
- clock_timestamp(),clock_timestamp()+interval '30 minutes','dd170001-0000-4000-8000-000000000001','Fixture','0899917171');
+ statement_timestamp(),statement_timestamp()+interval '30 minutes','dd170001-0000-4000-8000-000000000001','Fixture','0899917171');
 select private.process_rubber_queue_batch(20,'dd170001-0000-4000-8000-000000000002');
 select extensions.is((select state from private.rubber_queue_jobs where client_temp_id='lock-fixture-13'),
  'paused','a woken job stays paused when a new count starts before the worker runs');

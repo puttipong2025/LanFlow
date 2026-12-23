@@ -14734,13 +14734,10 @@ begin
       v_reasons := array_append(v_reasons, 'price');
     end if;
 
-    if private.currency_correction_requires_approval(payload,true) then v_reasons:=array_append(v_reasons,'currency_correction'); end if; if v_operation = 'update' and private.purchase_bill_locked(v_bill.id) then
-       if not private.rubber_actor_manager()
-          and not private.queued_rubber_edit(v_location_id,v_client_temp_id,v_idempotency_key)
-       then raise exception 'PURCHASE_CORRECTION_FORBIDDEN'; end if;
-       if not ('locked_correction' = any(v_reasons)) then v_reasons := array_append(v_reasons, 'locked_correction'); end if;
-     end if;
-     if cardinality(v_reasons) = 0 then
+    if private.currency_correction_requires_approval(payload,true) then
+      v_reasons:=array_append(v_reasons,'currency_correction');
+    end if;
+    if cardinality(v_reasons) = 0 then
       return public.sync_rubber_bill_core_20260725010000(payload);
     end if;
   else
