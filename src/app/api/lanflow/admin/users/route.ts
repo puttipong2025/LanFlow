@@ -1,3 +1,4 @@
+import { weakPasswordMessage } from "@/lib/server/weak-password";
 import { NextRequest, NextResponse } from "next/server";
 import { requireRoleOrSystemManager } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
@@ -208,6 +209,8 @@ export async function POST(request: NextRequest) {
     });
 
     if (authError) {
+      const weakPassword = weakPasswordMessage(authError);
+      if (weakPassword) return NextResponse.json({ errorMessage: weakPassword }, { status: 422, headers: { "Cache-Control": "private, no-store" } });
       if (authError.code === "phone_exists" || authError.code === "user_already_exists") {
         return NextResponse.json(
           { errorMessage: "เบอร์โทรนี้มีบัญชีผู้ใช้แล้ว" },

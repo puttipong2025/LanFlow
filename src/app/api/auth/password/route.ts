@@ -1,3 +1,4 @@
+import { weakPasswordMessage } from "@/lib/server/weak-password";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getSupabasePublishableKey, getSupabaseUrl } from "@/lib/supabase/config";
@@ -133,7 +134,7 @@ export async function POST(request: NextRequest) {
       );
     }
     return NextResponse.json(
-      { errorMessage: "เปลี่ยนรหัสผ่านไม่สำเร็จ กรุณาลองใหม่" },
+      { errorMessage: weakPasswordMessage(changeError) ?? "เปลี่ยนรหัสผ่านไม่สำเร็จ กรุณาลองใหม่" },
       { status: 400, headers: NO_STORE_HEADERS },
     );
   }

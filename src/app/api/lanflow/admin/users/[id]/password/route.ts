@@ -1,3 +1,4 @@
+import { weakPasswordMessage } from "@/lib/server/weak-password";
 import { NextRequest, NextResponse } from "next/server";
 
 import {
@@ -224,7 +225,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       } catch {
         // The audit remains pending and replay is blocked until manually reviewed.
       }
-      return NextResponse.json({ errorMessage: "รีเซ็ตรหัสผ่านไม่สำเร็จ" }, { status: 400 });
+      return NextResponse.json({ errorMessage: weakPasswordMessage(changed.error) ?? "รีเซ็ตรหัสผ่านไม่สำเร็จ" }, { status: 400 });
     }
   } catch {
     try {

@@ -14,7 +14,7 @@ for (const status of [200, 422, 429, 503]) {
       "@/lib/server/supabase-admin": { createSupabaseAdminClient: () => {
         const query = { update: () => { profileWrites++; return query; }, eq: () => query, select: () => query, maybeSingle: async () => ({ error: null, data: { id } }) };
         return { from: () => query, auth: { admin: { updateUserById: async () => {
-          authWrites++; return { error: status === 200 ? null : { status, message: status === 422 ? "New password rejected" : "Request unavailable" } };
+          authWrites++; return { error: status === 200 ? null : { status, code: status === 422 ? "weak_password" : "unavailable", message: status === 422 ? "New password rejected" : "Request unavailable" } };
         } } } };
       } },
     });
@@ -24,6 +24,7 @@ for (const status of [200, 422, 429, 503]) {
       expect(response.headers.get("Retry-After")).toBe("3");
       expect((await response.json()).errorMessage).toContain("ลองเข้าสู่ระบบด้วยรหัสใหม่ก่อน");
     }
+    if (status === 422) expect((await response.json()).errorMessage).toContain("รหัสผ่านอื่น");
     expect(authWrites).toBe(1);
     expect(profileWrites).toBe(status === 200 ? 2 : 1);
   });

@@ -14,7 +14,7 @@ function failingProfilesQuery() {
   return query;
 }
 
-function routeDependencies() {
+function routeDependencies(createError: unknown = new Error(diagnostic)) {
   const supabase = { from: () => failingProfilesQuery() };
   return {
     "@/lib/server/auth": {
@@ -28,7 +28,7 @@ function routeDependencies() {
       createSupabaseAdminClient: () => ({
         auth: {
           admin: {
-            createUser: async () => ({ data: { user: null }, error: new Error(diagnostic) }),
+            createUser: async () => ({ data: { user: null }, error: createError }),
             deleteUser: async () => ({ error: null }),
           },
         },
@@ -722,3 +722,16 @@ for (const mutation of [
     expect(adminClientCalls).toBe(0);
   });
 }
+
+
+test("weak password rejection is actionable and never becomes a server fault", async () => {
+  const route = loadSourceModule<typeof import("../src/app/api/lanflow/admin/users/route")>(
+    "src/app/api/lanflow/admin/users/route.ts", routeDependencies({ code: "weak_password", status: 422, message: diagnostic }),
+  );
+  const response = await route.POST(new Request("http://local/api/lanflow/admin/users", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Weak fixture", phone: "0800000000", password: "password123", role: "user", locationIds: [] }),
+  }) as never);
+  expect(response.status).toBe(422);
+  expect((await response.json()).errorMessage).toContain("รหัสผ่านอื่น");
+});
