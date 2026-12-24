@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import webpack from "webpack";
 
 let bundle: string;
+const chunks = new Map<string, string>();
 test.beforeAll(async () => {
   test.setTimeout(90_000);
   const dir = mkdtempSync(join(tmpdir(), "lanflow-phone-ui-"));
@@ -29,7 +30,7 @@ test.beforeAll(async () => {
       onCreateUser:async body=>{await fetch('/test-create',{method:'POST',body:JSON.stringify(body)});return false},onCreateLocation:async()=>false};
     createRoot(document.getElementById('root')).render(<QueryClientProvider client={new QueryClient()}>{location.pathname==='/login'?<LoginPage/>:location.pathname.startsWith('/edit')?<AccountSecurityControls user={user} actorId={profile.id}/>:<AdminContent {...props}/>}</QueryClientProvider>);`);
   await new Promise<void>((accept, reject) => {
-    const compiler = webpack({ mode: "development", devtool: false, entry, output: { path: dir, filename: "bundle.js" },
+    const compiler = webpack({ mode: "development", devtool: false, entry, output: { path: dir, filename: "bundle.js", publicPath: "https://phone-auth.test/assets/" },
       resolve: { extensions: [".tsx", ".ts", ".js"], modules: [resolve("node_modules")], alias: {
         "@/components/AuthProvider": provider, "@/lib/auth-fetch": authFetch, "@/lib/browser-bootstrap": bootstrap,
         "@/lib/supabase/client": client, "@/hooks/useBrowserApprovals": approvals, "@": resolve("src"),
@@ -39,10 +40,15 @@ test.beforeAll(async () => {
       ? reject(error ?? new Error(stats?.toString({ all: false, errors: true }))) : accept()));
   });
   bundle = readFileSync(join(dir, "bundle.js"), "utf8");
+  for (const name of readdirSync(dir).filter(name => name.endsWith(".js"))) {
+    chunks.set(`/assets/${name}`, readFileSync(join(dir, name), "utf8"));
+  }
 });
 
 test.beforeEach(async ({ page }) => {
   await page.route("https://phone-auth.test/**", route => {
+    const chunk = chunks.get(new URL(route.request().url()).pathname);
+    if (chunk) return route.fulfill({ contentType: "text/javascript", body: chunk });
     if (route.request().url().endsWith("/api/auth/me")) return route.fulfill({ status: 401, contentType: "application/json", body: "{}" });
     if (route.request().method() === "POST") return route.fulfill({ contentType: "application/json", body: JSON.stringify({ error: { message: "Invalid login" } }) });
     if (route.request().method() === "PATCH") return route.fulfill({ contentType: "application/json", body: JSON.stringify({ success: true, phone: "+8562023123456" }) });

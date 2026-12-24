@@ -1,7 +1,7 @@
 import { getSyncDb, BUSINESS_CACHE_META_STORE, RUBBER_BILL_RECEIPT_STORE, RUBBER_BILL_RECEIPT_TOMBSTONE_STORE } from "@/lib/idb-core";
 import type { RubberBillReceiptSnapshot } from "@/lib/rubber-bill-receipts-idb";
 import { type CacheMetadata, type ReceiptCheck, validateReceiptChecks } from "./protocol";
-import { buildRubberBillReceiptModel } from "@/components/rubber-bills/bill-display";
+import { buildRubberBillReceiptModel } from "@/lib/rubber-bills/receipt-model";
 
 export async function readCacheMetadata(key: string): Promise<CacheMetadata | null> {
   const db = await getSyncDb();

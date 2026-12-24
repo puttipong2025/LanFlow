@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/auth-fetch";
-import { DEFAULT_SPACING, parseReceiptSpacing, type ReceiptSpacing } from "./receipt-spacing";
+import { DEFAULT_SPACING, parseReceiptSpacing, type ReceiptSpacing } from "./receipt-spacing-settings";
 
 export const RECEIPT_SPACING_ENDPOINT = "/api/lanflow/receipt-spacing";
 const key = (owner: string) => `lanflow:receipt-spacing:${owner}`;

@@ -1,21 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { renderRubberBillReceiptHtml, type RubberBillReceiptModel } from "../src/components/rubber-bills/bill-display";
 import { renderFscCoupon } from "../src/lib/rubber-bills/fsc-coupon";
-import { readFileSync } from "node:fs";
-import ts from "typescript";
+import { receiptBrowserCode } from "./helpers/receipt-browser-code";
 
 const model: RubberBillReceiptModel = { receiptKind: "synced", referenceLabel: "เลขที่บิล", referenceNo: "BILL-456", billDate: "2026-12-15", customerName: "ตัวอย่าง", approvalLabel: "ไม่ต้องอนุมัติ", hasZeroPrice: false, weighItems: [], deductions: [], totalWeight: 1000, deductWeight: 0, netWeight: 1000, rubberValue: 20000, averagePrice: 20, deductionTotal: 0, netTotal: 20000, netTotalText: "สองหมื่นบาทถ้วน" };
 test("the production browser PDF renderer accepts the embedded monochrome QR for all products", async ({ page }) => {
-  const code = ts.transpileModule(readFileSync("src/lib/rubber-bills/print-receipt.ts", "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const code = receiptBrowserCode("fscPdf");
   for (const productType of ["cassava", "dried_cassava"] as const) {
     const html = renderRubberBillReceiptHtml({ ...model, productType }, { fscCouponHtml: renderFscCoupon(model) });
     await page.setContent(html);
     expect(await page.locator(".line-qr").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 540)).toBe(true);
     expect(await page.locator(".coupon").count()).toBe(2);
     expect(await page.locator(".coupons").evaluate(el => el.getBoundingClientRect().right <= document.body.getBoundingClientRect().right + 1)).toBe(true);
-    await page.addScriptTag({ content: `var exports={};${code};window.fscPdf = exports.createReceiptPdfFile;` });
+    await page.addScriptTag({ content: code });
     const result = await page.evaluate(async html => {
       const create = Reflect.get(window, "fscPdf") as (html: string, name: string) => Promise<File>;
       const file = await create(html, "coupon.pdf");

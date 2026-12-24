@@ -4,7 +4,7 @@ import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 import { isJsonObject, isNonNegativePostgresInteger, isUuid } from "@/lib/validation/primitives";
 import { BUSINESS_CACHE_PROTOCOL, BUSINESS_CACHE_VERSIONS } from "@/lib/business-cache/protocol";
 import { mapRubberBillFeedRow } from "@/lib/rubber-bills/map-feed-row";
-import { buildRubberBillReceiptModel } from "@/components/rubber-bills/bill-display";
+import { buildRubberBillReceiptModel } from "@/lib/rubber-bills/receipt-model";
 import { isBusinessCacheSettings } from "@/lib/business-cache/settings";
 
 export const dynamic = "force-dynamic";

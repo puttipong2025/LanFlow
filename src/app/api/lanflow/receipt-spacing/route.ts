@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAuth, requireSystemManager } from "@/lib/server/auth";
-import { parseReceiptSpacing } from "@/lib/rubber-bills/receipt-spacing";
+import { parseReceiptSpacing } from "@/lib/rubber-bills/receipt-spacing-settings";
 import { readBoundedUtf8Body } from "@/lib/server/bounded-utf8-body";
 
 export const dynamic = "force-dynamic";

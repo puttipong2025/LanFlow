@@ -7,6 +7,7 @@ export function receiptBrowserCode(exportName: string) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   return `var receiptFontExports={};(function(exports){${compile("src/lib/rubber-bills/receipt-fonts.ts")}})(receiptFontExports);
-    var exports={};(function(exports,require){${compile("src/lib/rubber-bills/print-receipt.ts")}})(exports,name=>{if(name==='./receipt-fonts')return receiptFontExports;throw Error(name)});
+    var receiptSpacingExports={};(function(exports){${compile("src/lib/rubber-bills/receipt-spacing.ts")}})(receiptSpacingExports);
+    var exports={};(function(exports,require){${compile("src/lib/rubber-bills/print-receipt.ts")}})(exports,name=>{if(name==='./receipt-spacing')return receiptSpacingExports;if(name==='./receipt-fonts')return receiptFontExports;throw Error(name)});
     window[${JSON.stringify(exportName)}]=exports.createReceiptPdfFile;`;
 }

@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { loadSourceModule } from "./helpers/load-source-module";
-import { parseReceiptSpacing, validSpacing } from "../src/lib/rubber-bills/receipt-spacing";
+import { validSpacing } from "../src/lib/rubber-bills/receipt-spacing";
+import { parseReceiptSpacing } from "../src/lib/rubber-bills/receipt-spacing-settings";
 
 test("spacing validates bounds without coercion", () => {
   for (const n of [10, 20, 40, 50]) expect(validSpacing(n)).toBe(true);

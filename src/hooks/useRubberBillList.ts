@@ -2,7 +2,7 @@
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
-import { buildRubberBillReceiptModel } from "@/components/rubber-bills/bill-display";
+import { buildRubberBillReceiptModel } from "@/lib/rubber-bills/receipt-model";
 import { assertApiResponse } from "@/lib/auth-fetch";
 import { usePurchaseFetch, usePurchaseProduct } from "@/lib/purchase-product-context";
 import { purchaseProduct } from "@/lib/purchase-product";

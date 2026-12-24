@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { ModalShell } from "@/components/shared/ModalShell";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { authFetch } from "@/lib/auth-fetch";
-import { DEFAULT_SPACING, parseReceiptSpacing, validSpacing } from "@/lib/rubber-bills/receipt-spacing";
+import { validSpacing } from "@/lib/rubber-bills/receipt-spacing";
+import { DEFAULT_SPACING, parseReceiptSpacing } from "@/lib/rubber-bills/receipt-spacing-settings";
 import { cachedReceiptSpacing, readReceiptSpacing, rememberReceiptSpacing, RECEIPT_SPACING_ENDPOINT } from "@/lib/rubber-bills/receipt-spacing-client";
 
 export function ReceiptSpacingSettings({ owner }: { owner: string }) {

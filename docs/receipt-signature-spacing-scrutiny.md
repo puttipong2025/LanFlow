@@ -84,3 +84,13 @@ Production build, service worker และ bundle budget ผ่าน ขนา�
 แก้ข้อมูลทดสอบให้เป็น dried_cassava ใช้ PURCHASE_PRODUCTS จากโมดูลธุรกิจเพื่อตรวจรหัส และตรวจหัวบิลมันแห้งก่อนแปลง PDF แต่ละครั้ง ผลใหม่ผ่าน UI 320/736 พิกเซลและ PDF 24 ฉบับ โดยมีมันแห้งที่ถูกชนิดครบสี่ค่าระยะ ความคลาดเคลื่อนระหว่างค่าระยะอยู่ในเกณฑ์ 0.5 มม.
 
 ชุดทดสอบที่เกี่ยวข้อง 112 ข้อผ่าน พร้อม strict unused, ESLint และ source-size ไม่มีการแก้โค้ดแอปหรือฐานข้อมูลเพิ่มเติมในรอบนี้ จึงไม่รัน production build และชุดรวมซ้ำ ผล build กับชุดรวม 2,915 ข้ออ้างอิงรอบสาม อัปเดตหลักฐาน PDF ให้ตรงกับชนิดสินค้าจริงแล้ว
+
+## ตรวจการเผยแพร่จริง
+
+commit a31c1707 ผ่าน database-gate บน GitHub แต่ Vercel หยุดที่งบ JavaScript แรกเข้า 323.0 kB และ web-gate พบ 12 กรณีล้มเหลวจากตัวโหลดทดสอบเบราว์เซอร์ จึงยังยืนยันเว็บรุ่นนี้ว่าพร้อมใช้งานไม่ได้
+
+ทำซ้ำกรณี PDF และโทรศัพท์บนเครื่องได้ ใช้ Chrome DevTools Debugger หยุดที่ exception ใน webpack runtime พบ Automatic publicPath is not supported in this browser ก่อน React render ตัวโหลดโทรศัพท์แทรก bundle ด้วย inline script แต่มี Next dynamic chunk เพิ่มมา จึงกำหนด publicPath ชัดเจนและให้ fixture เสิร์ฟไฟล์ chunk ที่ compiler สร้างจริง ส่วน PDF harness ยังโหลดเฉพาะโมดูลเดิมและไม่ได้ส่ง receipt-spacing ให้ require จึงเพิ่ม dependency ใน helper กลางและนำ helper เดียวกันมาใช้กับคูปอง หลังแก้ 13 กรณีที่ครอบคลุมไฟล์ล้มเหลวผ่านทั้งหมด รวมตัวควบคุมที่เดิมผ่าน
+
+เพื่อลดขนาดโดยคงเพดานเดิม ย้ายตัวสร้าง receipt model ตามเดิมไป [receipt-model.ts](../src/lib/rubber-bills/receipt-model.ts) ให้ business cache และ hook รายการบิลเรียกโดยตรง แทนการโหลดโมดูลเดียวกับ HTML renderer โดยยังส่งออก API เดิมจาก bill-display สำหรับผู้เรียกเดิม แยกตัวอ่านค่าตั้งระยะออกจากฟังก์ชันขนาดกระดาษด้วย การทดลอง lazy import เฉพาะ client ใน RubberBillsModule ไม่ลดขนาดแรกเข้า จึงยกเลิกวิธีนั้น
+
+ฐานแยกที่โหลด seed ของโครงการแล้วผ่าน SQL ทั้งชุด 143 ไฟล์ 4,276 ข้อ การทดสอบครั้งแรกที่ไม่มี seed ล้มเหลวจากข้อมูลอ้างอิงที่ขาด ไม่ได้แก้ข้อมูล production เพื่อทดสอบ
