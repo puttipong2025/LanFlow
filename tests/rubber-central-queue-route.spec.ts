@@ -41,6 +41,68 @@ const post = (value: unknown) => new Request("https://example.test/api/lanflow/r
   method: "POST", body: JSON.stringify(value), headers: { "Content-Type": "application/json" },
 });
 
+for (const productType of [undefined, "cassava", "dried_cassava"]) {
+  test(`ordinary permission rejection recovers receipts and binds a conclusive absence (${productType ?? "rubber"})`, async () => {
+    test.setTimeout(180_000);
+    for (const operation of ["create", "update", "delete"]) for (const numbered of [false, true]) {
+      const command = { ...payload, productType, operation, expectedRevisionNo: operation === "create" ? 0 : 1, ...(numbered ? {
+        billNumbering: { version: 1, issuerId: owner, date: "2026-12-24", sequence: 1 },
+      } : {}) };
+      for (const message of ["PURCHASE_CORRECTION_FORBIDDEN", "PURCHASE_CORRECTION_FORBIDDEN: private detail", "FORBIDDEN"]) {
+        const receipt = { ...accepted, productType, action: operation };
+        for (const previous of [null, receipt, { ...receipt, actorUserId: branch },
+          { ...receipt, locationId: owner }, { ...receipt, action: "cancel" }, { ...receipt, commandId: owner },
+          { ...receipt, clientTempId: "other" }, { ...receipt, productType: productType ? undefined : "cassava" },
+          "unavailable", 204, 404]) {
+          const names: string[] = [];
+          const api = loadSourceModule<Routes>("src/app/api/lanflow/rubber-bills/queue/route.ts", {
+            "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase: {
+              rpc: async (name: string) => {
+                names.push(name);
+                return name.startsWith("submit_") ? { error: { code: "P0001", message }, status: 400 }
+                  : previous === "unavailable" ? { error: { message: "timeout" } }
+                  : { data: typeof previous === "number" ? null : previous, error: null,
+                    status: typeof previous === "number" ? previous : 200 };
+              },
+            } }) },
+            "@/lib/server/rubber-queue-immediate": {},
+          });
+          const request = post(command);
+          if (productType) request.headers.set("X-LanFlow-Product", productType);
+          const response = await api.POST(request);
+          expect(names).toEqual([numbered ? "submit_numbered_rubber_queue" : "submit_rubber_queue", "get_rubber_queue"]);
+          if (previous === null) {
+            expect(response.status).toBe(403);
+            expect(await response.json()).toEqual({ status: "failed", errorCode: "PURCHASE_CORRECTION_FORBIDDEN",
+              commandId, clientTempId: "local", operation, actorUserId: owner, locationId: branch,
+              productType: productType ?? "rubber", errorMessage: "ไม่มีสิทธิ์ส่งคำสั่งบิลนี้ กรุณาตรวจสิทธิ์แล้วลองใหม่" });
+          } else if (previous === receipt) {
+            expect(response.status).toBe(202);
+            expect(await response.json()).toEqual(receipt);
+          } else expect(response.status).toBe(503);
+        }
+      }
+    }
+  });
+}
+
+test("ordinary permission rejection requires PostgreSQL P0001/400, not matching error text", async () => {
+  for (const status of [400, 401, 403, 500, 502, 503]) for (const code of ["P0001", "42501", undefined]) {
+    let lookups = 0;
+    const api = loadSourceModule<Routes>("src/app/api/lanflow/rubber-bills/queue/route.ts", {
+      "@/lib/server/rubber-queue-immediate": {},
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase: {
+        rpc: async (name: string) => name.startsWith("submit_")
+          ? { error: { code, message: "PURCHASE_CORRECTION_FORBIDDEN" }, status }
+          : (lookups++, { data: null, error: null, status: 200 }),
+      } }) },
+    });
+    const response = await api.POST(post(payload));
+    expect(response.status).toBe(status === 400 && code === "P0001" ? 403 : 503);
+    expect(lookups).toBe(status === 400 && code === "P0001" ? 1 : 0);
+  }
+});
+
 for (const [label, file] of [
   ["central queue", "src/app/api/lanflow/rubber-bills/queue/route.ts"],
   ["direct sync", "src/app/api/lanflow/rubber-bills/route.ts"],

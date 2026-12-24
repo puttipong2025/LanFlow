@@ -8,6 +8,16 @@ The visible branch/product uses private Realtime signals and authenticated API r
 
 Implementation scope: Rubber Bill create/update/delete and explicit manager approve/cancel commands. The existing business calculation, command generation, approval, OCR and report guards remain authoritative. Configuration writes remain immediate so admission can validate the current policy; local weighing tickets, taking/reviewing images, exports/branch receipts and PDF handoff retain their existing workflows.
 
+### Conclusive admission permission rejection (2026-12-24)
+
+For ordinary commands, PostgreSQL HTTP 400 / SQLSTATE P0001 with `PURCHASE_CORRECTION_FORBIDDEN` or `FORBIDDEN` (optionally followed by colon/detail) must first read `get_rubber_queue` for the same command. A matching actor/location/product/action/client receipt follows normal acknowledgement. Only HTTP 200 with JSON null proves absence. Failed, ambiguous, empty, 204/404 or mismatched lookups remain 503/unknown; matching text from network/auth/5xx is insufficient.
+
+Conclusive absence returns private/no-store HTTP 403 with `status: failed`, `errorCode: PURCHASE_CORRECTION_FORBIDDEN`, `commandId`, `clientTempId`, `operation`, `actorUserId`, `locationId`, explicit `productType` and a fixed Thai permission message. No raw database detail is exposed. This also covers numbered submissions and all three purchase products. Manager approve/cancel keeps `APPROVAL_FORBIDDEN` and its existing receipt checks.
+
+The uploader accepts this contract only for the matching current unaccepted command and a freshly verified account/branch. Conditional IndexedDB reconciliation persists failed/403, clears the attempted flag and suspends automatic retry while retaining the immutable payload and draft. It grants no edit/discard capability. The existing per-record retry rechecks the current session, reopens only the selected failure and keeps its command/idempotency key. Accepted or unknown work retains receipt recovery. Old clients retain unknown rejections; refresh upgrades the reader without clearing IndexedDB. Keep compatible readers/manual retry when recovering a release; use a forward fix once this failure code is persisted. No database migration or IndexedDB version change is required.
+
+Evidence: [permission verification](rubber-queue-permission-verification-20261224.md).
+
 ## Command and actor boundary
 
 Product boundary (2026-12-02): rubber and cassava share this queue and numbering. Persist `product_type` on each job; a missing product in legacy payloads/receipts means rubber. All command reads, history/count reads, correction drafts and retry/retirement RPCs scope the persisted product to the request product in addition to the original actor/branch checks. Receipt polling carries the original intent's product header, and both API responses and browser acknowledgement validate that product. History compaction may remove the payload without losing product identity. Keep terminal result and fingerprint bytes unchanged. Forward: `20261202140000_purchase_product_queue_receipts.sql`; evidence: [scrutiny ledger](cassava-scrutiny-20261202.md).

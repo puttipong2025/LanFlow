@@ -17,7 +17,7 @@ import {
   type SyncEntity,
 } from "@/lib/idb-queue";
 
-import { authFetch } from "@/lib/auth-fetch";
+import { authFetch, canSyncCurrentSession } from "@/lib/auth-fetch";
 import { invalidateMoneyFlowLocation } from "@/lib/money-flow/invalidation";
 import { removeConfirmedRubberBillLocally } from "@/lib/rubber-bills/feed-cache";
 import { isCashCountLockSyncResponse, isRetryableSyncResponse } from "@/lib/sync-response";
@@ -58,7 +58,11 @@ export function usePerRecordSyncRetry(locationId: string, ownerUserId: string) {
         return "silent";
       }
       if (isCentralRubberEvent(event)) {
-        if (isUnsubmittedRubberPreparationFailure(event) || event.failureCode === "NUMBERING_REJECTED" || event.failureCode === "FSC_REJECTED") {
+        const permissionRejected = event.failureCode === "PURCHASE_CORRECTION_FORBIDDEN" && !event.centralAccepted;
+        if (permissionRejected && !await canSyncCurrentSession(submissionOwnerUserId, submissionLocationId, { background: true })) {
+          throw new Error("กรุณาตรวจบัญชีและสิทธิ์ก่อนลองใหม่");
+        }
+        if (permissionRejected || isUnsubmittedRubberPreparationFailure(event) || event.failureCode === "NUMBERING_REJECTED" || event.failureCode === "FSC_REJECTED") {
           const retry = { ...event, status: "pending" as const, failureCode: undefined,
             failureHttpStatus: undefined, errorMessage: undefined, nextAttemptAt: 0 };
           if (!await reconcileSyncEventsIfCurrent([event], retry)) throw new Error("คิวเปลี่ยนจากอีกหน้าต่าง กรุณาลองใหม่");

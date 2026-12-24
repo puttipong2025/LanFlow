@@ -279,6 +279,22 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
             if (correction) await notifyRubberBackgroundFailure(next);
           }
         } else {
+          if (!event.centralAccepted && response.status === 403 && isJsonObject(row)
+            && row.errorCode === "PURCHASE_CORRECTION_FORBIDDEN"
+            && event.payload.queueAction !== "approve" && event.payload.queueAction !== "cancel"
+            && sameUuid(row.commandId, event.payload.commandId) && row.clientTempId === event.id
+            && row.operation === event.operation && sameUuid(row.actorUserId, ownerUserId)
+            && sameUuid(row.locationId, event.locationId)
+            && row.productType === readPurchaseProduct(event.payload.productType)) {
+            if (!await canSyncCurrentSession(ownerUserId, event.locationId, { background: true })) return;
+            const failed: CentralEvent = { ...event, status: "failed", failureCode: "PURCHASE_CORRECTION_FORBIDDEN",
+              failureHttpStatus: 403, serverSubmissionAttempted: false, nextAttemptAt: Number.MAX_SAFE_INTEGER,
+              errorMessage: "ไม่มีสิทธิ์ส่งคำสั่งบิลนี้ กรุณาตรวจสิทธิ์แล้วลองใหม่" };
+            if (await reconcileSyncEventsIfCurrent([event], failed)) {
+              resumeWaitingAdmissions(); changed.add(event.locationId);
+            }
+            return;
+          }
           const matchesRejection = isJsonObject(row)
             && row.commandId === event.payload.commandId && row.clientTempId === event.id;
           const action = event.payload.queueAction;

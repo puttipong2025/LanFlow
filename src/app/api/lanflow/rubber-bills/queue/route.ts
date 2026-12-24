@@ -107,11 +107,18 @@ export async function POST(request: Request) {
     // Only a PostgreSQL business exception can release an unacknowledged manager command.
     if (managerTarget && submission.error && (submission.status !== 400 || submission.error.code !== "P0001")) return failure();
     // Permission checks can precede idempotency lookup on a replay after a lost response.
-    if (managerTarget && submission.error
+    if (submission.error
       && ["PURCHASE_CORRECTION_FORBIDDEN", "FORBIDDEN"].includes(submission.error.message.split(":", 1)[0])) {
+      if (submission.status !== 400 || submission.error.code !== "P0001") return failure();
       submission = await auth.supabase.rpc("get_rubber_queue", { p_location_id: payload.locationId, p_command_id: commandId });
       // PostgREST can turn an empty HTTP 404 into a 204 without an error.
       if (submission.error || submission.status !== 200) return failure();
+      if (submission.data === null && !managerTarget) return NextResponse.json({
+        status: "failed", errorCode: "PURCHASE_CORRECTION_FORBIDDEN", commandId: payload.commandId,
+        clientTempId: payload.clientTempId, operation: payload.operation, actorUserId: auth.auth.sub,
+        locationId: payload.locationId, productType: requestPurchaseProduct(request),
+        errorMessage: "ไม่มีสิทธิ์ส่งคำสั่งบิลนี้ กรุณาตรวจสิทธิ์แล้วลองใหม่",
+      }, { status: 403, headers });
       if (submission.data === null) return NextResponse.json({
         errorCode: "APPROVAL_FORBIDDEN", commandId: payload.commandId, clientTempId: payload.clientTempId,
         queueAction: payload.queueAction, targetRequestId: payload.targetRequestId,

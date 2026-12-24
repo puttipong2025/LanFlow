@@ -16,6 +16,8 @@ import { parseFscSettings } from "../src/lib/rubber-bills/fsc-settings";
 import { DEFAULT_FSC_NOTICE } from "../src/lib/rubber-bills/fsc-purchase";
 import { isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "node:http";
+import { NextResponse } from "next/server";
 
 const owner = "ad000000-0000-4000-8000-000000000001";
 const branch = "ad000000-0000-4000-8000-000000000002";
@@ -38,6 +40,99 @@ async function fixture(locationId = branch): Promise<queue.SyncEvent> {
   event.payload.clientTempId = event.id;
   event.queueId = await queue.enqueueSyncEvent(event);
   return event;
+}
+
+for (const product of [undefined, "cassava", "dried_cassava"] as const) for (const numbered of [false, true]) {
+test(`real HTTP Route rejection stops admission retries and manual retry preserves the selected command (${product ?? "rubber"}, numbered=${numbered})`, async () => {
+  const event = await fixture();
+  if (product) event.payload.productType = product;
+  if (numbered) event.payload.billNumbering = { version: 1, issuerId: owner, date: "2026-12-24", sequence: 1 };
+  await queue.updateSyncEvent(event);
+  const other = await fixture(otherBranch);
+  await queue.updateSyncEvent({ ...other, status: "failed", nextAttemptAt: Number.MAX_SAFE_INTEGER } as queue.SyncEvent);
+  let permitted = false, submissions = 0;
+  const api = loadSourceModule<typeof import("../src/app/api/lanflow/rubber-bills/queue/route")>(
+    "src/app/api/lanflow/rubber-bills/queue/route.ts", {
+      "next/server": { NextResponse, after: () => {} },
+      "@/lib/server/rubber-queue-immediate": { processRubberQueueImmediately: async () => false },
+      "@/lib/server/auth": { requireAuth: async () => ({ ok: true, auth: { sub: owner }, supabase: {
+        rpc: async (name: string) => {
+          if (name === "get_rubber_queue") return { data: null, error: null, status: 200 };
+          submissions++;
+          return permitted ? { data: { ...row(event), ...(product ? { productType: product } : {}) }, error: null, status: 200 }
+            : { error: { code: "P0001", message: "PURCHASE_CORRECTION_FORBIDDEN: private" }, status: 400 };
+        },
+      } }) },
+    });
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const request = new Request(`http://localhost${req.url}`, { method: req.method,
+      headers: req.headers as HeadersInit, ...(req.method === "POST" ? { body: Buffer.concat(chunks) } : {}) });
+    const response = await (req.method === "POST" ? api.POST(request) : api.GET(request));
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(await response.text());
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  let validSession = true;
+  const sync = runner((url, init) => fetch(`http://127.0.0.1:${address.port}${url}`, init), async () => validSession);
+  const retry = loadSourceModule<typeof import("../src/hooks/usePerRecordSyncRetry")>("src/hooks/usePerRecordSyncRetry.ts", {
+    "@tanstack/react-query": { useQueryClient: () => client, useMutation: (options: unknown) => ({ mutateAsync:
+      (options as { mutationFn: unknown }).mutationFn }) },
+    "@/lib/idb-queue": queue, "@/lib/auth-fetch": { canSyncCurrentSession: async () => validSession },
+    "@/lib/rubber-bills/central-sync": sync,
+    "@/hooks/useIncomeExpense": {}, "@/lib/income-expense/background-sync": {},
+  }).usePerRecordSyncRetry(branch, owner);
+  try {
+    await sync.runRubberCentralQueue(client, owner);
+    const [failed] = await queue.getPendingEvents(event);
+    expect(failed).toMatchObject({ status: "failed", failureHttpStatus: 403,
+      failureCode: "PURCHASE_CORRECTION_FORBIDDEN", serverSubmissionAttempted: false, payload: event.payload });
+    expect(rubberBillFromSyncEvent(failed, owner)).toMatchObject({ canCorrectSyncFailure: false, canDiscardSyncFailure: false });
+    await sync.runRubberCentralQueue(client, owner, true);
+    expect(submissions).toBe(1);
+    validSession = false;
+    expect(await retry.retrySyncEvent({ entity: "rubber_bills", id: event.id }).catch((error: Error) => error.message)).toContain("สิทธิ์");
+    expect((await queue.getPendingEvents(event))[0]).toEqual(failed);
+    validSession = true;
+    await retry.retrySyncEvent({ entity: "rubber_bills", id: event.id });
+    expect(submissions).toBe(2);
+    expect((await queue.getPendingEvents(event))[0].status).toBe("failed");
+    permitted = true;
+    await retry.retrySyncEvent({ entity: "rubber_bills", id: event.id });
+    expect(submissions).toBe(3);
+    expect((await queue.getPendingEvents(event))[0]).toMatchObject({ centralAccepted: true, status: "pending", payload: event.payload });
+    expect((await queue.getPendingEvents(other))[0].status).toBe("failed");
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+}
+
+for (const variant of ["valid", "uppercase", "command", "client", "operation", "owner", "branch", "product", "accepted", "stale", "account", "scope", "status"]) {
+  test(`permission rejection reconciles only the current unaccepted scoped snapshot (${variant})`, async () => {
+    const event = await fixture();
+    if (variant === "accepted") await queue.updateSyncEvent({ ...event, centralAccepted: true });
+    let current = true;
+    const sync = runner(async () => {
+      if (variant === "stale") {
+        const [saved] = await queue.getPendingEvents(event);
+        await queue.updateSyncEvent({ ...saved, payload: { ...saved.payload, commandId: crypto.randomUUID() } });
+      }
+      current = false;
+      return Response.json({ status: "failed", errorCode: "PURCHASE_CORRECTION_FORBIDDEN",
+        commandId: variant === "command" ? crypto.randomUUID() : variant === "uppercase" ? event.payload.commandId.toUpperCase() : event.payload.commandId,
+        clientTempId: variant === "client" ? "other" : event.id,
+        operation: variant === "operation" ? "delete" : event.operation,
+        actorUserId: variant === "owner" ? server : owner, locationId: variant === "branch" ? otherBranch : branch,
+        productType: variant === "product" ? "cassava" : "rubber",
+      }, { status: variant === "status" ? 503 : 403 });
+    }, async (_owner?: string, location?: string) => current || (variant !== "account" && (variant !== "scope" || !location)));
+    await sync.runRubberCentralQueue(client, owner);
+    const [saved] = await queue.getPendingEvents(event);
+    expect(saved.status).toBe(["valid", "uppercase"].includes(variant) ? "failed" : "pending");
+    if (variant === "accepted") expect(saved.centralAccepted).toBe(true);
+    if (variant === "stale") expect(saved.payload.commandId).not.toBe(event.payload.commandId);
+  });
 }
 
 test("pending rows keep edits locked and allow deletion only before a new bill starts sending", async () => {
