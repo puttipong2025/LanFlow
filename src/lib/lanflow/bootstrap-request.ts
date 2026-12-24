@@ -33,11 +33,20 @@ export async function fetchBootstrap(request: BootstrapRequest) {
     profile: Profile;
     confirmationMinutes: number | null;
     rubberWeightAlertConfig: unknown;
+    receiptSpacing?: unknown;
   };
   signal.throwIfAborted();
   if (!Array.isArray(data?.locations) || !data.profile?.id || !Array.isArray(data.profile.locationIds)) {
     throw new Error("Invalid LanFlow bootstrap response");
   }
   if (profileAccessKey(data.profile) !== request.access) return rejectBootstrapAccess(request);
+  if (data.receiptSpacing) {
+    try {
+      const { rememberReceiptSpacing } = await import("@/lib/rubber-bills/receipt-spacing-client");
+      signal.throwIfAborted();
+      rememberReceiptSpacing(request.ownerId, data.receiptSpacing);
+    } catch { signal.throwIfAborted(); }
+  }
+  signal.throwIfAborted();
   return data;
 }

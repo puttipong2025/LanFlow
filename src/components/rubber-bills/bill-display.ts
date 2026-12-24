@@ -1,4 +1,5 @@
-import { DEFAULT_FSC_NOTICE, parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
+import { RECEIPT_BODY_MM, receiptSpacingHeight } from "@/lib/rubber-bills/receipt-spacing";
+import { visibleFscNotice, parseFscPurchase, type FscPurchase } from "@/lib/rubber-bills/fsc-purchase";
 import { readPurchaseProduct } from "@/lib/purchase-product";
 import { thaiBahtText } from "@/lib/thai-baht-text";
 import { renderReceiptPayment } from "@/lib/currency/receipt-payment";
@@ -208,7 +209,7 @@ function formatReceiptWeighPrice(value: number) {
   }).format(value);
 }
 
-export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, options: { fscCouponHtml?: string; language?: ReceiptLanguage } = {}) {
+export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, options: { spacingMm?: number; fscCouponHtml?: string; language?: ReceiptLanguage } = {}) {
   const purchase = parseFscPurchase(model.purchaseFsc);
   const isRubber = !model.productType || model.productType === "rubber";
   const fsc = isRubber && purchase?.kind === "fsc";
@@ -245,7 +246,7 @@ export function renderRubberBillReceiptHtml(model: RubberBillReceiptModel, optio
 <html lang="${language}"><head><meta charset="utf-8"><title>${h(title)} ${h(model.referenceNo)}</title>
 <style>
 @page { size: 78mm auto; margin: 3mm; }
-* { box-sizing: border-box; } body { margin: 0; width: 72mm; color: #000; font: 11px/1.35 Arial, "Noto Sans Thai", sans-serif; }
+* { box-sizing: border-box; } body { margin: 0; width: ${RECEIPT_BODY_MM}mm; color: #000; font: 11px/1.35 Arial, "Noto Sans Thai", sans-serif; }
 h1 { margin: 0 0 4px; text-align: center; font-size: 18px; } .warning { margin: 6px 0; border: 3px double #000; padding: 6px 3px; text-align: center; font-size: 14px; font-weight: 800; }
 .meta { margin: 6px 0; } .row { display: flex; justify-content: space-between; gap: 8px; } .row > * { min-width: 0; overflow-wrap: anywhere; } .row > :last-child { text-align: right; } body { font-variant-numeric: tabular-nums; }
 .meta .row > :first-child { flex-shrink: 0; white-space: nowrap; }
@@ -253,7 +254,7 @@ table { width: 100%; border-collapse: collapse; margin: 6px 0; } th, td { border
 .totals { border-top: 1px solid #000; padding-top: 4px; }
 .payable { margin-top: 7px; border: 2px solid #000; padding: 7px 4px; font-size: 18px; font-weight: 800; }
 .words { margin-top: 5px; text-align: center; font-weight: 700; overflow-wrap: anywhere; } .signature { margin-top: 14px; display: flex; justify-content: space-between; gap: 12px; text-align: center; }
-.stamp-space { height: 40mm; }
+.stamp-space { height: ${receiptSpacingHeight(options.spacingMm)}mm; }
 .thank-you { margin: 0 0 3mm; text-align: center; font-weight: 700; }
 </style></head><body>
 <h1>${h(title)}</h1>
@@ -274,6 +275,6 @@ ${fsc && !isBranchReceipt ? '<p style="text-align:center;font-weight:bold">บ�
 ${advertise && (promotion?.mode === "text" || ((promotion?.mode ?? "calculate") === "calculate" && (model.fscIncrease ?? 0) > 0)) ? `<section style="margin-top:8px;border:2px solid;padding:8px;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere"><strong style="font-size:18px">${promotion?.mode === "text" ? h(promotion.text) : `สมัครสมาชิก FSC รับเงินเพิ่ม +${n(model.fscIncrease!)} บาท`}</strong></section>` : ""}
 <div class="signature"><div>________________<br>${t("ผู้ขาย")}</div><div>________________<br>${t("ผู้รับซื้อ")}</div></div>
 <div class="stamp-space" aria-hidden="true"></div>
-<div class="thank-you">${t("ขอบคุณที่ใช้บริการค่ะ")}</div>${options.fscCouponHtml && !isRubber && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}${advertise ? `<section style="border-top:2px solid;padding-top:8px;font-size:15px;overflow-wrap:anywhere">${Object.keys(DEFAULT_FSC_NOTICE).map(key => `<p style="white-space:pre-wrap;${key === "headline" ? "font-weight:bold;text-align:center" : ""}">${h(purchase!.notice[key as keyof typeof DEFAULT_FSC_NOTICE])}</p>`).join("")}</section>` : ""}
+<div class="thank-you">${t("ขอบคุณที่ใช้บริการค่ะ")}</div>${options.fscCouponHtml && !isRubber && !isBranchReceipt && !model.hasZeroPrice ? `\n${options.fscCouponHtml}` : ""}${advertise && visibleFscNotice(purchase!.notice).length ? `<section style="border-top:2px solid;padding-top:8px;font-size:15px;overflow-wrap:anywhere">${visibleFscNotice(purchase!.notice).map(key => `<p style="white-space:pre-wrap;${key === "headline" ? "font-weight:bold;text-align:center" : ""}">${h(purchase!.notice[key])}</p>`).join("")}</section>` : ""}
 </body></html>`;
 }

@@ -446,7 +446,7 @@ test("LanFlow bootstrap releases database reads when their deadline expires", as
   finish({ data: [], error: null, status: 200 });
 
   expect((await response).status).toBe(503);
-  expect(signals).toHaveLength(3);
+  expect(signals).toHaveLength(4);
   expect(signals.every(signal => signal.aborted && signal.reason === deadline.signal.reason)).toBe(true);
 });
 
@@ -495,7 +495,7 @@ test("LanFlow business bootstrap starts independent reads before the confirmatio
   expect(response.status).toBe(200);
   expect((await response.json()).confirmationMinutes).toBe(15);
   expect(startedBeforeConfirmation.sort()).toEqual([
-    "get_branch_create_confirmation_minutes", "get_rubber_weight_alert_config", "locations",
+    "get_branch_create_confirmation_minutes", "get_receipt_spacing", "get_rubber_weight_alert_config", "locations",
   ]);
 });
 

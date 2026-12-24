@@ -52,14 +52,69 @@ test("offline settings are scoped to user and branch and newer disabled revision
 
 function route(options: { denied?: boolean; error?: string; row?: unknown; readError?: boolean; throwRpc?: boolean; receipt?: unknown } = {}) {
   let calls = 0;
-  const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: options.row === undefined ? { show_fsc_coupon: false, fsc_coupon_revision: 0 } : options.row, error: options.readError ? { message: "private-read-diagnostic" } : null }) };
+  const query = { select: () => query, eq: () => query, abortSignal: () => query, maybeSingle: async () => ({ data: options.row === undefined ? { show_fsc_coupon: false, fsc_coupon_revision: 0 } : options.row, error: options.readError ? { message: "private-read-diagnostic" } : null }) };
   const api = loadSourceModule<typeof import("../src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route")>("src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route.ts", {
-    "@/lib/server/auth": { requireSystemManager: async () => options.denied ? { ok: false, response: Response.json({}, { status: 403 }) } : { ok: true, supabase: { from: () => query, rpc: async () => { calls++; if (options.throwRpc) throw new Error("private-transport-diagnostic"); return { data: options.receipt === undefined ? { enabled: true, revision: 1 } : options.receipt, error: options.error ? { code: options.error, message: "private-rpc-diagnostic" } : null }; } } } },
+    "@/lib/server/auth": { requireSystemManager: async () => options.denied ? { ok: false, response: Response.json({}, { status: 403 }) } : { ok: true, supabase: { from: () => query, rpc: () => ({ abortSignal: async () => { calls++; if (options.throwRpc) throw new Error("private-transport-diagnostic"); return { data: options.receipt === undefined ? { enabled: true, revision: 1 } : options.receipt, error: options.error ? { code: options.error, message: "private-rpc-diagnostic" } : null }; } }) } } },
   });
   return { ...api, calls: () => calls };
 }
 const context = { params: Promise.resolve({ locationId: "fa020000-0000-4000-8000-000000000001" }) };
 const request = (body: unknown) => new Request("http://localhost/", { method: "PATCH", body: JSON.stringify(body) });
+for (const scenario of [
+  { method: "GET", waiting: "database" },
+  { method: "PATCH", waiting: "database" },
+  { method: "PATCH", waiting: "body" },
+] as const) for (const cancellation of ["request", "deadline"] as const) {
+  test(`FSC ${scenario.method} cancels pending ${scenario.waiting} on ${cancellation}`, async () => {
+    const controller = new AbortController(), deadline = new AbortController();
+    type Result = { data: null; error: { code: string; message: string } };
+    let finish!: (result: Result) => void;
+    const database = new Promise<Result>(resolve => { finish = resolve; });
+    let databaseCalls = 0, cancelledBody = false, timeoutMs = 0;
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const result: { response: Response | null } = { response: null };
+    const query = {
+      select: () => query, eq: () => query, maybeSingle: () => query,
+      abortSignal(signal: AbortSignal) {
+        const cancel = () => finish({ data: null, error: { code: "57014", message: "private-test-timeout" } });
+        if (signal.aborted) cancel(); else signal.addEventListener("abort", cancel, { once: true });
+        return query;
+      },
+      then(resolve: (value: Result) => void) { return database.then(resolve); },
+    };
+    const api = loadSourceModule<typeof import("../src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route")>(
+      "src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route.ts", {
+        "@/lib/server/auth": { requireSystemManager: async () => ({ ok: true, supabase: {
+          from: () => { databaseCalls++; return query; }, rpc: () => { databaseCalls++; return query; },
+        } }) },
+      }, { AbortSignal: { any: AbortSignal.any.bind(AbortSignal), timeout(ms: number) { timeoutMs = ms; return deadline.signal; } } });
+    const body = scenario.waiting === "body" ? new ReadableStream<Uint8Array>({
+      start(value) { stream = value; value.enqueue(new TextEncoder().encode('{"enabled":')); },
+      cancel() { cancelledBody = true; },
+    }) : JSON.stringify({ enabled: true, revision: 0 });
+    const pending = api[scenario.method](new Request("http://localhost", {
+      method: scenario.method, signal: controller.signal,
+      ...(scenario.method === "PATCH" ? { body, duplex: "half" } : {}),
+    } as RequestInit & { duplex?: "half" }), context);
+    void pending.then(response => { result.response = response; });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      (cancellation === "request" ? controller : deadline).abort();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(result.response?.status).toBe(503);
+      expect(timeoutMs).toBe(15_000);
+      if (scenario.waiting === "body") {
+        expect(cancelledBody).toBe(true); expect(databaseCalls).toBe(0);
+      } else expect(databaseCalls).toBe(1);
+      expect(await result.response!.text()).not.toContain("private-test-timeout");
+    } finally {
+      try { stream?.close(); } catch { /* The route already cancelled the stream. */ }
+      finish({ data: null, error: { code: "57014", message: "private-test-timeout" } });
+      await pending;
+    }
+  });
+}
+
 test("online bootstrap carries each branch's saved coupon setting into the print context", async () => {
   const rows = [true, false].map((enabled, index) => ({ id: `branch-${index}`, name: `สาขา ${index}`, code: `B${index}`, is_active: true, show_fsc_coupon: enabled, fsc_coupon_revision: 3 }));
   expect(locationFscSettings(rows[0])).toEqual({ enabled: true, revision: 3 });

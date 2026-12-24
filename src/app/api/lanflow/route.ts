@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
   try {
     const selfService = result.auth.role === "user";
     // A query can fail while being built as well as while awaiting its response.
-    const [confirmationResult, alertConfigResult, locationsResult] = await Promise.all([
+    const [confirmationResult, alertConfigResult, locationsResult, spacingResult] = await Promise.all([
       Promise.resolve().then(() => result.supabase.rpc("get_branch_create_confirmation_minutes").abortSignal(signal)),
       selfService ? null : Promise.resolve().then(() => result.supabase.rpc("get_rubber_weight_alert_config").abortSignal(signal)),
       selfService ? null : Promise.resolve().then(() => result.supabase.from("locations")
@@ -33,6 +33,8 @@ export async function GET(request: NextRequest) {
         .eq("is_active", true)
         .order("created_at", { ascending: true })
         .abortSignal(signal)),
+      Promise.resolve().then(() => result.supabase.rpc("get_receipt_spacing").abortSignal(signal))
+        .catch(() => ({ data: null, error: true })),
     ]);
     const confirmationMinutes = confirmationResult.error
       || typeof confirmationResult.data !== "number"
@@ -95,7 +97,7 @@ export async function GET(request: NextRequest) {
     }));
 
     return NextResponse.json(
-      { locations, profile, confirmationMinutes, rubberWeightAlertConfig },
+      { locations, profile, confirmationMinutes, rubberWeightAlertConfig, receiptSpacing: spacingResult.error ? null : spacingResult.data },
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {

@@ -1,3 +1,4 @@
+import { RECEIPT_PAGE_MM } from "./receipt-spacing";
 function concatBytes(parts: Uint8Array[]) {
   const length = parts.reduce((sum, part) => sum + part.length, 0);
   const output = new Uint8Array(length);
@@ -13,7 +14,7 @@ function jpegPdf(
   jpeg: Uint8Array,
   imageWidthPx: number,
   imageHeightPx: number,
-  pageWidthMm = 80
+  pageWidthMm = RECEIPT_PAGE_MM
 ) {
   const encode = (value: string) => new TextEncoder().encode(value);
   const pageWidth = pageWidthMm * 72 / 25.4;

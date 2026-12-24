@@ -115,7 +115,11 @@ test.describe("Rubber Bill receipt contract @rubber-bill-print", () => {
     })));
 
     for (const html of [syncedHtml, offlineHtml]) {
-      expect(html).toContain(".stamp-space { height: 40mm; }");
+      expect(html).toContain(".stamp-space { height: 36mm; }");
+      for (const [value, css] of [[10, 9], [20, 18], [50, 45], [9, 36], [51, 36], [25.5, 36]]) {
+        expect(renderRubberBillReceiptHtml(buildRubberBillReceiptModel(makeBill()), { spacingMm: value }))
+          .toContain(`.stamp-space { height: ${css}mm; }`);
+      }
       expect(html).toContain(".thank-you {");
       expect(html).toContain("text-align: center;");
       expect(html).toContain("font-weight: 700;");

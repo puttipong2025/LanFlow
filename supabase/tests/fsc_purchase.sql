@@ -89,6 +89,21 @@ select extensions.throws_ok($q$select public.submit_rubber_queue(p||jsonb_build_
  'expectedCommandGeneration',0,'expectedQueueVersion',0,
  'purchaseFsc',jsonb_set(jsonb_set(p->'purchaseFsc','{kind}','"normal"'),'{price}','1e308'))) from fsc_test$q$,
  'P0001','FSC_INVALID','public queue RPC rejects malformed normal metadata before admission');
+select public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,2,'choice',1.5);
+create temp table empty_notice_purchase as select jsonb_set(jsonb_set(p || jsonb_build_object(
+ 'operation','create','expectedRevisionNo',0,'clientTempId','fsc-empty-notice','idempotencyKey','fsc-empty-notice','localBillNo','FSC-EMPTY-NOTICE'),
+ '{purchaseFsc,settingsRevision}','3'),'{purchaseFsc,notice}',
+ '{"headline":"","intro":"","documents":"","note":"","deadline":""}') p from fsc_test;
+select extensions.lives_ok($q$select private.assert_fsc_purchase(p) from empty_notice_purchase$q$,'empty notice passes FSC validation');
+create temp table empty_notice_queue as select public.submit_rubber_queue(p || jsonb_build_object(
+ 'centralQueue',true,'contractVersion',2,'commandId','fc170000-0000-4000-8000-000000000012',
+ 'idempotencyKey','fc170000-0000-4000-8000-000000000012','expectedCommandGeneration',0,'expectedQueueVersion',0)) result from empty_notice_purchase;
+select extensions.is((select result->>'state' from empty_notice_queue),'queued','empty notice admitted');
+select public.save_receipt_spacing(20,0);
+select extensions.is((select fsc_coupon_revision from public.locations where id='fc170000-0000-4000-8000-000000000001'),3,'spacing preserves FSC revision');
+select private.process_rubber_queue(20);
+select extensions.is((select result->>'status' from private.rubber_queue_jobs where command_id='fc170000-0000-4000-8000-000000000012'),'synced','empty notice syncs after spacing change');
+select extensions.is((select purchase_fsc#>>'{notice,deadline}' from public.rubber_bills where client_temp_id='fsc-empty-notice'),'','empty deadline remains empty');
 select set_config('request.jwt.claim.sub','fc170000-0000-4000-8000-000000000003',true);
 select extensions.throws_ok($q$select public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',true,1)$q$,'42501','FSC_COUPON_FORBIDDEN','ordinary user cannot change settings');
 select extensions.throws_ok($q$select private.assert_fsc_purchase(p) from fsc_test$q$,'P0001','FSC_FORBIDDEN','unassigned branch cannot get FSC');

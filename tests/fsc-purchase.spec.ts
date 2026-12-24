@@ -41,6 +41,26 @@ function bill(price = 20, weight = 1000, debt = 0, rows = 1): RubberBill {
     weighValueTotal: 0, rubberValue: 0, price, deductionTotal: 0, payableBeforeRounding: 0, acidPackCount: 0,
   };
 }
+test("optional notice fields preserve the promotion and FSC purchase snapshot", () => {
+  const empty = { headline: "", intro: "", documents: "", note: "", deadline: "" };
+  const promotion = { mode: "text" as const, text: "ชวนสมัคร" };
+  for (const key of Object.keys(empty)) {
+    const partial = { ...DEFAULT_FSC_NOTICE, [key]: "\n\u00a0 " };
+    expect(parseFscNotice(partial)).toEqual({ ...partial, [key]: "" });
+    expect(parseFscNotice({ ...partial, [key]: null })).toBeNull();
+  }
+  const notice = { ...empty, promotion };
+  const source = bill();
+  source.purchaseFsc!.notice = notice;
+  expect(parseFscPurchase({ ...fsc, notice })?.notice).toEqual(notice);
+  const html = renderRubberBillReceiptHtml(buildRubberBillReceiptModel(source));
+  expect(html).toContain(promotion.text);
+  expect(html).not.toContain("border-top:2px solid;padding-top:8px");
+  source.purchaseFsc!.notice = { ...notice, intro: "<สมัคร>" };
+  const partial = renderRubberBillReceiptHtml(buildRubberBillReceiptModel(source));
+  expect(partial).toContain("&lt;สมัคร&gt;");
+  expect(partial.match(/<p style="white-space:pre-wrap;/g)).toHaveLength(1);
+});
 test("FSC exemption preserves the cap invariant and every other approval rule", () => {
   const source = { ...bill(21.5), purchaseFsc: fsc };
   expect(rubberReceiptEligibility(source, policy)).toBe("allowed");
@@ -108,7 +128,7 @@ test("legacy or corrupt optional FSC metadata cannot break an otherwise valid re
 test("settings route accepts complete Thai notices up to the specified field limits", async () => {
   let args: Record<string, unknown> = {};
   const api = loadSourceModule<typeof import("../src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route")>("src/app/api/lanflow/admin/locations/[locationId]/fsc-coupon/route.ts", {
-    "@/lib/server/auth": { requireSystemManager: async () => ({ ok: true, supabase: { rpc: async (_: string, input: Record<string, unknown>) => { args = input; return { data: { enabled: false, revision: 2, mode: "choice", rate: 1.5, notice: input.p_notice }, error: null }; } } }) },
+    "@/lib/server/auth": { requireSystemManager: async () => ({ ok: true, supabase: { rpc: (_: string, input: Record<string, unknown>) => ({ abortSignal: async () => { args = input; return { data: { enabled: false, revision: 2, mode: "choice", rate: 1.5, notice: input.p_notice }, error: null }; } }) } }) },
   });
   const body = { enabled: false, revision: 1, mode: "choice", rate: 1.5, notice: { ...DEFAULT_FSC_NOTICE, headline: "สมัคร FSC 📱\nรับสิทธิ์ 🌱", documents: "ก".repeat(1800) } };
   const response = await api.PATCH(new Request("http://localhost", { method: "PATCH", body: JSON.stringify(body) }), { params: Promise.resolve({ locationId: branch }) });
@@ -132,6 +152,7 @@ test("settings GET preserves a database-valid FSC notice with supplementary char
   const query = {
     select: () => query,
     eq: () => query,
+    abortSignal: () => query,
     maybeSingle: async () => ({
       data: { show_fsc_coupon: true, fsc_coupon_revision: 7, rubber_bill_mode: "choice", fsc_rate: 1.5, fsc_notice: notice }, error: null,
     }),

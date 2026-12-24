@@ -6,7 +6,7 @@ import { BranchSettingButton } from "./BranchSettingButton";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { authFetch } from "@/lib/auth-fetch";
 import { parseFscSettings, rememberFscSettings, type FscSettings } from "@/lib/rubber-bills/fsc-settings";
-import { DEFAULT_FSC_NOTICE, FSC_NOTICE_LIMITS, FSC_PROMOTION_TEXT_LIMIT } from "@/lib/rubber-bills/fsc-purchase";
+import { DEFAULT_FSC_NOTICE, visibleFscNotice, FSC_NOTICE_LIMITS, FSC_PROMOTION_TEXT_LIMIT } from "@/lib/rubber-bills/fsc-purchase";
 import { cn } from "@/lib/cn";
 import type { Location } from "@/types";
 
@@ -83,9 +83,9 @@ export function BranchFscCouponSettings({ location, owner }: { location: Locatio
           </div></fieldset>
           {value.notice?.promotion?.mode === "text" && <label className="block text-sm font-semibold">ข้อความในกรอบ<textarea required rows={3} disabled={busy} value={value.notice.promotion.text} onChange={e => setValue({ ...value, notice: { ...value.notice!, promotion: { mode: "text", text: limitNoticeText(e.target.value, FSC_PROMOTION_TEXT_LIMIT) } } })} className="focus-ring mt-1 w-full rounded-md border p-2" /></label>}
           <div className="grid gap-4 md:grid-cols-2"><div className="space-y-3">
-            {(Object.keys(DEFAULT_FSC_NOTICE) as Array<keyof typeof DEFAULT_FSC_NOTICE>).map((key, i) => <label key={key} className="block text-sm font-semibold">{["หัวประกาศ", "หัวข้อเตรียมเอกสาร", "รายการเอกสาร", "ข้อความลูกค้าใหม่", "ข้อความวันหมดเขต"][i]}<textarea disabled={busy} required rows={key === "documents" ? 8 : 2} value={(value.notice ?? DEFAULT_FSC_NOTICE)[key]} onChange={e => setValue({ ...value, notice: { ...(value.notice ?? DEFAULT_FSC_NOTICE), [key]: limitNoticeText(e.target.value, FSC_NOTICE_LIMITS[key]) } })} className="focus-ring mt-1 w-full rounded-md border p-2" /></label>)}
+            {(Object.keys(DEFAULT_FSC_NOTICE) as Array<keyof typeof DEFAULT_FSC_NOTICE>).map((key, i) => <label key={key} className="block text-sm font-semibold">{["หัวประกาศ", "หัวข้อเตรียมเอกสาร", "รายการเอกสาร", "ข้อความลูกค้าใหม่", "ข้อความวันหมดเขต"][i]}<textarea disabled={busy} rows={key === "documents" ? 8 : 2} value={(value.notice ?? DEFAULT_FSC_NOTICE)[key]} onChange={e => setValue({ ...value, notice: { ...(value.notice ?? DEFAULT_FSC_NOTICE), [key]: limitNoticeText(e.target.value, FSC_NOTICE_LIMITS[key]) } })} className="focus-ring mt-1 w-full rounded-md border p-2" /></label>)}
           </div><div className="space-y-3 rounded-md border p-4 text-pretty" aria-label="ตัวอย่างประกาศ">
-            {Object.keys(DEFAULT_FSC_NOTICE).map(key => <p key={key} className={cn("whitespace-pre-wrap", key === "headline" && "text-balance text-xl font-bold")}>{(value.notice ?? DEFAULT_FSC_NOTICE)[key as keyof typeof DEFAULT_FSC_NOTICE]}</p>)}
+            {visibleFscNotice(value.notice ?? DEFAULT_FSC_NOTICE).map(key => <p key={key} className={cn("whitespace-pre-wrap", key === "headline" && "text-balance text-xl font-bold")}>{(value.notice ?? DEFAULT_FSC_NOTICE)[key]}</p>)}
           </div></div>
           <button type="button" className={button} disabled={busy} onClick={() => setValue({ ...value, notice: DEFAULT_FSC_NOTICE, rate: 1.5 })}>คืนค่าข้อความและอัตราเริ่มต้น</button>
           </>}

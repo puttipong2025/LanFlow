@@ -5,7 +5,8 @@ type BoundedUtf8Body =
   | { status: "too_large" }
   | { status: "invalid_utf8" };
 
-export async function readBoundedUtf8Body(request: Request, maxBytes: number): Promise<BoundedUtf8Body> {
+export async function readBoundedUtf8Body(request: Request, maxBytes: number, signal?: AbortSignal): Promise<BoundedUtf8Body> {
+  signal?.throwIfAborted();
   const contentLength = request.headers.get("content-length");
   if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
     return { status: "too_large" };
@@ -13,11 +14,15 @@ export async function readBoundedUtf8Body(request: Request, maxBytes: number): P
   if (!request.body) return { status: "ok", text: "" };
 
   const reader = request.body.getReader();
+  const cancelRead = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+  signal?.addEventListener("abort", cancelRead, { once: true });
   const chunks: Uint8Array[] = [];
   let length = 0;
   try {
+    signal?.throwIfAborted();
     for (;;) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       length += value.byteLength;
       if (length > maxBytes) {
@@ -27,6 +32,7 @@ export async function readBoundedUtf8Body(request: Request, maxBytes: number): P
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancelRead);
     reader.releaseLock();
   }
 

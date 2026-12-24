@@ -38,7 +38,7 @@ export function parseFscNotice(value: unknown): FscNotice | null {
     const text = value[key];
     if (typeof text !== "string" || !isPostgresText(text)) return null;
     const trimmed = text.trim();
-    if (!trimmed || [...trimmed].length > FSC_NOTICE_LIMITS[key]) return null;
+    if ([...trimmed].length > FSC_NOTICE_LIMITS[key]) return null;
     notice[key] = trimmed;
   }
   if (value.promotion === undefined) return notice;
@@ -70,4 +70,9 @@ export function hasExactFscPrice(bill: Pick<RubberBill, "purchaseFsc" | "weighIt
   const fsc = parseFscPurchase(bill.purchaseFsc);
   return fsc?.kind === "fsc" && (!bill.productType || bill.productType === "rubber")
     && Boolean(bill.weighItems?.length) && bill.weighItems!.every(item => item.price === fsc.price);
+}
+
+export function visibleFscNotice(notice: FscNotice) {
+  return (Object.keys(DEFAULT_FSC_NOTICE) as (keyof typeof DEFAULT_FSC_NOTICE)[])
+    .filter(key => notice[key].trim().length > 0);
 }

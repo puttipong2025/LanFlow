@@ -4,7 +4,7 @@ select extensions.no_plan();
 create temp table promotion_notice(n jsonb);
 insert into promotion_notice values('{"headline":"สมัคร","intro":"เตรียม","documents":"เอกสาร","note":"ลูกค้าใหม่","deadline":"วันหมดเขต"}');
 select extensions.ok(private.valid_fsc_notice(n),'old notices default to calculated promotion') from promotion_notice;
-select extensions.ok(not private.valid_fsc_notice(n||jsonb_build_object('headline', U&'\0009\00A0')), 'a required field cannot contain only whitespace') from promotion_notice;
+select extensions.ok(private.valid_fsc_notice(n||jsonb_build_object('headline', U&'\0009\00A0')), 'optional notice fields may contain only whitespace') from promotion_notice;
 select extensions.ok(private.valid_fsc_notice(n||jsonb_build_object('promotion',jsonb_build_object('mode',mode,'text',txt))), 'valid promotion '||mode)
 from promotion_notice cross join (values ('calculate',''),('hidden',''),('text','สมัครที่สาขา')) v(mode,txt);
 select extensions.ok(not private.valid_fsc_notice(n||jsonb_build_object('promotion',p)), 'invalid promotion rejected: '||p::text)

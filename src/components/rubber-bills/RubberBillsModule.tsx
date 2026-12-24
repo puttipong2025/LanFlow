@@ -1,3 +1,4 @@
+import { receiptSpacingForPrint } from "@/lib/rubber-bills/receipt-spacing-client";
 import { usePurchaseCopy, usePurchaseProduct } from "@/lib/purchase-product-context";
 import { Clock3, FileScan, Hash, PackagePlus, Plus, Ticket } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -272,10 +273,8 @@ export function RubberBillsModule({
     try {
       const delivery = await pdfShare.sharePdfOnly(async (signal) => {
         const language = purchaseReceiptLanguage(profile.id, selectedLocation);
-        let snapshot = null;
-        if (bill.syncStatus === "synced" && bill.serverBillNo) {
-          snapshot = await getRubberBillReceiptSnapshot(bill.id);
-        }
+        const [spacingMm, snapshot] = await Promise.all([receiptSpacingForPrint(profile.id, signal),
+          bill.syncStatus === "synced" && bill.serverBillNo ? getRubberBillReceiptSnapshot(bill.id) : null]);
         if (signal.aborted) {
           const error = new Error("ยกเลิกการสร้าง PDF");
           error.name = "AbortError";
@@ -283,7 +282,7 @@ export function RubberBillsModule({
         }
         const receipt = resolveRubberBillReceiptForPrint(bill, snapshot, isOnline);
         return {
-          html: renderRubberBillReceiptHtml(receipt, { language, fscCouponHtml: product !== "rubber" && selectedLocation.fscSettings?.enabled && !receipt.sourceExportNo && !receipt.hasZeroPrice ? (await import("@/lib/rubber-bills/fsc-coupon")).renderFscCoupon(receipt) : "" }),
+          html: renderRubberBillReceiptHtml(receipt, { spacingMm, language, fscCouponHtml: product !== "rubber" && selectedLocation.fscSettings?.enabled && !receipt.sourceExportNo && !receipt.hasZeroPrice ? (await import("@/lib/rubber-bills/fsc-coupon")).renderFscCoupon(receipt) : "" }),
           filename: receiptPdfFilename(`LanFlow-${product}-bill`, receipt.referenceNo),
         };
       }, canHandoff);
