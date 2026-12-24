@@ -7,9 +7,71 @@ import webpack from "webpack";
 
 let bundle: string;
 let css: string;
+
+for (const product of ["rubber", "cassava", "dried_cassava"]) for (const width of [375, 1280]) for (const [operation,status] of [["create","rejected"],["create","approved"],["update","approved"]]) {
+  test(`history keeps approval cards and loads details on demand ${product} ${width} ${operation} ${status}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const base = product === "rubber" ? "rubber" : product === "cassava" ? "cassava" : "dried-cassava";
+    let reads = 0, details = 0;
+    const row = { id: requestIds[0], locationId: branchIds[0], locationName: "สาขา 1", productType: product,
+      operation, status, requester: "ผู้ขอทดสอบ", requestedAt: "2026-12-24T01:00:00Z",
+      decider: "ผู้ปฏิเสธทดสอบ", decidedAt: "2026-12-24T02:00:00Z",
+      snapshot: { customerName: "ลูกค้าประวัติ", billDate: "2026-12-24", billType: "weighing", netWeight: 100,
+        averagePrice: 33, netRubberValue: 3300, deductionTotal: 0, netTotal: 3300, incomplete: false } };
+    await page.route("https://approval-ui.test/**", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+    await page.route("**/api/lanflow/**", route => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/history")) {
+        reads++;
+        expect(url.pathname).toBe(`/api/lanflow/${base}-bills/history`);
+        if (url.searchParams.has("id")) details++;
+        return route.fulfill({ json: { rows: [{ ...row, snapshot: { ...row.snapshot,
+          ...(url.searchParams.has("id") ? { items: [{ title: "รายการชั่งเดิม", netWeight: 100, unitPrice: 33, totalAmount: 3300 }] } : {}) } }], retentionDays: 10 } });
+      }
+      return route.fulfill({ json: { rows: [], hasMore: false, nextCursor: null } });
+    });
+    await page.goto(`https://approval-ui.test/?product=${product}`);
+    await page.addStyleTag({ content: css });
+    await page.addScriptTag({ content: bundle });
+    await expect(page.getByRole("button", { name: "ประวัติ", exact: true })).toBeVisible();
+    expect(reads).toBe(0);
+    await page.getByRole("button", { name: "ประวัติ", exact: true }).click();
+    await expect(page.locator("article")).toContainText("ลูกค้าประวัติ");
+    const statusLabel = status === "approved" ? "อนุมัติแล้ว" : "ปฏิเสธแล้ว";
+    await expect(page.locator("article > div").first()).toHaveText(new RegExp(`${statusLabel}\\s*${operation === "create" ? "สร้างบิล" : "แก้ไขบิล"}`));
+    await expect(page.locator("article")).toContainText("ผู้ปฏิเสธทดสอบ");
+    expect(details).toBe(0);
+    await page.getByRole("button", { name: "ดูรายละเอียดรายการชั่ง" }).click();
+    await expect(page.locator("article")).toContainText("รายการชั่งเดิม");
+    expect(details).toBe(1);
+    await page.evaluate(() => (window as unknown as { client: { invalidateQueries: () => Promise<void> } }).client.invalidateQueries());
+    await expect(page.locator("article")).toContainText("รายการชั่งเดิม");
+    if (product === "rubber") await page.screenshot({ path: `output/purchase-history-${operation}-${status}-${width}.png`, fullPage: true });
+    await page.getByRole("button", { name: "รออนุมัติ", exact: true }).click();
+    await expect(page.getByText("ลูกค้าประวัติ")).toHaveCount(0);
+  });
+}
 const requestIds = [1, 2].map(n => `82000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
 const billIds = [1, 2].map(n => `83000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
 const branchIds = [1, 2, 3, 4].map(n => `81000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
+
+test("history read deadline releases loading after a stalled response", async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = () => original(50);
+  });
+  await page.route("https://approval-ui.test/**", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  await page.route("**/api/lanflow/**", async route => {
+    if (new URL(route.request().url()).pathname.endsWith("/history")) await new Promise(resolve => setTimeout(resolve,400));
+    await route.fulfill({ json: { rows: [], hasMore: false, nextCursor: null, retentionDays: 10 } }).catch(() => undefined);
+  });
+  await page.goto("https://approval-ui.test/?product=rubber");
+  await page.addScriptTag({ content: bundle });
+  await page.getByRole("button", { name: "ประวัติ", exact: true }).click();
+  await expect(page.getByRole("alert")).toBeVisible({ timeout: 1500 });
+  await expect(page.getByRole("button", { name: "อัปเดต", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "รออนุมัติ", exact: true }).click();
+});
 
 test.beforeAll(async () => {
   const directory = mkdtempSync(join(tmpdir(), "lanflow-approval-progressive-"));
@@ -65,7 +127,7 @@ test.beforeAll(async () => {
   });
   bundle = readFileSync(join(directory, "bundle.js"), "utf8");
   css = execFileSync(process.execPath, ["node_modules/tailwindcss/lib/cli.js", "--input", "src/app/globals.css",
-    "--content", "src/components/rubber-bills/RubberBillApprovalModal.tsx,src/components/shared/ModalShell.tsx,src/components/shared/AlertDialog.tsx"], { encoding: "utf8" });
+    "--content", "src/components/rubber-bills/RubberBillApprovalModal.tsx,src/components/rubber-bills/PurchaseApprovalHistory.tsx,src/components/shared/ModalShell.tsx,src/components/shared/AlertDialog.tsx"], { encoding: "utf8" });
 });
 
 for (const fault of ["offline", "read-error"]) for (const width of [375, 1280]) {

@@ -144,7 +144,7 @@ test("delegated Admin checks the group cap at confirmation and can still cancel"
     const allowed = modal.locator("article").filter({ hasText: "Price Customer 0" });
     const blocked = modal.locator("article").filter({ hasText: "Price Customer 1" });
     await expect(allowed.getByRole("button", { name: "อนุมัติ", exact: true })).toBeEnabled();
-    await expect(blocked.getByRole("button", { name: "ลบคำขอถาวร", exact: true })).toBeEnabled();
+    await expect(blocked.getByRole("button", { name: "ปฏิเสธ", exact: true })).toBeEnabled();
     await blocked.getByRole("button", { name: "อนุมัติ", exact: true }).click();
     const confirm = admin.getByRole("alertdialog", { name: "อนุมัติคำขอนี้?" });
     await expect(confirm).toContainText(`ราคาสูงกว่าเพดาน ${cap.toFixed(2)}`);
@@ -153,8 +153,8 @@ test("delegated Admin checks the group cap at confirmation and can still cancel"
     await admin.screenshot({ path: "output/rubber-implementation/price-boundary-real-browser.png", fullPage: true });
     await confirm.getByRole("button", { name: "ยกเลิก", exact: true }).click();
     const cancelled = modal.locator("article").filter({ hasText: "Price Customer 2" });
-    await cancelled.getByRole("button", { name: "ลบคำขอถาวร", exact: true }).click();
-    await admin.getByRole("alertdialog", { name: "ลบคำขอถาวร?" }).getByRole("button", { name: "ยืนยันลบคำขอ" }).click();
+    await cancelled.getByRole("button", { name: "ปฏิเสธ", exact: true }).click();
+    await admin.getByRole("alertdialog", { name: "ปฏิเสธคำขอสร้างบิล?" }).getByRole("button", { name: "ยืนยันปฏิเสธ" }).click();
     await expect(cancelled).toHaveCount(0, { timeout: 45000 });
     await allowed.getByRole("button", { name: "อนุมัติ", exact: true }).click();
     await admin.getByRole("alertdialog", { name: "อนุมัติคำขอนี้?" }).getByRole("button", { name: "ยืนยันอนุมัติ", exact: true }).click();

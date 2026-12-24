@@ -3,6 +3,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/purchase-approval-history.spec.ts',
     '**/blocking-edit-business.spec.ts',
     '**/sale-detail-loading.spec.ts',
     '**/purchase-kip-rounding.spec.ts',

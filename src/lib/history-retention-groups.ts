@@ -1,5 +1,6 @@
 // These groups must appear in every overview, including rows with zero or unknown counts.
 export const GROUP_LABELS: Record<string, { label: string; detail: string }> = {
+  purchase_creation_rejections: { label: "ประวัติปฏิเสธสร้างบิลรับซื้อ", detail: "ยาง หัวมัน และมันแห้ง นับจากวันปฏิเสธ ไม่เปลี่ยนบิลจริงหรือข้อมูลกันคำสั่งซ้ำ" },
   purchase_change_history: { label: "รายละเอียดผลแก้และยกเลิกบิลรับซื้อ", detail: "ยาง หัวมัน และมันแห้ง นับหนึ่งผลต่อครั้ง แยกจากคำขอ ล้างสำเนาประวัติเมื่อครบอายุ คงยอดเงิน รายงาน และข้อมูลกันคำสั่งซ้ำ" },
   rubber_export_payment_cancel_requests: { label: "คำขอยกเลิกจ่ายค่าทำงานส่งออก", detail: "เฉพาะคำขอที่อนุมัติหรือปฏิเสธแล้ว นับจากวันตัดสิน เก็บผลยืนยันเพื่อรองรับคำสั่งซ้ำ ไม่เปลี่ยนยอดเงินจริง" },
   abandoned_cash_count_rounds: { label: "รอบนับเงินที่ล้มเลิก", detail: "เฉพาะรอบยกเลิกหรือหมดเวลาที่ไม่เคยสร้างใบนับจริง ข้ามรอบที่ยังมีหลักฐานค้าง" },

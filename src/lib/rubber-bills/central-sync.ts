@@ -240,7 +240,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
             if (!manager && row.result.status === "pending_approval") await preserveRubberApprovalInCache(queryClient, event, String(row.result.requestId));
             if (await acknowledgeRubberCommand(event, row.result)) {
               if (manager) notifyRubberManagerOutcome(event, managerRetired ? rubberQueueMessage(row)
-                : manager === "approve" ? "อนุมัติคำขอแล้ว" : "ลบคำขอแล้ว", !managerRetired);
+                : manager === "approve" ? "อนุมัติคำขอแล้ว" : "ดำเนินการกับคำขอแล้ว", !managerRetired);
               const scope = { ownerUserId, locationId: event.locationId };
               try {
                 // A discarded command may leave the request pending. Let invalidation refresh it.
@@ -255,6 +255,7 @@ async function runRubberCentralQueueRound(queryClient: QueryClient, ownerUserId:
                 }
               } catch (error) { console.warn("Unable to refresh completed Rubber command cache", error); }
               changed.add(event.locationId);
+              void queryClient.invalidateQueries({ queryKey: ["purchaseApprovalHistory", ownerUserId] });
               if (manager === "approve" && row.result.status === "approved" && Array.isArray(row.result.affectedLocationIds)) {
                 for (const locationId of row.result.affectedLocationIds) {
                   if (!sameUuid(locationId, event.locationId)) changed.add(locationId.toLowerCase());

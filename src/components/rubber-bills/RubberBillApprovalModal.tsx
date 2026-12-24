@@ -22,6 +22,7 @@ import { formatBangkokDateTime } from "@/lib/bangkok-date";
 import { canApproveRubberBills, canManageSystemFeatures } from "@/lib/permissions";
 import { formatNumber } from "@/lib/format";
 import { rubberOwnerWork } from "@/lib/rubber-bills/central-sync";
+import { PurchaseApprovalHistory, PurchaseApprovalSummary } from "@/components/rubber-bills/PurchaseApprovalHistory";
 
 const operationLabels = {
   create: "สร้างบิล",
@@ -111,6 +112,7 @@ export function RubberBillApprovalModal({
   const [confirmation, setConfirmation] = useState<{ kind: "approve" | "delete"; bill: RubberBill } | null>(null);
   const [cancellationReviewReady, setCancellationReviewReady] = useState(false);
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"pending" | "history">("pending");
   const settingsSaveRef = useRef(false);
   const requestLocksRef = useRef(new Set<string>());
   const serverDateRule = settings?.nonCurrentDateRequiresApproval;
@@ -244,7 +246,7 @@ export function RubberBillApprovalModal({
     try {
       setBusyIds(previous => new Set(previous).add(request.approvalRequestId!));
       await deleteRequest(request.approvalRequestId, request.locationId);
-      toast.message(isLockedEdit(request) ? "ส่งคำสั่งปฏิเสธคำขอแล้ว รอยืนยันผล" : "ส่งคำสั่งลบแล้ว รอยืนยันผล");
+      toast.message(request.approvalOperation === "create" || isLockedEdit(request) ? "ส่งคำสั่งปฏิเสธคำขอแล้ว รอยืนยันผล" : "ส่งคำสั่งลบแล้ว รอยืนยันผล");
     } catch (error) {
       setBusyIds(previous => { const next = new Set(previous); next.delete(request.approvalRequestId!); return next; });
       const message = error instanceof Error ? error.message : "ลบคำขอไม่สำเร็จ";
@@ -289,9 +291,13 @@ export function RubberBillApprovalModal({
       size="wide"
     >
       <div className="space-y-5">
+        <div className="flex gap-2" role="group" aria-label="เลือกรายการอนุมัติ">
+          <button type="button" className={`focus-ring min-h-11 rounded-lg border px-4 ${tab === "pending" ? "border-leaf bg-leaf/10 font-semibold text-leaf" : "border-black/15"}`} aria-pressed={tab === "pending"} onClick={() => setTab("pending")}>รออนุมัติ</button>
+          <button type="button" className={`focus-ring min-h-11 rounded-lg border px-4 ${tab === "history" ? "border-leaf bg-leaf/10 font-semibold text-leaf" : "border-black/15"}`} aria-pressed={tab === "history"} onClick={() => setTab("history")}>ประวัติ</button>
+        </div>
         <section className="rounded-xl border border-black/10 bg-white p-4 sm:p-5">
           <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-            <h3 className="text-balance font-bold text-ink">{copy("งานรออนุมัติบิลยาง")}</h3>
+            <h3 className="text-balance font-bold text-ink">{tab === "history" ? copy("ประวัติการพิจารณาบิลยาง") : copy("งานรออนุมัติบิลยาง")}</h3>
             <div className="flex flex-wrap gap-2">
               <label className="grid gap-1 text-sm font-semibold">
                 สาขา
@@ -310,7 +316,11 @@ export function RubberBillApprovalModal({
             </div>
           </div>
 
-          <div className="space-y-3">
+          {tab === "history" ? !profile.isActive || !canApproveRubberBills(profile)
+            ? <p role="alert">ไม่มีสิทธิ์ดูประวัติ</p>
+            : locationsLoading ? <p role="status">กำลังโหลดสาขา...</p>
+            : locationsError ? <p role="alert">โหลดสาขาไม่สำเร็จ กรุณาลองใหม่</p>
+            : <PurchaseApprovalHistory key={`${profile.id}:${product}:${locationFilter}:${activeLocations.map(l => l.id).join(",")}`} owner={profile.id} locationId={locationFilter} scope={activeLocations.map(l => l.id)} online={isOnline} /> : <><div className="space-y-3">
             {isOnline && !locationsError && queue.isLoading && queue.totalBranches > 0 && (
               <p role="status" className="text-sm text-ink/70">
                 กำลังโหลด {queue.settledBranches}/{queue.totalBranches} สาขา
@@ -347,7 +357,7 @@ export function RubberBillApprovalModal({
             ) : visibleRequests.map((request) => {
               const summary = approvalSummary(request);
               const blocked = actionBlock(request);
-              const rejectLabel = isLockedEdit(request) ? "ปฏิเสธคำขอแก้ไข" : "ลบคำขอถาวร";
+              const rejectLabel = request.approvalOperation === "create" ? "ปฏิเสธ" : isLockedEdit(request) ? "ปฏิเสธคำขอแก้ไข" : "ลบคำขอถาวร";
               return (
                 <article key={request.id} className="rounded-lg border border-black/10 bg-field/20 p-4 text-sm">
                   {actionErrors[`${profile.id}:${request.locationId}:${request.approvalRequestId}`] && (
@@ -380,7 +390,7 @@ export function RubberBillApprovalModal({
                         aria-busy={busyIds.has(request.approvalRequestId ?? "")}
                       >
                         <Trash2 size={16} />
-                        {busyIds.has(request.approvalRequestId ?? "") ? "รอผล" : isLockedEdit(request) ? "ปฏิเสธ" : "ลบ"}
+                        {busyIds.has(request.approvalRequestId ?? "") ? "รอผล" : request.approvalOperation === "create" || isLockedEdit(request) ? "ปฏิเสธ" : "ลบ"}
                       </button>
                     </div>
                     <div className="min-w-0 flex-1 space-y-2">
@@ -401,15 +411,7 @@ export function RubberBillApprovalModal({
                       <p className="text-ink/55">{formatBangkokDateTime(request.operationalSortAt ?? request.clientCreatedAt)}</p>
                       <p className="text-pretty font-semibold text-ink">{summary.customerName || "ไม่ระบุลูกค้า"}</p>
                       <p className="text-pretty text-xs text-ink/60">{summary.billDate} · ประเภทบิล: {summary.billType || "ไม่ระบุ"}</p>
-                      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-black/10 pt-3 sm:grid-cols-3">
-                        {[
-                          ["น้ำหนักสุทธิ", `${formatNumber(summary.netWeight)} กก.`],
-                          ["ราคาเฉลี่ย", `${formatNumber(summary.averagePrice)} บาท`],
-                          [copy("มูลค่ายาง"), `${formatNumber(summary.netRubberValue)} บาท`],
-                          ["ยอดหัก", `${formatNumber(summary.deductionTotal)} บาท`],
-                          ["ยอดสุทธิ", `${formatNumber(summary.netTotal)} บาท`],
-                        ].map(([label, value]) => <div key={label}><dt className="text-xs text-ink/60">{label}</dt><dd className="mt-1 break-words font-semibold tabular-nums text-ink">{value}</dd></div>)}
-                      </dl>
+                      <PurchaseApprovalSummary value={{ ...summary }} />
 
                     </div>
                   </div>
@@ -423,7 +425,7 @@ export function RubberBillApprovalModal({
               <span className="tabular-nums text-sm text-ink/60">หน้า {currentPage} / {totalPages}</span>
               <button type="button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)} className="focus-ring h-10 rounded-md border border-black/15 px-3 text-sm font-semibold disabled:opacity-40">ถัดไป</button>
             </nav>
-          )}
+          )}</>}
         </section>
 
         {canManageSettings && (
@@ -438,12 +440,13 @@ export function RubberBillApprovalModal({
       </div>
       <AlertDialog confirmClassName={confirmation?.kind === "delete" ? undefined : "bg-commit hover:bg-commit/90"}
         open={confirmation !== null}
-        title={rejectingEdit ? "ปฏิเสธคำขอแก้ไขบิล?" : confirmation?.kind === "delete" ? "ลบคำขอถาวร?" : "อนุมัติคำขอนี้?"}
+        title={confirmation?.kind === "delete" && confirmation.bill.approvalOperation === "create" ? "ปฏิเสธคำขอสร้างบิล?" : rejectingEdit ? "ปฏิเสธคำขอแก้ไขบิล?" : confirmation?.kind === "delete" ? "ลบคำขอถาวร?" : "อนุมัติคำขอนี้?"}
         description={approvalBlock ?? (rejectingEdit
           ? "ระบบจะลบเฉพาะคำขอแก้ไข บิลเดิมและเอกสารที่เกี่ยวข้องจะคงเดิม"
+          : confirmation?.kind === "delete" && confirmation.bill.approvalOperation === "create" ? "ระบบจะเก็บประวัติการปฏิเสธตามระยะเวลาที่ตั้งไว้ โดยไม่มีบิลจริงเกิดขึ้น"
           : confirmation?.kind === "delete" ? "คำขอจะถูกลบถาวรและกู้คืนไม่ได้ แต่บิลจริงจะไม่ถูกสร้างหรือแก้ไข"
           : "ระบบจะตรวจรุ่นบิลและเอกสารที่เกี่ยวข้องอีกครั้งก่อนบันทึก")}
-        confirmLabel={rejectingEdit ? "ยืนยันปฏิเสธ" : confirmation?.kind === "delete" ? "ยืนยันลบคำขอ" : "ยืนยันอนุมัติ"}
+        confirmLabel={rejectingEdit || (confirmation?.kind === "delete" && confirmation.bill.approvalOperation === "create") ? "ยืนยันปฏิเสธ" : confirmation?.kind === "delete" ? "ยืนยันลบคำขอ" : "ยืนยันอนุมัติ"}
         confirmDisabled={confirmDisabled}
         busy={false}
         onCancel={() => setConfirmation(null)}
