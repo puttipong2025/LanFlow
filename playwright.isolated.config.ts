@@ -3,6 +3,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testMatch: [
+    '**/branch-settings-groups.spec.ts',
     '**/receipt-spacing.spec.ts',
     '**/purchase-approval-history.spec.ts',
     '**/blocking-edit-business.spec.ts',

@@ -10,6 +10,7 @@ type Element = React.ReactElement<Record<string, unknown>>;
 function nodes(node: unknown): Element[] {
   if (Array.isArray(node)) return node.flatMap(nodes);
   if (!React.isValidElement<Record<string, unknown>>(node)) return [];
+  if (typeof node.type === "function" && node.type.name === "KipSettingsFields") return nodes((node.type as (props: Record<string, unknown>) => React.ReactNode)(node.props));
   return [node, ...nodes(node.type === BranchSettingButton
     ? BranchSettingButton(node.props as Parameters<typeof BranchSettingButton>[0]) : node.props.children)];
 }

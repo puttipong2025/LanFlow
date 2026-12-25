@@ -6,12 +6,12 @@ import { ModalShell } from "@/components/shared/ModalShell";
 import { BranchSettingButton } from "./BranchSettingButton";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { authFetch } from "@/lib/auth-fetch";
-import { cn } from "@/lib/cn";
+import { ProductSettingsFields } from "@/components/admin/BranchSettingsFields";
 import { DEFAULT_PURCHASE_UI, parsePurchaseUi, type PurchaseUi } from "@/lib/lanflow/purchase-ui";
 import { rememberPurchaseUi } from "@/lib/lanflow/purchase-ui-cache";
 import type { Location } from "@/types";
 
-export function BranchProductSettings({ location, owner }: { location: Location; owner: string }) {
+export function BranchProductSettings({ location, owner, onSaved }: { location: Location; owner: string; onSaved?: () => void }) {
   const online = useOnlineStatus();
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -29,7 +29,7 @@ export function BranchProductSettings({ location, owner }: { location: Location;
     />
     {saved && <p role="status" className="text-pretty text-sm text-ink/65">บันทึกแล้ว การแสดงผลจะเปลี่ยนเมื่อโหลดหน้าใหม่</p>}
     {open && <ProductSettingsDialog location={location} online={online} onClose={() => setOpen(false)} onSaved={value => {
-      rememberPurchaseUi(owner, location.id, value); setConfirmed(value); setSaved(true); setOpen(false);
+      rememberPurchaseUi(owner, location.id, value); setConfirmed(value); setSaved(true); setOpen(false); onSaved?.();
     }} />}
   </div>;
 }
@@ -97,13 +97,7 @@ function ProductSettingsDialog({ location, online, onClose, onSaved }: {
     <form className="space-y-4" aria-busy={loading || saving} onSubmit={event => { event.preventDefault(); void save(); }}>
       <p id="purchase-ui-help" className="text-pretty text-sm text-ink/65">เลือกสินค้าที่แสดงในสาขานี้ ซ่อนทั้งหมดได้ โดยงานเดิมและข้อมูลการเงินยังคงอยู่ การเปลี่ยนมีผลเมื่อโหลดหน้าใหม่</p>
       {loading ? <div role="status" className="space-y-2"><div aria-hidden="true" className="h-12 rounded-md bg-field" /><p className="text-pretty text-sm">กำลังโหลดค่าปัจจุบัน...</p></div>
-        : value && <fieldset disabled={saving || !online} aria-describedby="purchase-ui-help" className="space-y-2">
-          <legend className="mb-2 text-sm font-semibold">แสดงสินค้า</legend>
-          {(["rubber", "cassava", "dried_cassava"] as const).map(product => <label key={product} className={cn("flex min-h-11 items-center gap-3 rounded-md border px-3 py-2 text-sm font-semibold", value[product] ? "border-river/30 bg-field" : "border-black/10")}>
-            <input type="checkbox" className="focus-ring size-5 accent-river" checked={value[product] === true}
-              onChange={event => setValue({ ...value, [product]: event.target.checked })} />{purchaseProductLabel(product)}
-          </label>)}
-        </fieldset>}
+        : value && <ProductSettingsFields value={value} disabled={saving || !online} describedBy="purchase-ui-help" onChange={setValue} />}
       {!online && <p role="status" className="text-pretty text-sm text-clay">เชื่อมต่ออินเทอร์เน็ตเพื่อบันทึกค่าตั้ง</p>}
       {error && <div role="alert" className="space-y-2"><p className="text-pretty text-sm text-clay">{error}</p>
         <button type="button" disabled={loading || saving || !online} onClick={() => void reload()} className="focus-ring min-h-11 rounded-md border border-black/15 px-3 text-sm font-semibold">อ่านค่าปัจจุบัน</button></div>}

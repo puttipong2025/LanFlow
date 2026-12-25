@@ -1,3 +1,4 @@
+import { KipSettingsFields } from "@/components/admin/BranchSettingsFields";
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ModalShell } from "@/components/shared/ModalShell";
@@ -10,7 +11,7 @@ import type { KipSettings } from "@/lib/currency/payment";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import type { Location } from "@/types";
 
-export function BranchKipSettings({ location, owner }: { location: Location; owner: string }) {
+export function BranchKipSettings({ location, owner, onSaved }: { location: Location; owner: string; onSaved?: () => void }) {
   const [open, setOpen] = useState(false), [value, setValue] = useState<KipSettings | null>(null);
   const [confirmed, setConfirmed] = useState<KipSettings | null>(null);
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
@@ -23,7 +24,7 @@ export function BranchKipSettings({ location, owner }: { location: Location; own
     rememberKipSettings(owner, location.id, settings); setConfirmed(settings); return settings;
   }
   function accept(settings: KipSettings) {
-    rememberKipSettings(owner, location.id, settings); setConfirmed(settings); setValue(settings); setOpen(false);
+    rememberKipSettings(owner, location.id, settings); setConfirmed(settings); setValue(settings); setOpen(false); onSaved?.();
     void cache.invalidateQueries({ queryKey: ["locations"] }).catch(() => {});
   }
   async function show() { if (flight.current) return; flight.current = true; setBusy(true); setValue(null); setError(null); setOpen(true); try { setValue(await read()); } catch (reason) { setError(reason instanceof Error ? reason.message : "โหลดค่าตั้งไม่สำเร็จ"); } finally { flight.current = false; setBusy(false); } }
@@ -57,9 +58,7 @@ export function BranchKipSettings({ location, owner }: { location: Location; own
     enabled={current?.visible === true} open={open} onClick={() => void show()} />
     {open && <ModalShell nativeModal closeOnEscape closeDisabled={busy} title="ตั้งค่าเงินกีบ" subtitle={location.name} size="compact" onClose={() => setOpen(false)}>
       <form className="space-y-4" aria-busy={busy} onSubmit={event => { event.preventDefault(); void save(); }}>
-        {value && <><label className="flex min-h-11 items-center gap-3 text-sm font-semibold"><input type="checkbox" disabled={busy} checked={value.visible} onChange={event => setValue({ ...value, visible: event.target.checked })} className="size-5 accent-leaf" />แสดง UI เงินกีบทั้งหมด</label>
-        <label className="block text-sm font-semibold">1 บาท = กี่กีบ<input type="number" min="0.0001" max="999999" step="0.0001" value={value.rate || ""} required disabled={busy} onChange={event => setValue({ ...value, rate: Number(event.target.value) })} className="focus-ring mt-1 min-h-11 w-full rounded-md border border-black/15 px-3 tabular-nums" /></label>
-        <p className="text-pretty text-sm text-ink/65">มีผลเมื่อโหลดหน้าใหม่ รายการเดิมคงอัตราที่บันทึกไว้</p></>}
+        {value && <><KipSettingsFields value={value} disabled={busy} onChange={setValue} /><p className="text-pretty text-sm text-ink/65">มีผลเมื่อโหลดหน้าใหม่ รายการเดิมคงอัตราที่บันทึกไว้</p></>}
         {error && <div role="alert"><p className="text-pretty text-sm text-clay">{error}</p><button type="button" className={button} disabled={busy || !online} onClick={() => void show()}>อ่านค่าปัจจุบัน</button></div>}
         <div className="flex justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={() => setOpen(false)}>ยกเลิก</button><button type="submit" className={cn(button, "bg-commit text-white")} disabled={busy || !online || !value}>{busy ? "กำลังบันทึก..." : "บันทึก"}</button></div>
       </form>

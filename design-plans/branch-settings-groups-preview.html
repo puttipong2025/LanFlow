@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ตัวอย่างกลุ่มตั้งค่าสาขา · LanFlow</title>
+  <link rel="stylesheet" href="branch-settings-groups-preview.css">
+  <style>
+    @font-face{font-family:NotoPreview;src:url('../public/fonts/NotoSansThai-Regular.ttf')}@font-face{font-family:NotoPreview;src:url('../public/fonts/NotoSansThai-Bold.ttf');font-weight:700}
+    body{font-family:NotoPreview,'Leelawadee UI',sans-serif}button,input,select,textarea{font:inherit}button{min-height:44px}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #2f7d5c;outline-offset:2px}dialog::backdrop{background:rgb(32 48 40 / .35)}dialog{max-height:90dvh;overflow:auto}input[type=checkbox],input[type=radio]{accent-color:#2f7d5c}h1,h2,h3,h4{text-wrap:balance}p{text-wrap:pretty}
+  </style>
+</head>
+<body class="m-0 min-h-dvh bg-sand text-ink">
+  <main class="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+    <p class="mb-5 text-sm text-ink/60">ตัวอย่างการจัดกลุ่ม · ข้อมูลสมมติ ทดลองกดได้โดยไม่บันทึกค่าจริง</p>
+    <div class="mb-5"><span class="inline-flex min-h-11 items-center rounded-md border border-black/15 bg-white px-4 text-sm font-semibold">เครื่องออกบิล</span></div>
+    <section class="rounded-md border border-black/10 bg-white p-4 shadow-panel">
+      <div class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-black/10 p-4">
+        <div><h2 class="font-bold">ระยะเว้นหลังลายเซ็น</h2><p class="mt-1 text-sm text-ink/60">ทุกสาขา · 15 มม.</p></div>
+        <button type="button" id="spacing" class="rounded-md border border-black/15 px-4 text-sm font-semibold">ปรับความห่าง</button>
+      </div>
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-lg font-bold">กลุ่มตั้งค่าสาขา</h1>
+        <button id="create" type="button" class="rounded-md bg-leaf px-4 text-sm font-semibold text-white">＋ สร้างกลุ่ม</button>
+      </div>
+      <div id="groups" class="grid items-start gap-2 sm:grid-cols-2 lg:grid-cols-3"></div>
+      <section class="mt-6 border-t border-black/10 pt-5" aria-labelledby="ungrouped-title">
+        <h2 id="ungrouped-title" class="font-bold">ยังไม่จัดกลุ่ม</h2>
+        <p class="mt-1 text-sm text-ink/60">ใช้ค่าตั้งเดิมและจัดการแยกรายสาขา</p>
+        <div id="ungrouped" class="mt-3 grid items-start gap-2 sm:grid-cols-2 lg:grid-cols-3"></div>
+      </section>
+    </section>
+    <p id="status" role="status" class="mt-4 text-sm text-leaf"></p>
+  </main>
+  <dialog id="settings" aria-labelledby="settings-title" class="w-full max-w-2xl rounded-lg border border-black/10 bg-white p-5 text-ink">
+    <h2 id="settings-title" class="text-lg font-bold"></h2><p id="settings-subtitle" class="mt-1 text-sm text-ink/60"></p>
+    <form id="settings-form" class="mt-5 space-y-4"><div id="settings-fields" class="space-y-4"></div>
+      <div class="flex justify-end gap-2"><button type="button" data-close class="rounded-md border border-black/15 px-4 text-sm font-semibold">ยกเลิก</button><button type="submit" class="rounded-md bg-commit px-4 text-sm font-bold text-white">บันทึกตัวอย่าง</button></div>
+    </form>
+  </dialog>
+  <dialog id="editor" aria-labelledby="editor-title" class="w-full max-w-xl rounded-lg border border-black/10 bg-white p-5 text-ink">
+    <h2 id="editor-title" class="text-lg font-bold">สร้างกลุ่มใหม่</h2>
+    <form id="editor-form" class="mt-5 space-y-4">
+      <fieldset><legend class="mb-2 font-semibold">สาขาในกลุ่ม</legend><div id="members" class="space-y-2"></div></fieldset>
+      <label id="source-label" class="block text-sm font-semibold">สาขาต้นแบบ<select id="source" class="mt-2 min-h-11 w-full rounded-md border border-black/15 bg-white px-3"></select></label>
+      <div id="source-preview" class="rounded-md border border-black/10 bg-field p-3 text-sm"></div>
+      <p id="editor-error" role="alert" class="text-sm text-clay"></p>
+      <div class="flex justify-end gap-2"><button type="button" data-close class="rounded-md border border-black/15 px-4 text-sm font-semibold">ยกเลิก</button><button type="submit" class="rounded-md bg-commit px-4 text-sm font-bold text-white">บันทึกกลุ่มตัวอย่าง</button></div>
+    </form>
+  </dialog>
+  <script>
+    const $ = id => document.getElementById(id);
+    const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const check = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="size-4 shrink-0"><path d="m5 12 4 4L19 6"/></svg>';
+    const productNames = ['ยางพารา','หัวมัน','มันแห้ง'];
+    const defaults = () => ({products:[true,false,false],kip:false,rate:650,mode:'legacy',fscRate:1.5,notice:['','','','','']});
+    const branches = [
+      {id:'pky',name:'ป่ากุงใหญ่',code:'PKY',settings:defaults()},
+      {id:'phu',name:'ภูหล่น',code:'PHUL001',settings:defaults()},
+      {id:'dongt',name:'ดงตาหวัง',code:'DONGT001',settings:defaults()},
+      {id:'dong',name:'ดงแถบพืชผล',code:'DONG001',settings:{...defaults(),mode:'choice'}},
+      {id:'naka',name:'นาเกษม',code:'NAKAS001',settings:defaults()},
+      {id:'chan',name:'ชานุมาน',code:'ชาน',settings:defaults()}
+    ];
+    let groups = [
+      {id:1,members:['pky','phu','dongt'],source:'pky',settings:defaults()},
+      {id:2,members:['dong','naka'],source:'dong',settings:{...defaults(),mode:'choice'}}
+    ];
+    let nextId=3, activeTarget=null, activeKind=null, editingId=null;
+    const branch = id => branches.find(item => item.id===id);
+    const plainButton='rounded-md border border-black/15 px-3 text-sm font-semibold';
+    function settingButtons(target, grouped){
+      const s=target.settings, name=grouped?`กลุ่ม ${target.id}`:target.name, type=grouped?'g':'b';
+      const lower=(kind,label,on)=>`<button type="button" data-target="${type}:${target.id}" data-kind="${kind}" aria-haspopup="dialog" aria-label="${label} ${name}" class="mt-2 inline-flex min-h-11 max-w-full flex-col items-start gap-1 rounded-md border px-3 py-2 text-left text-sm font-semibold ${on?'border-leaf bg-leaf text-white':'border-black/15 bg-white text-ink'}"><span>${label}</span><span class="inline-flex items-center gap-1 text-xs ${on?'':'text-ink/65'}">${on?check:''}${on?'เปิดใช้งาน':'ปิดใช้งาน'}</span></button>`;
+      return `<button type="button" data-target="${type}:${target.id}" data-kind="products" aria-haspopup="dialog" aria-label="จัดการสินค้า ${name}" class="mt-2 inline-flex min-h-11 w-full flex-col items-start gap-1 rounded-md border border-black/15 bg-white px-3 py-2 text-left text-sm font-semibold"><span>จัดการสินค้า</span><span aria-hidden="true" class="grid w-full grid-cols-3 gap-1">${productNames.map((label,i)=>`<span class="inline-flex min-h-8 items-center justify-center gap-1 rounded border px-2 py-1 text-xs ${s.products[i]?'border-leaf bg-leaf text-white':'border-black/15 bg-white text-ink/65'}">${s.products[i]?check:''}${label}</span>`).join('')}</span></button><div class="flex flex-wrap gap-x-2">${lower('kip','จัดการ UI เงินกีบและอัตรา',s.kip)}${lower('fsc','รูปแบบบิลยาง',s.mode!=='legacy')}</div>`;
+    }
+    function render(){
+      $('groups').innerHTML=groups.map(g=>`<article class="rounded-md border border-black/10 p-3"><div class="flex items-center justify-between gap-2"><h3 class="font-semibold">กลุ่ม ${g.id}</h3><button type="button" data-edit="${g.id}" class="${plainButton}">แก้ไขกลุ่ม</button></div><p class="mt-1 text-sm text-ink/60">${g.members.map(id=>escapeHtml(branch(id).name)).join(', ')}</p>${settingButtons(g,true)}</article>`).join('');
+      const available=branches.filter(b=>!groups.some(g=>g.members.includes(b.id)));
+      $('ungrouped').innerHTML=available.length?available.map(b=>`<article class="rounded-md border border-black/10 p-3"><h3 class="font-semibold">${escapeHtml(b.name)}</h3><p class="text-sm text-ink/60">${escapeHtml(b.code)} · ใช้งาน</p>${settingButtons(b,false)}</article>`).join(''):'<p class="text-sm text-ink/60">จัดกลุ่มครบทุกสาขาแล้ว</p>';
+      $('create').disabled=!available.length;
+    }
+    function showSettings(target,kind){
+      activeTarget=target; activeKind=kind; const s=target.settings, grouped=Array.isArray(target.members);
+      $('settings-title').textContent={products:'จัดการสินค้า',kip:'จัดการ UI เงินกีบและอัตรา',fsc:'รูปแบบบิลยาง',spacing:'ปรับความห่าง'}[kind];
+      $('settings-subtitle').textContent=kind==='spacing'?'ทุกสาขา':grouped?`กลุ่ม ${target.id} · ${target.members.map(id=>branch(id).name).join(', ')}`:target.name;
+      const field='mt-1 min-h-11 w-full rounded-md border border-black/15 px-3 tabular-nums';
+      if(kind==='products') $('settings-fields').innerHTML=`<p class="text-sm text-ink/65">เลือกสินค้าที่แสดง${grouped?'ในทุกสาขาของกลุ่ม':'ในสาขานี้'}</p><fieldset class="space-y-2"><legend class="mb-2 font-semibold">แสดงสินค้า</legend>${productNames.map((name,i)=>`<label class="flex min-h-11 items-center gap-3 rounded-md border border-black/15 p-3"><input type="checkbox" name="product" value="${i}" ${s.products[i]?'checked':''} class="size-5">${name}</label>`).join('')}</fieldset>`;
+      if(kind==='kip') $('settings-fields').innerHTML=`<label class="flex items-center gap-3 font-bold"><input type="checkbox" name="kip" ${s.kip?'checked':''} class="size-5">แสดง UI เงินกีบทั้งหมด</label><label class="block text-sm font-semibold">1 บาท = กี่กีบ<input type="number" name="rate" min="0.0001" step="0.0001" required value="${s.rate}" class="${field}"></label>`;
+      if(kind==='fsc') $('settings-fields').innerHTML=`<fieldset><legend class="mb-2 font-semibold">รูปแบบบิลยาง</legend><div class="grid gap-2 sm:grid-cols-3">${['legacy','normal','choice'].map((mode,i)=>`<label class="flex min-h-11 items-center gap-2 rounded-md border border-black/15 p-3 text-sm"><input type="radio" name="mode" value="${mode}" ${s.mode===mode?'checked':''}>${['บิลเดิมล้วน','บิล non FSC','บิล non FSC และ FSC'][i]}</label>`).join('')}</div></fieldset><label class="block text-sm font-semibold">อัตรา FSC (บาท/กก.)<input type="number" min="0" max="9999" step="0.01" required name="fscRate" value="${s.fscRate}" class="${field}"></label>${['หัวประกาศ','หัวข้อเตรียมเอกสาร','รายการเอกสาร','ข้อความลูกค้าใหม่','ข้อความวันหมดเขต'].map((label,i)=>`<label class="block text-sm font-semibold">${label}<textarea name="notice${i}" rows="2" class="mt-1 w-full rounded-md border border-black/15 p-2">${escapeHtml(s.notice[i])}</textarea></label>`).join('')}`;
+      if(kind==='spacing') $('settings-fields').innerHTML=`<label class="block text-sm font-semibold">ระยะเว้นหลังลายเซ็น (มม.)<input type="number" name="spacing" min="10" max="50" required value="15" class="${field}"></label>`;
+      $('settings').showModal();
+    }
+    document.addEventListener('click',event=>{
+      const control=event.target.closest('button'); if(!control)return;
+      if(control.hasAttribute('data-close')) control.closest('dialog').close();
+      if(control.dataset.target){const [type,id]=control.dataset.target.split(':');showSettings(type==='g'?groups.find(g=>g.id===Number(id)):branch(id),control.dataset.kind);}
+      if(control.dataset.edit)showEditor(Number(control.dataset.edit));
+    });
+    $('settings-form').addEventListener('submit',event=>{
+      event.preventDefault();const data=new FormData(event.target),s=activeTarget?.settings;
+      if(activeKind==='products')s.products=productNames.map((_,i)=>data.getAll('product').includes(String(i)));
+      if(activeKind==='kip'){s.kip=data.has('kip');s.rate=Number(data.get('rate'));}
+      if(activeKind==='fsc'){s.mode=data.get('mode');s.fscRate=Number(data.get('fscRate'));s.notice=s.notice.map((_,i)=>data.get(`notice${i}`));}
+      if(activeKind==='spacing')$('spacing').previousElementSibling.querySelector('p').textContent=`ทุกสาขา · ${data.get('spacing')} มม.`;
+      if(activeTarget?.members)activeTarget.members.forEach(id=>branch(id).settings=structuredClone(s));
+      $('settings').close();render();$('status').textContent='ปรับตัวอย่างแล้ว · ยังไม่มีการบันทึกค่าจริง';
+    });
+    function showEditor(id=null){
+      editingId=id;const group=groups.find(g=>g.id===id);
+      $('editor-title').textContent=group?`แก้ไขกลุ่ม ${group.id}`:'สร้างกลุ่มใหม่';$('editor-error').textContent='';
+      $('members').innerHTML=branches.filter(b=>!groups.some(g=>g.id!==id&&g.members.includes(b.id))).map(b=>`<label class="flex min-h-11 items-center gap-3 rounded-md border border-black/15 p-3 text-sm"><input type="checkbox" name="member" value="${b.id}" ${group?.members.includes(b.id)?'checked':''} class="size-5">${escapeHtml(b.name)}</label>`).join('');
+      $('source-label').hidden=Boolean(group);$('source-preview').hidden=Boolean(group);updateSource();$('editor').showModal();
+    }
+    function updateSource(){
+      const old=$('source').value,ids=[...document.querySelectorAll('input[name=member]:checked')].map(input=>input.value);
+      $('source').innerHTML=ids.map(id=>`<option value="${id}">${escapeHtml(branch(id).name)}</option>`).join('');if(ids.includes(old))$('source').value=old;
+      showSource();
+    }
+    function showSource(){const b=branch($('source').value);$('source-preview').textContent=b?`ค่าต้นแบบ: ${b.settings.products.map((on,i)=>on?productNames[i]:null).filter(Boolean).join(', ')||'ซ่อนสินค้าทั้งหมด'} · เงินกีบ ${b.settings.kip?'เปิด':'ปิด'} · ${b.settings.mode==='legacy'?'บิลเดิมล้วน':'บิล non FSC และ FSC'} — หลังสร้างกลุ่มทดลองปรับค่าทั้งสามส่วนได้`:'เลือกสมาชิกเพื่อเลือกสาขาต้นแบบ';}
+    $('members').addEventListener('change',updateSource);$('source').addEventListener('change',showSource);
+    $('editor-form').addEventListener('submit',event=>{
+      event.preventDefault();const ids=new FormData(event.target).getAll('member');if(!ids.length){$('editor-error').textContent='เลือกอย่างน้อยหนึ่งสาขา';return;}
+      const group=groups.find(g=>g.id===editingId);
+      if(group)group.members=ids;else groups.push({id:nextId++,members:ids,source:$('source').value,settings:structuredClone(branch($('source').value).settings)});
+      const saved=group??groups.at(-1);saved.members.forEach(id=>branch(id).settings=structuredClone(saved.settings));
+      $('editor').close();render();$('status').textContent='จัดกลุ่มตัวอย่างแล้ว · ยังไม่มีการบันทึกค่าจริง';
+    });
+    $('create').addEventListener('click',()=>showEditor());$('spacing').addEventListener('click',()=>showSettings(null,'spacing'));render();
+  </script>
+</body>
+</html>

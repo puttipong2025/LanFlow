@@ -41,6 +41,10 @@ jobs:
       - name: Start local Supabase without printing local credentials
         run: supabase start >/dev/null
       - run: npm run test:db
+      - name: Install Chromium for branch settings integration
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: Verify branch settings UI against the real route and database
+        run: npm run test:branch-settings-ui
       - name: Export local Supabase settings without printing credentials
         shell: bash
         run: |

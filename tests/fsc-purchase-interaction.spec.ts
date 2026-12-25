@@ -20,6 +20,7 @@ function runtime() {
 }
 function nodes(tree: any): any[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
+  if (typeof tree?.type === "function" && tree.type.name === "FscSettingsFields") return nodes(tree.type(tree.props));
   return tree?.props ? [tree, ...nodes(tree.props.children)] : [];
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
