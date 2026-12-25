@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
 update public.rubber_bill_approval_settings set central_price=0,configured_price=0,central_price_revision=1 where product_type in('cassava','dried_cassava');
@@ -126,10 +127,10 @@ select extensions.is(private.purchase_daily_source_id('rubber','2020-01-01'),'20
 select extensions.is(private.purchase_daily_source_id('cassava','2020-01-01'),'cassava:2020-01-01','head cassava daily ID unchanged');
 select extensions.is(private.purchase_daily_source_id('dried_cassava','2020-01-01'),'dried_cassava:2020-01-01','dried daily ID unique');
 select extensions.is((select show_dried_cassava_ui from public.locations where id='ba020000-0000-4000-8000-000000000001'),false,'new branches hide dried by default');
-select public.save_purchase_ui_visibility('ba020000-0000-4000-8000-000000000001',true,true,0,true);
-select public.save_purchase_ui_visibility('ba020000-0000-4000-8000-000000000001',false,true,1);
+select pg_temp.save_purchase_ui_visibility('ba020000-0000-4000-8000-000000000001',true,true,0,true);
+select pg_temp.save_purchase_ui_visibility('ba020000-0000-4000-8000-000000000001',false,true,1);
 select extensions.is((select show_dried_cassava_ui from public.locations where id='ba020000-0000-4000-8000-000000000001'),true,'legacy four-argument save preserves dried flag');
-select extensions.throws_like($$select public.save_purchase_ui_visibility('ba020000-0000-4000-8000-000000000001',true,true,1,false)$$,'%PURCHASE_UI_CONFLICT%','stale revision cannot overwrite flags');
+select extensions.throws_like($$select pg_temp.save_purchase_ui_visibility('ba020000-0000-4000-8000-000000000001',true,true,1,false)$$,'%BRANCH_SETTINGS_CONFLICT%','stale revision cannot overwrite flags');
 select extensions.throws_like($$update public.rubber_bills set product_type='rubber' where id='ba040000-0000-4000-8000-000000000020'$$,'%PURCHASE_PRODUCT_IMMUTABLE%','persisted dried product is immutable');
 select extensions.throws_like($$update public.rubber_export_items set export_id='ba030000-0000-4000-8000-000000000001' where source_bill_id='ba040000-0000-4000-8000-000000000020'$$,'%PURCHASE_PRODUCT_MISMATCH%','dried cannot join rubber export');
 select set_config('request.headers','{"x-lanflow-product":"dried_cassava"}',true);

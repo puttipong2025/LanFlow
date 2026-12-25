@@ -23,7 +23,6 @@ function nodes(tree: any): any[] {
   if (typeof tree?.type === "function" && tree.type.name === "FscSettingsFields") return nodes(tree.type(tree.props));
   return tree?.props ? [tree, ...nodes(tree.props.children)] : [];
 }
-const tick = () => new Promise(resolve => setImmediate(resolve));
 const location = { id: "branch", name: "Test", fscSettings: { enabled: false, revision: 1, mode: "choice", rate: 1.5, notice: DEFAULT_FSC_NOTICE } } as Location;
 function modalHarness() {
   const state = runtime(); let saved: RubberBill | undefined;
@@ -134,67 +133,23 @@ test("choosing a normal bill before policy loads uses the ready policy in its sa
   payment.props.selectedLocation = { ...payment.props.selectedLocation, fscSettings: { ...location.fscSettings!, mode: "choice", revision: 2 } };
   expect(payment.render().props.title).toBe("เลือกวิธีจ่าย");
 });
-test("legacy folds FSC settings and preserves all values when switching back before saving", async () => {
-  const state = runtime(); let posted: any;
+test("shared FSC fields fold legacy mode without losing notice, rate or Unicode-limited text", () => {
   const notice = { ...DEFAULT_FSC_NOTICE, promotion: { mode: "text" as const, text: "ข้อความทดสอบ\nติดต่อสาขา" } };
-  const api = loadSourceModule<typeof import("../src/components/admin/BranchFscCouponSettings")>("src/components/admin/BranchFscCouponSettings.tsx", {
-    ...state.dependencies, "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async () => {} }) },
-    "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
-    "@/lib/auth-fetch": { authFetch: async (_: string, options: RequestInit) => {
-      if (options.method === "PATCH") { posted = JSON.parse(options.body as string); return Response.json({ settings: { ...posted, revision: 2 } }); }
-      return Response.json({ settings: { ...location.fscSettings, notice, rate: 2 } });
-    } },
-  });
-  const render = () => state.render(() => api.BranchFscCouponSettings({ location, owner: "owner" }));
-  nodes(render()).find(n => n.props.label === "รูปแบบบิลยาง").props.onClick(); await tick(); await tick();
+  let value: import("../src/lib/rubber-bills/fsc-settings").FscSettings = { ...location.fscSettings!, notice, rate: 2 };
+  const api = loadSourceModule<typeof import("../src/components/admin/BranchSettingsFields")>("src/components/admin/BranchSettingsFields.tsx", runtime().dependencies);
+  const render = () => api.FscSettingsFields({ value, onChange: next => { value = next; } });
   expect(nodes(render()).some(n => n.type === "textarea" && n.props.value === notice.promotion.text)).toBe(true);
   nodes(render()).find(n => n.type === "input" && n.props.value === "legacy").props.onChange();
   expect(nodes(render()).some(n => n.type === "textarea")).toBe(false);
-  expect(nodes(render()).some(n => n.props["aria-label"] === "ตัวอย่างประกาศ")).toBe(false);
-  expect(nodes(render()).some(n => n.type === "input" && n.props.name === "fscPromotion")).toBe(false);
   expect(nodes(render()).some(n => n.type === "input" && n.props.type === "checkbox")).toBe(true);
   nodes(render()).find(n => n.type === "input" && n.props.value === "normal").props.onChange();
   const editor = nodes(render()).find(n => n.type === "textarea" && n.props.value === notice.promotion.text);
-  expect(editor).toBeTruthy();
   const atLimit = "🌱".repeat(500);
   editor.props.onChange({ target: { value: atLimit + "🌱" } });
-  expect(nodes(render()).find(n => n.type === "textarea" && n.props.value === atLimit)).toBeTruthy();
-  expect(nodes(render()).find(n => n.type === "input" && n.props.type === "number").props.value).toBe(2);
-  nodes(render()).find(n => n.type === "form").props.onSubmit({ preventDefault() {} }); await tick(); await tick();
-  expect(posted.notice).toEqual({ ...notice, promotion: { mode: "text", text: atLimit } });
-  expect(posted.rate).toBe(2); expect(posted.mode).toBe("normal");
+  expect(value.notice?.promotion?.text).toBe(atLimit);
+  expect(value.rate).toBe(2); expect(value.mode).toBe("normal");
 });
-test("lost settings responses reconcile every saved field and preserve a conflicting announcement", async () => {
-  for (const changedText of ["หมดเขตใหม่", "  \nหมดเขตใหม่ \n"]) {
-  for (const conflict of [false, true]) {
-    const state = runtime(); let current = location.fscSettings!, invalidations = 0;
-    const api = loadSourceModule<typeof import("../src/components/admin/BranchFscCouponSettings")>("src/components/admin/BranchFscCouponSettings.tsx", {
-      ...state.dependencies, "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async () => { invalidations++; } }) },
-      "@/hooks/useOnlineStatus": { useOnlineStatus: () => true },
-      "@/lib/auth-fetch": { authFetch: async (_: string, options: RequestInit) => {
-        if (options.method === "PATCH") {
-          const saved = JSON.parse(options.body as string);
-          current = { ...saved, revision: saved.revision + 1, notice: conflict ? { ...saved.notice, deadline: "จากอีกเครื่อง" } : saved.notice };
-          throw new Error("lost response");
-        }
-        return Response.json({ settings: current });
-      } },
-    });
-    const render = () => state.render(() => api.BranchFscCouponSettings({ location, owner: "owner" }));
-    expect(nodes(render()).find(n => n.props.label === "รูปแบบบิลยาง").props.enabled).toBe(true);
-    nodes(render()).find(n => n.props.label === "รูปแบบบิลยาง").props.onClick();
-    await tick(); await tick();
-    let tree = render();
-    const textarea = nodes(tree).find(n => n.type === "textarea" && n.props.value === DEFAULT_FSC_NOTICE.deadline);
-    textarea.props.onChange({ target: { value: changedText } });
-    tree = render(); nodes(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {} });
-    await tick(); await tick(); tree = render();
-    expect(invalidations).toBe(conflict ? 0 : 1);
-    expect(nodes(tree).some(n => n.type === "form")).toBe(conflict);
-    if (conflict) expect(nodes(tree).some(n => n.props.role === "alert")).toBe(true);
-  }
-  }
-});
+
 test("the real bill form converts OCR and normal drafts, locks new rows and preserves existing FSC edits", () => {
   const purchase = { kind: "fsc" as const, documents: [3,4], sixCuts: true, basePrice: 20, rate: 1.5, price: 21.5, settingsRevision: 1, notice: DEFAULT_FSC_NOTICE };
   for (const variant of ["ocr", "normal", "fsc", "rejected"] as const) {

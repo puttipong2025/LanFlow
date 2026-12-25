@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 set local timezone='Asia/Bangkok';
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
@@ -7,7 +8,7 @@ insert into auth.users(id,aud,role) values('cf200000-0000-4000-8000-000000000002
 insert into public.profiles(id,phone,name,role,is_active,can_access_super_admin_features)
 values('cf200000-0000-4000-8000-000000000002','0899200002','Kip manager','admin',true,true);
 select set_config('request.jwt.claim.sub','cf200000-0000-4000-8000-000000000002',true);
-select public.save_kip_settings('cf200000-0000-4000-8000-000000000001',true,700,0);
+select pg_temp.save_kip_settings('cf200000-0000-4000-8000-000000000001',true,700,0);
 create temp table kip_payment(p jsonb);
 insert into kip_payment values('{"kind":"bill","mode":"kip","baht":0,"kip":3500000,"rate":700,"rateRevision":1,"kipBeforeRounding":3499300,"roundingDifference":700,"kipRoundingStep":5000}');
 select extensions.is((private.validate_purchase_currency_payment(p,4999,'cf200000-0000-4000-8000-000000000001','expense',true,null,true)->>'kip')::numeric,3500000::numeric,'new purchase rounds 5000') from kip_payment;
@@ -51,13 +52,13 @@ select extensions.is(result->>'status','pending_approval','currency correction s
 select extensions.is((select (currency_payment->>'baht')::numeric from public.rubber_bills where client_temp_id='kip-rounding-20'),0::numeric,'pending request keeps actual cash unchanged');
 select extensions.is((select (proposed_payload#>>'{currencyPayment,kipRoundingStep}') from public.rubber_bill_approval_requests where client_temp_id='kip-rounding-20'),'5000','approval retains marker');
 select extensions.ok(not has_function_privilege('authenticated','private.validate_purchase_currency_payment(jsonb,numeric,uuid,text,boolean,jsonb,boolean)','execute'),'validator is not directly executable by client');
-select public.save_kip_settings('cf200000-0000-4000-8000-000000000001',true,800,1);
+select pg_temp.save_kip_settings('cf200000-0000-4000-8000-000000000001',true,800,1);
 select extensions.is((public.approve_rubber_bill_approval_request((result->>'requestId')::uuid)->>'status'),'approved','approval succeeds after branch rate changes') from kip_source;
 select extensions.is((select (currency_payment->>'rate')::numeric from public.rubber_bills where client_temp_id='kip-rounding-20'),700::numeric,'approved correction retains historic rate');
 select extensions.is((select (currency_payment->>'baht')::numeric from public.rubber_bills where client_temp_id='kip-rounding-20'),1::numeric,'approval changes actual baht exactly once');
 select extensions.is((select net_total from public.rubber_bills where client_temp_id='kip-rounding-20'),4999::numeric,'approval does not change source value');
 -- FSC admission still validates the exact formula while its cash result rounds.
-update public.locations set rubber_bill_mode='choice',fsc_rate=1.5 where id='cf200000-0000-4000-8000-000000000001';
+select pg_temp.seed_branch_policy('cf200000-0000-4000-8000-000000000001','fscSettings','{"mode":"choice","rate":1.5}'::jsonb);
 create temp table kip_fsc as select p||jsonb_build_object('operation','create','expectedRevisionNo',0,'clientTempId','kip-fsc-20','localBillNo','KIP-FSC-20','idempotencyKey','create:kip-fsc-20',
  'weight',100,'netWeight',100,'rubberValue',5150,'netRubberValue',5150,'averagePrice',51.5,'netTotal',5150,'payableBeforeRounding',5150,
  'items',jsonb_build_array(jsonb_build_object('itemType','weigh','title','FSC','inWeight',100,'outWeight',0,'netWeight',100,'unitPrice',51.5,'totalAmount',5150,'sequenceNo',1)),

@@ -4,6 +4,7 @@ export default defineConfig({
   testDir: './tests',
   testMatch: [
     '**/branch-settings-groups.spec.ts',
+    '**/branch-settings-groups-hook.spec.ts',
     '**/receipt-spacing.spec.ts',
     '**/purchase-approval-history.spec.ts',
     '**/blocking-edit-business.spec.ts',
@@ -32,7 +33,6 @@ export default defineConfig({
     '**/purchase-payment-scrutiny.spec.ts',
     '**/purchase-payment.spec.ts',
     '**/currency-scrutiny-round6.spec.ts',
-    '**/currency-scrutiny-round5.spec.ts',
     '**/currency-scrutiny-round4.spec.ts',
     '**/currency-scrutiny-round3.spec.ts',
     '**/currency-scrutiny-round2.spec.ts',

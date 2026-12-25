@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
 -- Session gate is tested independently below. Business cases use a ready session.
@@ -72,9 +73,9 @@ select extensions.is(jsonb_array_length(public.get_purchase_approval_history('ca
 select extensions.is(jsonb_array_length(public.get_purchase_approval_history('dried_cassava')->'rows'),1,'dried cassava isolated');
 select pg_temp.actor(1);
 select extensions.is(jsonb_array_length(public.get_purchase_approval_history('rubber',p_location=>'7e000000-0000-4000-8000-000000000012')->'rows'),0,'cannot read unassigned branch');
-update public.locations set show_rubber_ui=false where id='7e000000-0000-4000-8000-000000000011';
+select pg_temp.seed_branch_policy('7e000000-0000-4000-8000-000000000011','purchaseUi','{"rubber":false}'::jsonb);
 select extensions.is(jsonb_array_length(public.get_purchase_approval_history('rubber')->'rows'),0,'hidden product excluded for branch admin');
-update public.locations set show_rubber_ui=true where id='7e000000-0000-4000-8000-000000000011';
+select pg_temp.seed_branch_policy('7e000000-0000-4000-8000-000000000011','purchaseUi','{"rubber":true}'::jsonb);
 select pg_temp.actor(2);
 select extensions.is(jsonb_array_length(public.get_purchase_approval_history('rubber')->'rows'),5,'manager sees assigned and other branch history');
 select extensions.throws_ok($$select public.get_purchase_approval_history('invalid')$$,'22023','INVALID_FILTER','invalid product denied');

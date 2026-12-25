@@ -32,9 +32,9 @@ function bundle(file) {
 }
 const component=bundle("src/components/rubber-bills/FscBillChoice.tsx"), react=bundle(createRequire(import.meta.url).resolve("react")), dom=bundle(createRequire(import.meta.url).resolve("react-dom/client"));
 const display=bundle("src/components/rubber-bills/bill-display.ts"), printer=bundle("src/lib/rubber-bills/print-receipt.ts");
-const admin=bundle("src/components/admin/BranchFscCouponSettings.tsx");
+const admin=bundle("src/components/admin/BranchSettingsFields.tsx");
 const loader="var process={env:{NODE_ENV:'production'}};var global=globalThis;var cache={};var modules={"+records.map(([code,deps],i)=>i+":[function(require,module,exports){"+code+"},"+JSON.stringify(deps)+"]").join(",")+"};function req(id){if(cache[id])return cache[id].exports;var module=cache[id]={exports:{}};var pair=modules[id];pair[0](name=>req(pair[1][name]),module,module.exports);return module.exports;}";
-const tailwind = (await import("node:child_process")).execFileSync("node",["node_modules/tailwindcss/lib/cli.js","-i","src/app/globals.css","--content","src/components/rubber-bills/FscBillChoice.tsx,src/components/shared/ModalShell.tsx,src/components/admin/BranchFscCouponSettings.tsx"],{maxBuffer:8e6}).toString();
+const tailwind = (await import("node:child_process")).execFileSync("node",["node_modules/tailwindcss/lib/cli.js","-i","src/app/globals.css","--content","src/components/rubber-bills/FscBillChoice.tsx,src/components/shared/ModalShell.tsx,src/components/admin/BranchSettingsFields.tsx"],{maxBuffer:8e6}).toString();
 fs.mkdirSync("output/fsc-verification",{recursive:true});
 const browser=await chromium.launch();
 const page=await browser.newPage();
@@ -101,8 +101,7 @@ for (const width of [600,601,640,800]) {
 fs.writeFileSync("output/fsc-verification/browser.json",JSON.stringify(results,null,2));
 await page.setViewportSize({width:600,height:1024});
 await page.setContent('<style>'+tailwind+'</style><div id="root"></div>');
-await page.addScriptTag({content:loader+`;window.fscSettings={enabled:false,revision:1,mode:'normal',rate:1.5};req(${dom}).createRoot(document.getElementById('root')).render(req(${react}).createElement(req(${admin}).BranchFscCouponSettings,{owner:'owner',location:{id:'branch',name:'สาขาตัวอย่าง',fscSettings:window.fscSettings}}));`});
-await page.getByRole('button',{name:/รูปแบบบิลยาง/}).click();
+await page.addScriptTag({content:loader+`;window.fscSettings={enabled:false,revision:1,mode:'normal',rate:1.5};function SharedFields(){var pair=req(${react}).useState(window.fscSettings);return req(${react}).createElement(req(${admin}).FscSettingsFields,{value:pair[0],onChange:pair[1]});}req(${dom}).createRoot(document.getElementById('root')).render(req(${react}).createElement(SharedFields));`});
 await page.getByRole('radio',{name:'ข้อความเอง',exact:true}).check();
 await page.getByLabel('ข้อความในกรอบ',{exact:true}).fill('สมัครสมาชิก FSC\nติดต่อสาขาเพื่อรับสิทธิ์');
 await page.screenshot({path:'output/fsc-verification/promotion-settings.png',fullPage:true});

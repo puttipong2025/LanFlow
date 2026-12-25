@@ -5,7 +5,7 @@ export async function requireSystemManager() {
     try { return { data: rpc(name, args), error: null }; }
     catch (error) {
       const message = String(error);
-      const code = message.includes("CONFLICT") ? "40001" : message.includes("NOT_FOUND") ? "P0002" : message.includes("INVALID") ? "22023" : "XX000";
+      const code = message.match(/ERROR:\s+([0-9A-Z]{5}):/)?.[1] ?? "XX000";
       return { data: null, error: { code } };
     }
   } }) } };

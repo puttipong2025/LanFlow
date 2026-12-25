@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
 insert into public.locations(id,name,code,is_active) values ('ae000000-0000-4000-8000-000000000001','Extra Test','EXTPAY',true);
@@ -120,8 +121,7 @@ select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001'
 select extensions.lives_ok($$select public.preview_time_tracking_wage_recalculation('ae100000-0000-4000-8000-000000000002',10000,true)$$,'super admin can preview');
 select set_config('request.jwt.claim.sub','ae100000-0000-4000-8000-000000000001',true);
 reset role;
-update public.locations set show_kip_ui=true,kip_exchange_rate=650,kip_ui_revision=1 where id='ae000000-0000-4000-8000-000000000001';
-insert into private.kip_rate_history(location_id,revision,rate) values('ae000000-0000-4000-8000-000000000001',1,650);
+select pg_temp.seed_branch_policy('ae000000-0000-4000-8000-000000000001','kipSettings','{"visible":true,"rate":650}'::jsonb);
 set local role authenticated;
 select public.time_payroll_extra('create','ae100000-0000-4000-8000-000000000002',jsonb_build_object('requestId',gen_random_uuid(),'amount',1500,'version',pg_temp.list_ex()->>'version','payment',jsonb_build_object('channel','branch_and_transfer','transferAmount',0,'currencyPayment','{"kind":"bill","mode":"mixed","rate":650,"baht":100,"kip":130000,"kipBeforeRounding":130000,"roundingDifference":0,"kipRoundingStep":5000,"rateRevision":1}'::jsonb,'expenseLocationId','ae000000-0000-4000-8000-000000000001','expectedSourceAmount',300))) from ex;
 

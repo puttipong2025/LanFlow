@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
 insert into public.locations(id,name,code,is_active) values('74100000-0000-4000-8000-000000000001','Currency fixture','KIPT',true);
@@ -11,10 +12,10 @@ insert into public.income_expense_approval_settings(id) values(true) on conflict
 update public.income_expense_approval_settings set approval_min_amount=null,non_current_date_requires_approval=false;
 update public.income_expense_approval_keywords set is_active=false;
 select set_config('request.jwt.claim.sub','74100000-0000-4000-8000-000000000003',true);
-select extensions.is((public.save_kip_settings('74100000-0000-4000-8000-000000000001',true,600,0)->>'revision')::integer,1,'manager saves branch rate and revision');
-select extensions.throws_ok($$select public.save_kip_settings('74100000-0000-4000-8000-000000000001',true,600,0)$$,'40001',null,'stale settings cannot overwrite');
+select extensions.is((pg_temp.save_kip_settings('74100000-0000-4000-8000-000000000001',true,600,0)->>'revision')::integer,1,'manager saves branch rate and revision');
+select extensions.throws_ok($$select pg_temp.save_kip_settings('74100000-0000-4000-8000-000000000001',true,600,0)$$,'40001',null,'stale settings cannot overwrite');
 select set_config('request.jwt.claim.sub','74100000-0000-4000-8000-000000000002',true);
-select extensions.throws_ok($$select public.save_kip_settings('74100000-0000-4000-8000-000000000001',true,600,1)$$,'42501',null,'ordinary admin cannot set master rate');
+select extensions.throws_ok($$select pg_temp.save_kip_settings('74100000-0000-4000-8000-000000000001',true,600,1)$$,'42501',null,'ordinary admin cannot set master rate');
 create temp table currency_state(payload jsonb,result jsonb);
 grant all on currency_state to authenticated;
 insert into currency_state(payload) values(jsonb_build_object('operation','create','expectedRevisionNo',0,'clientTempId','currency-fixture',
@@ -51,7 +52,7 @@ reset role;
 select extensions.is((select (currency_payment->>'kip')::numeric from public.income_expense where client_temp_id='currency-fixture'),3600000::numeric,'pending approval keeps prior kip');
 select extensions.is((select (currency_payment->>'baht')::numeric from public.income_expense where client_temp_id='currency-fixture'),4000::numeric,'pending approval keeps prior baht');
 select set_config('request.jwt.claim.sub','74100000-0000-4000-8000-000000000003',true);
-select public.save_kip_settings('74100000-0000-4000-8000-000000000001',true,700,1);
+select pg_temp.save_kip_settings('74100000-0000-4000-8000-000000000001',true,700,1);
 select extensions.is((select public.decide_income_expense_approval_request((result->>'requestId')::uuid,'approved',null)->>'status' from currency_state),'approved','ordinary manager approves complete currency payload');
 select extensions.is((select (currency_payment->>'rate')::numeric from public.income_expense where client_temp_id='currency-fixture'),600::numeric,'approval keeps submitted historic rate after settings change');
 select extensions.is((select (currency_payment->>'kip')::numeric from public.income_expense where client_temp_id='currency-fixture'),0::numeric,'approval changes kip with baht atomically');

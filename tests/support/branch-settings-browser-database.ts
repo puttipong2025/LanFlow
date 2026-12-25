@@ -4,7 +4,7 @@ export const actor = "f0250000-0000-4000-8000-000000000001";
 export const branches = ["f0250000-0000-4000-8000-000000000002", "f0250000-0000-4000-8000-000000000003", "f0250000-0000-4000-8000-000000000004"];
 export const container = process.env.BRANCH_SETTINGS_TEST_CONTAINER ?? "supabase_db_webapp";
 export const database = "lanflow_branch_groups_1225_browser";
-export const sql = (statement: string) => execFileSync("docker", ["exec", container, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database, "-c", statement], { encoding: "utf8", windowsHide: true }).trim();
+export const sql = (statement: string) => execFileSync("docker", ["exec", container, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-U", "postgres", "-d", database, "-c", statement], { encoding: "utf8", windowsHide: true }).trim();
 export function rpc(name: string, args: Record<string, unknown> = {}) {
   if (!["get_branch_settings_groups", "save_branch_settings_group", "get_branch_settings_group_command"].includes(name)) throw Error("Unexpected test RPC");
   const argument = name === "save_branch_settings_group" ? `'${JSON.stringify(args.p_command).replaceAll("'", "''")}'::jsonb`
@@ -12,7 +12,8 @@ export function rpc(name: string, args: Record<string, unknown> = {}) {
   return JSON.parse(sql(`begin;set local role authenticated;select set_config('request.jwt.claim.sub','${actor}',true);select coalesce(public.${name}(${argument}),'null'::jsonb);commit;`).split("\n").at(-1)!);
 }
 export function reset() {
-  sql(`delete from private.branch_settings_group_commands where actor_id='${actor}';
+  sql(`update public.branch_settings_defaults set settings='{"purchaseUi":{"rubber":true,"cassava":false,"dried_cassava":false,"revision":0},"kipSettings":{"visible":false,"rate":0,"revision":0},"fscSettings":{"enabled":false,"mode":"legacy","rate":1.5,"revision":0}}',revision=revision+1,updated_by=null;
+    delete from private.branch_settings_group_commands where actor_id='${actor}';
     delete from public.branch_settings_groups where updated_by='${actor}';
     delete from private.kip_rate_history where location_id in('${branches.join("','")}');
     delete from public.locations where id in('${branches.join("','")}');

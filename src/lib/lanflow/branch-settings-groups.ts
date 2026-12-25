@@ -7,7 +7,8 @@ import type { KipSettings } from "@/lib/currency/payment";
 export type BranchSettings = { purchaseUi: PurchaseUi; kipSettings: KipSettings; fscSettings: FscSettings };
 type SettingsBranch = BranchSettings & { id: string; name: string; code: string; active: boolean; groupId: string | null };
 export type BranchSettingsGroup = { id: string; number: number; revision: number; locationIds: string[]; settings: BranchSettings };
-export type BranchSettingsState = { groups: BranchSettingsGroup[]; locations: SettingsBranch[] };
+export const UNGROUPED_SETTINGS_ID = "00000000-0000-4000-8000-000000000000";
+export type BranchSettingsState = { groups: BranchSettingsGroup[]; locations: SettingsBranch[]; ungrouped: { revision: number; settings: BranchSettings } };
 export type GroupCommand = {
   requestId: string; groupId: string; action: "save" | "delete"; revision: number | null;
   locationIds: string[]; settings: BranchSettings | null;
@@ -27,7 +28,9 @@ function settingsValues(settings: BranchSettings): BranchSettings {
   return { purchaseUi: { ...settings.purchaseUi, revision: 0 }, kipSettings: { ...settings.kipSettings, revision: 0 }, fscSettings: { ...settings.fscSettings, revision: 0 } };
 }
 export function parseBranchSettingsState(value: unknown): BranchSettingsState | null {
-  if (!object(value) || !Array.isArray(value.groups) || !Array.isArray(value.locations)) return null;
+  if (!object(value) || !Array.isArray(value.groups) || !Array.isArray(value.locations) || !object(value.ungrouped)) return null;
+  const ungroupedSettings = parseBranchSettings(value.ungrouped.settings);
+  if (!ungroupedSettings || !revision(value.ungrouped.revision)) return null;
   const locations: SettingsBranch[] = [], groups: BranchSettingsGroup[] = [];
   for (const v of value.locations) {
     const settings = parseBranchSettings(v);
@@ -38,7 +41,7 @@ export function parseBranchSettingsState(value: unknown): BranchSettingsState | 
   for (const v of value.groups) {
     if (!object(v)) return null;
     const settings = parseBranchSettings(v.settings);
-    if (!settings || !isUuid(v.id) || !revision(v.revision) || !Number.isSafeInteger(v.number) || Number(v.number) < 1
+    if (!settings || !isUuid(v.id) || v.id === UNGROUPED_SETTINGS_ID || !revision(v.revision) || !Number.isSafeInteger(v.number) || Number(v.number) < 1
       || !Array.isArray(v.locationIds) || !v.locationIds.length || v.locationIds.some(id => !isUuid(id))) return null;
     groups.push({ id: v.id, number: Number(v.number), revision: v.revision, locationIds: v.locationIds as string[], settings });
   }
@@ -50,7 +53,7 @@ export function parseBranchSettingsState(value: unknown): BranchSettingsState | 
     members.add(id);
   }
   if (locations.some(l => l.groupId !== null && !members.has(l.id))) return null;
-  return { locations, groups };
+  return { locations, groups, ungrouped: { revision: value.ungrouped.revision, settings: ungroupedSettings } };
 }
 export function parseGroupCommand(value: unknown): GroupCommand | null {
   if (!object(value) || Object.keys(value).some(k => !["requestId", "groupId", "action", "revision", "locationIds", "settings", "expectedLocations", "expectedGroups"].includes(k))
@@ -63,7 +66,8 @@ export function parseGroupCommand(value: unknown): GroupCommand | null {
     || !revision(l.purchase) || !revision(l.kip) || !revision(l.fsc)) return null;
   if (new Set(value.expectedLocations.map(l => l.id)).size !== value.expectedLocations.length) return null;
   const settings = parseBranchSettings(value.settings);
-  if (value.action === "save" && (!value.locationIds.length || !settings) || value.action === "delete" && (value.revision === null || value.locationIds.length || value.settings !== null)) return null;
+  if (value.action === "save" && (value.groupId !== UNGROUPED_SETTINGS_ID && !value.locationIds.length || !settings)
+    || value.action === "delete" && (value.groupId === UNGROUPED_SETTINGS_ID || value.revision === null || value.locationIds.length || value.settings !== null)) return null;
   // PostgreSQL serializes UUID receipts in lowercase, regardless of input case.
   return { requestId: value.requestId.toLowerCase(), groupId: value.groupId, action: value.action as GroupCommand["action"], revision: value.revision as number | null,
     locationIds: value.locationIds as string[], settings: settings ? settingsValues(settings) : null,
@@ -73,8 +77,8 @@ export function buildGroupCommand(state: BranchSettingsState, groupId: string, l
   const group = state.groups.find(g => g.id === groupId), ids = new Set([...(group?.locationIds ?? []), ...locationIds]);
   const affected = state.locations.filter(l => ids.has(l.id));
   const relatedGroups = new Set([groupId, ...affected.flatMap(l => l.groupId ? [l.groupId] : [])]);
-  return { requestId: crypto.randomUUID(), groupId, action, revision: group?.revision ?? null, locationIds,
+  return { requestId: crypto.randomUUID(), groupId, action, revision: groupId === UNGROUPED_SETTINGS_ID ? state.ungrouped.revision : group?.revision ?? null, locationIds,
     settings: settings ? settingsValues(settings) : null,
     expectedLocations: affected.map(l => ({ id: l.id, groupId: l.groupId, purchase: l.purchaseUi.revision, kip: l.kipSettings.revision, fsc: l.fscSettings.revision })),
-    expectedGroups: Object.fromEntries(state.groups.filter(g => relatedGroups.has(g.id)).map(g => [g.id, g.revision])) };
+    expectedGroups: { ...Object.fromEntries(state.groups.filter(g => relatedGroups.has(g.id)).map(g => [g.id, g.revision])), [UNGROUPED_SETTINGS_ID]: state.ungrouped.revision } };
 }

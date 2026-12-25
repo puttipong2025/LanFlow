@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 set local timezone='Asia/Bangkok';
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
@@ -317,10 +318,7 @@ update commands c set result=pg_temp.purchase_call(c.payload,(j.result->>'reques
 from private.rubber_queue_jobs j where j.command_id=(c.result->>'commandId')::uuid;
 select extensions.is(t.transfer_status,'overpaid',b.product_type||' decrease creates overpayment')
 from public.money_transfers t join public.rubber_bills b on b.id=t.id where b.client_temp_id like 'transfer-%';
-update public.locations set show_kip_ui=true,kip_exchange_rate=600,kip_ui_revision=1
-where id='a1320000-0000-4000-8000-000000000001';
-insert into private.kip_rate_history(location_id,revision,rate,actor_id) values
-('a1320000-0000-4000-8000-000000000001',1,600,'a1320000-0000-4000-8000-000000000002');
+select pg_temp.seed_branch_policy('a1320000-0000-4000-8000-000000000001','kipSettings','{"visible":true,"rate":600}'::jsonb);
 update commands set payload=payload||jsonb_build_object('operation','create','expectedRevisionNo',0,
  'clientTempId','kip-'||product,'idempotencyKey','create:kip-'||product,'localBillNo','KIP-'||product,
  'currencyPayment',jsonb_build_object('kind','bill','mode','kip','rate',600,'rateRevision',1,

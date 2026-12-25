@@ -7,10 +7,46 @@ async function draft(page: Page, names = ["ป่ากุงใหญ่", "ภ
   await page.getByRole("button", { name: "＋ สร้างกลุ่ม", exact: true }).click();
   const dialog = page.getByRole("dialog");
   for (const name of names) await dialog.getByRole("checkbox", { name, exact: true }).check();
-  await dialog.getByRole("combobox", { name: "สาขาต้นแบบ" }).selectOption(names[0] === "ป่ากุงใหญ่" ? a : b);
+  await expect(dialog.getByRole("combobox", { name: "สาขาต้นแบบ" })).toHaveCount(0);
   return dialog;
 }
 test.beforeEach(async ({ page, request }) => { await request.post("/__fixture/reset"); await page.goto("/"); await expect(page.getByRole("heading", { name: "ยังไม่จัดกลุ่ม", exact: true })).toBeVisible(); });
+test("failed current reads cannot expose a writable settings draft", async ({ page }) => {
+  let posts = 0;
+  await page.route(`**${endpoint}`, route => {
+    if (route.request().method() === "POST") { posts++; return route.continue(); }
+    return route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"Unavailable"}' });
+  });
+  await page.reload();
+  await expect(page.getByRole("button", { name: "ลองโหลดอีกครั้ง" })).toBeVisible({ timeout: 15000 });
+  await expect(page.getByRole("button", { name: "＋ สร้างกลุ่ม", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(posts).toBe(0);
+});
+test("one ungrouped card persists settings with no members and seeds drafts without a template", async ({ page }) => {
+  await expect(page.locator("article")).toHaveCount(1);
+  for (const name of ["ป่ากุงใหญ่", "ภูหล่น", "ดงตาหวัง"]) await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0);
+  const initial = await state(page);
+  expect(initial.ungrouped.settings).toMatchObject({ purchaseUi: { rubber: true, cassava: false, dried_cassava: false }, kipSettings: { visible: false, rate: 0 }, fscSettings: { enabled: false, mode: "legacy" } });
+  let dialog = await draft(page, ["ป่ากุงใหญ่", "ภูหล่น", "ดงตาหวัง"]);
+  await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click(); await expect(dialog).not.toBeVisible();
+  await page.getByRole("button", { name: /จัดการ UI เงินกีบและอัตรา ยังไม่จัดกลุ่ม/ }).click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox", { name: "แสดง UI เงินกีบทั้งหมด" }).check();
+  await dialog.getByRole("spinbutton", { name: "1 บาท = กี่กีบ" }).fill("650");
+  await dialog.getByRole("button", { name: "ยืนยันบันทึก", exact: true }).click(); await expect(dialog).not.toBeVisible();
+  const empty = await state(page);
+  expect(empty.ungrouped.settings.kipSettings).toMatchObject({ visible: true, rate: 650 });
+  expect(empty.locations.every(l => l.kipSettings.rate === 0)).toBe(true);
+  await page.getByRole("button", { name: "ลบ", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "ยืนยันลบกลุ่ม" }).click();
+  await expect(page.getByRole("alertdialog")).not.toBeVisible();
+  expect((await state(page)).locations.every(l => l.groupId === null && l.kipSettings.rate === 650)).toBe(true);
+  dialog = await draft(page);
+  await expect(dialog.getByRole("spinbutton", { name: "1 บาท = กี่กีบ" })).toHaveValue("650");
+  await dialog.getByRole("button", { name: "ยกเลิก", exact: true }).click();
+  await page.screenshot({ path: "output/branch-settings-plan/v2-ungrouped-real.png", fullPage: true });
+});
 test("create uses a single draft for all settings; cancel never writes the source", async ({ page }) => {
   const before = await state(page), dialog = await draft(page);
   await dialog.getByRole("checkbox", { name: "หัวมัน", exact: true }).uncheck();
@@ -66,21 +102,31 @@ test("create and update shared product, kip and every FSC setting against the re
   await expect(page.getByRole("button", { name: /จัดการสินค้า กลุ่ม/ })).toHaveAccessibleName(/ซ่อนสินค้าทั้งหมด/);
   expect(errors).toEqual([]);
 });
-test("move last member, detach and delete retain the latest values", async ({ page }) => {
+test("other groups stay visible but disabled; detach and delete restore the current ungrouped policy", async ({ page }) => {
   let dialog = await draft(page, ["ป่ากุงใหญ่"]);
   await dialog.getByRole("spinbutton", { name: "1 บาท = กี่กีบ" }).fill("650");
   await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click(); await expect(dialog).not.toBeVisible();
   dialog = await draft(page, ["ภูหล่น"]);
   await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click(); await expect(dialog).not.toBeVisible();
-  await page.getByRole("button", { name: "แก้ไขกลุ่ม", exact: true }).first().click();
-  dialog = page.getByRole("dialog"); await dialog.getByRole("checkbox", { name: /ภูหล่น.*ย้ายจากกลุ่ม/ }).check();
+  await expect(page.getByRole("button", { name: "แก้ไขกลุ่ม", exact: true })).toHaveCount(2);
+  await page.getByRole("button", { name: "แก้ไขกลุ่ม", exact: true }).last().click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("checkbox", { name: /ป่ากุงใหญ่.*อยู่ในกลุ่ม/ })).toBeDisabled();
+  await expect(dialog.getByRole("checkbox", { name: "ภูหล่น", exact: true })).toBeChecked();
+  await page.screenshot({ path: "output/branch-settings-plan/v2-member-picker-real.png", fullPage: true });
+  await dialog.getByRole("button", { name: "ยกเลิก", exact: true }).click();
+  await page.getByRole("button", { name: "ลบ", exact: true }).last().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "ยืนยันลบกลุ่ม" }).click();
+  await expect(page.getByRole("alertdialog")).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "แก้ไขกลุ่ม", exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: "แก้ไขกลุ่ม", exact: true }).click();
+  dialog = page.getByRole("dialog"); await dialog.getByRole("checkbox", { name: "ภูหล่น", exact: true }).check();
   await dialog.getByRole("button", { name: "ยืนยันบันทึก" }).click(); await expect(dialog).not.toBeVisible();
-  expect((await state(page)).groups).toHaveLength(1);
-  const moved = (await state(page)).locations.find(l => l.id === b)!; expect(moved.kipSettings.rate).toBe(650);
+  expect((await state(page)).locations.find(l => l.id === b)?.kipSettings.rate).toBe(650);
   await page.getByRole("button", { name: "แก้ไขกลุ่ม", exact: true }).click();
   dialog = page.getByRole("dialog"); await dialog.getByRole("checkbox", { name: "ภูหล่น", exact: true }).uncheck();
   await dialog.getByRole("button", { name: "ยืนยันบันทึก" }).click(); await expect(dialog).not.toBeVisible();
-  expect((await state(page)).locations.find(l => l.id === b)).toEqual({ ...moved, groupId: null });
+  expect((await state(page)).locations.find(l => l.id === b)).toMatchObject({ groupId: null, kipSettings: { visible: false, rate: 0 } });
   await page.getByRole("button", { name: "ลบ", exact: true }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "ยืนยันลบกลุ่ม" }).click();
   await expect(page.getByRole("alertdialog")).not.toBeVisible(); expect((await state(page)).groups).toHaveLength(0);
@@ -119,6 +165,12 @@ test("stale source and offline preserve the draft and prevent an unreviewed writ
   await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click();
   await expect(dialog.getByRole("alert")).toContainText("เปลี่ยนแล้ว");
   expect((await state(page)).groups).toHaveLength(1);
+  await dialog.getByRole("button", { name: "โหลดค่าปัจจุบัน" }).click();
+  await expect(dialog.getByRole("checkbox", { name: /ป่ากุงใหญ่.*อยู่ในกลุ่ม/ })).toBeDisabled();
+  await expect(dialog.getByRole("checkbox", { name: /ป่ากุงใหญ่.*อยู่ในกลุ่ม/ })).not.toBeChecked();
+  await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click();
+  await expect(dialog).not.toBeVisible();
+  expect((await state(page)).groups.find(g => g.locationIds.includes(b))?.locationIds).toEqual([b]);
 });
 test("mobile form and card fit viewport and keyboard cancellation returns focus", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -136,7 +188,6 @@ test("a newly inactive draft member remains visible so the user can remove it af
   await dialog.getByRole("button", { name: "โหลดค่าปัจจุบัน" }).click();
   const inactive = dialog.getByRole("checkbox", { name: /ป่ากุงใหญ่.*ปิดใช้งาน/ });
   await expect(inactive).toBeVisible(); await inactive.uncheck();
-  await dialog.getByRole("combobox", { name: "สาขาต้นแบบ" }).selectOption(b);
   await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click(); await expect(dialog).not.toBeVisible();
   expect((await state(page)).groups[0].locationIds).toEqual([b]);
 });

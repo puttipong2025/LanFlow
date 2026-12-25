@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
 
@@ -26,11 +27,10 @@ values ('84000000-0000-4000-8000-000000000001', '82000000-0000-4000-8000-0000000
   '82000000-0000-4000-8000-000000000001', '82000000-0000-4000-8000-000000000001',
   now(), '81000000-0000-4000-8000-000000000001');
 
-update public.locations set show_kip_ui=true,kip_exchange_rate=650,kip_ui_revision=1 where id='81000000-0000-4000-8000-000000000001';
-insert into private.kip_rate_history(location_id,revision,rate) values('81000000-0000-4000-8000-000000000001',1,650);
+select pg_temp.seed_branch_policy('81000000-0000-4000-8000-000000000001','kipSettings','{"visible":true,"rate":650}'::jsonb);
 create function pg_temp.payment(b numeric,k numeric,d numeric) returns jsonb language sql as $$
  select jsonb_build_object('channel','branch_and_transfer','expenseLocationId','81000000-0000-4000-8000-000000000001','transferAmount',0,'expectedSourceAmount',10000,
- 'currencyPayment',jsonb_build_object('kind','bill','mode','mixed','rate',650,'rateRevision',1,'kipRoundingStep',5000,'baht',b,'kip',k,'kipBeforeRounding',k-d,'roundingDifference',d));
+ 'currencyPayment',jsonb_build_object('kind','bill','mode','mixed','rate',650,'rateRevision',(select kip_ui_revision from public.locations where id='81000000-0000-4000-8000-000000000001'),'kipRoundingStep',5000,'baht',b,'kip',k,'kipBeforeRounding',k-d,'roundingDifference',d));
 $$;
 select public.change_time_tracking_payment('payroll_slip','84000000-0000-4000-8000-000000000001',pg_temp.payment(4000,3900000,0));
 select extensions.is((private.calculate_dashboard_summary('81000000-0000-4000-8000-000000000001')->>'netCashFlow')::numeric,-4000::numeric,'native THB');
@@ -58,16 +58,15 @@ select extensions.is((private.calculate_dashboard_summary('81000000-0000-4000-80
 select extensions.is((select count(*) from public.money_transfers where payroll_slip_id='84000000-0000-4000-8000-000000000001'),0::bigint,'no bank transfer');
 
 select extensions.throws_ok($q$select public.change_time_tracking_payment('payroll_slip','84000000-0000-4000-8000-000000000001',pg_temp.payment(4000,3900001,1)||jsonb_build_object('expectedPaymentRevision',3))$q$,'P0001',null,'malformed actual kip rejected');
-update public.locations set kip_exchange_rate=700,kip_ui_revision=2 where id='81000000-0000-4000-8000-000000000001';
+select pg_temp.seed_branch_policy('81000000-0000-4000-8000-000000000001','kipSettings','{"rate":700}'::jsonb);
 select extensions.throws_ok($q$select public.change_time_tracking_payment('payroll_slip','84000000-0000-4000-8000-000000000001',pg_temp.payment(4000,3900000,0)||jsonb_build_object('expectedPaymentRevision',3))$q$,'P0001','PAYMENT_RATE_CHANGED','rate changed before confirmation');
-update public.locations set kip_exchange_rate=650,kip_ui_revision=1 where id='81000000-0000-4000-8000-000000000001';
+select pg_temp.seed_branch_policy('81000000-0000-4000-8000-000000000001','kipSettings','{"rate":650}'::jsonb);
 
 select public.change_time_tracking_payment('payroll_slip','84000000-0000-4000-8000-000000000001','{"channel":"branch_and_transfer","expenseLocationId":"81000000-0000-4000-8000-000000000001","transferAmount":10000,"expectedSourceAmount":10000,"expectedPaymentRevision":3}');
 select extensions.is((select count(*) from public.money_transfers where payroll_slip_id='84000000-0000-4000-8000-000000000001'),1::bigint,'full bank transfer created');
 select public.change_time_tracking_payment('payroll_slip','84000000-0000-4000-8000-000000000001',pg_temp.payment(4000,3900000,0)||jsonb_build_object('expectedPaymentRevision',4));
 select extensions.is((select count(*) from public.money_transfers where payroll_slip_id='84000000-0000-4000-8000-000000000001'),0::bigint,'bank to mixed removes unpaid transfer');
-update public.locations set show_kip_ui=true,kip_exchange_rate=700,kip_ui_revision=1 where id='81000000-0000-4000-8000-000000000002';
-insert into private.kip_rate_history(location_id,revision,rate) values('81000000-0000-4000-8000-000000000002',1,700);
+select pg_temp.seed_branch_policy('81000000-0000-4000-8000-000000000002','kipSettings','{"visible":true,"rate":700}'::jsonb);
 select public.change_time_tracking_payment('payroll_slip','84000000-0000-4000-8000-000000000001',
 jsonb_set(pg_temp.payment(4000,3900000,0)||jsonb_build_object('expectedPaymentRevision',5,'expenseLocationId','81000000-0000-4000-8000-000000000002'),'{currencyPayment}',
 '{"kind":"bill","mode":"mixed","rate":700,"rateRevision":1,"kipRoundingStep":5000,"baht":4000,"kip":4200000,"kipBeforeRounding":4200000,"roundingDifference":0}'));

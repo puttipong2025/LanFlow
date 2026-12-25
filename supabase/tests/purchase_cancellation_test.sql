@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 set local timezone='Asia/Bangkok';
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
@@ -59,9 +60,7 @@ select extensions.is(c.before_bill->>'customer_class','สาขาใหญ่�
 from trader_cancel t join private.purchase_cancellations c on c.bill_id=(t.review->>'billId')::uuid;
 rollback to trader_snapshot;
 savepoint native_cash;
-update public.locations set show_kip_ui=true,kip_exchange_rate=600,kip_ui_revision=1 where id='a1320000-0000-4000-8000-000000000001';
-insert into private.kip_rate_history(location_id,revision,rate,actor_id) values
- ('a1320000-0000-4000-8000-000000000001',1,600,'a1320000-0000-4000-8000-000000000002');
+select pg_temp.seed_branch_policy('a1320000-0000-4000-8000-000000000001','kipSettings','{"visible":true,"rate":600}'::jsonb);
 update commands set payload=payload||jsonb_build_object('clientTempId','native-cancel-'||product,
  'idempotencyKey','native-cancel-'||product,'localBillNo','NATIVE-CANCEL-'||product,
  'currencyPayment',jsonb_build_object('kind','bill','mode',case when product='cassava' then 'mixed' else 'kip' end,

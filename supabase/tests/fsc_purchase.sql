@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 set local timezone='Asia/Bangkok';
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
@@ -24,7 +25,7 @@ insert into fsc_test values(jsonb_build_object(
  'items',jsonb_build_array(jsonb_build_object('itemType','weigh','title','ชั่ง 1','inWeight',1000,'outWeight',0,'netWeight',1000,'unitPrice',21.5,'totalAmount',21500,'sequenceNo',1)),
  'purchaseFsc',jsonb_build_object('kind','fsc','contactPhone','0800000000','documents',jsonb_build_array(3,4),'sixCuts',true,'basePrice',20,'rate',1.5,'price',21.5,'settingsRevision',1,
  'notice',jsonb_build_object('headline','สมัคร','intro','เตรียมเอกสาร','documents','เอกสาร','note','ข้อ 1–2','deadline','20 ธันวาคม 2569'))));
-select extensions.is(public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,0,'choice',1.5,
+select extensions.is(pg_temp.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,0,'choice',1.5,
  (select p#>'{purchaseFsc,notice}' from fsc_test))->>'mode','choice','manager sets branch mode');
 select extensions.is((private.rubber_bill_submission_decision(p)->>'effectivePriceCap')::numeric,20::numeric,'real cap remains 20') from fsc_test;
 select extensions.is(private.rubber_bill_submission_decision(p)->>'disposition','direct','exact FSC price eligible') from fsc_test;
@@ -43,7 +44,7 @@ create temp table fsc_queue as select public.submit_rubber_queue(p || jsonb_buil
 select extensions.is((select result->>'state' from fsc_queue),'queued','FSC enters existing central queue');
 select extensions.is((select policy#>>'{fsc,revision}' from private.rubber_queue_jobs
  where command_id='fc170000-0000-4000-8000-000000000010'),'1','queue freezes FSC revision');
-select public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,1,'normal',2);
+select pg_temp.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,1,'normal',2);
 select private.process_rubber_queue(20);
 select extensions.is((select result->>'status' from private.rubber_queue_jobs
  where command_id='fc170000-0000-4000-8000-000000000010'),'synced','accepted FSC executes after settings change');
@@ -72,7 +73,7 @@ select public.submit_rubber_queue(p||jsonb_build_object(
 select private.process_rubber_queue(20);
 select extensions.is((select net_total from public.rubber_bills where client_temp_id='fsc-test-17'),19000::numeric,'FSC edit recomputes 900kg less 350 to 19000 without extra FSC');
 select extensions.is((select purchase_fsc->>'contactPhone' from public.rubber_bills where client_temp_id='fsc-test-17'),'0800000000','edit retains phone');
-select extensions.throws_ok($q$select public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',true,0)$q$,'40001','FSC_COUPON_CONFLICT','CAS enforced');
+select extensions.throws_ok($q$select pg_temp.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',true,0)$q$,'40001','BRANCH_SETTINGS_CONFLICT','CAS enforced');
 select extensions.throws_ok($q$select private.assert_fsc_purchase(p || jsonb_build_object('clientTempId','bad-normal','operation','create','purchaseFsc',jsonb_set(jsonb_set(p->'purchaseFsc','{kind}','"normal"'),'{price}','"broken"'))) from fsc_test$q$,
  'P0001','FSC_INVALID','normal metadata must pass the same structural validation');
 select extensions.throws_ok($q$select private.assert_fsc_purchase(jsonb_build_object('operation','create','locationId','fc170000-0000-4000-8000-000000000001','clientTempId','bad-legacy','purchaseFsc',jsonb_build_object('kind','legacy'))) $q$,
@@ -89,7 +90,7 @@ select extensions.throws_ok($q$select public.submit_rubber_queue(p||jsonb_build_
  'expectedCommandGeneration',0,'expectedQueueVersion',0,
  'purchaseFsc',jsonb_set(jsonb_set(p->'purchaseFsc','{kind}','"normal"'),'{price}','1e308'))) from fsc_test$q$,
  'P0001','FSC_INVALID','public queue RPC rejects malformed normal metadata before admission');
-select public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,2,'choice',1.5);
+select pg_temp.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',false,2,'choice',1.5);
 create temp table empty_notice_purchase as select jsonb_set(jsonb_set(p || jsonb_build_object(
  'operation','create','expectedRevisionNo',0,'clientTempId','fsc-empty-notice','idempotencyKey','fsc-empty-notice','localBillNo','FSC-EMPTY-NOTICE'),
  '{purchaseFsc,settingsRevision}','3'),'{purchaseFsc,notice}',
@@ -105,7 +106,7 @@ select private.process_rubber_queue(20);
 select extensions.is((select result->>'status' from private.rubber_queue_jobs where command_id='fc170000-0000-4000-8000-000000000012'),'synced','empty notice syncs after spacing change');
 select extensions.is((select purchase_fsc#>>'{notice,deadline}' from public.rubber_bills where client_temp_id='fsc-empty-notice'),'','empty deadline remains empty');
 select set_config('request.jwt.claim.sub','fc170000-0000-4000-8000-000000000003',true);
-select extensions.throws_ok($q$select public.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',true,1)$q$,'42501','FSC_COUPON_FORBIDDEN','ordinary user cannot change settings');
+select extensions.throws_ok($q$select pg_temp.save_fsc_coupon_settings('fc170000-0000-4000-8000-000000000001',true,1)$q$,'42501','BRANCH_SETTINGS_FORBIDDEN','ordinary user cannot change settings');
 select extensions.throws_ok($q$select private.assert_fsc_purchase(p) from fsc_test$q$,'P0001','FSC_FORBIDDEN','unassigned branch cannot get FSC');
 select * from extensions.finish();
 rollback;

@@ -1,4 +1,5 @@
 begin;
+\ir support/branch-settings.inc
 create extension if not exists pgtap with schema extensions;
 select extensions.no_plan();
 insert into auth.users(id,aud,role) values('dd170001-0000-4000-8000-000000000001','authenticated','authenticated');
@@ -67,7 +68,7 @@ select private.process_rubber_queue_batch(20,'dd170001-0000-4000-8000-0000000000
 select extensions.is((select count(*) from private.rubber_queue_jobs where location_id='dd170001-0000-4000-8000-000000000002' and result->>'status'='synced'),4::bigint,'unlock completes all creates once');
 select extensions.is((select count(*) from public.rubber_bills where location_id='dd170001-0000-4000-8000-000000000002'),4::bigint,'four effects only');
 select extensions.ok(not has_function_privilege('authenticated','private.purchase_admitted_before_cash_lock(uuid)','execute'),'client cannot invoke exception');
-update public.locations set show_dried_cassava_ui=true where id='dd170001-0000-4000-8000-000000000002';
+select pg_temp.seed_branch_policy('dd170001-0000-4000-8000-000000000002','purchaseUi','{"dried_cassava":true}'::jsonb);
 select set_config('request.headers','{"x-lanflow-product":"cassava"}',true);
 select public.submit_rubber_queue(pg_temp.proposal(14)||'{"productType":"cassava"}'::jsonb);
 select set_config('request.headers','{"x-lanflow-product":"dried_cassava"}',true);

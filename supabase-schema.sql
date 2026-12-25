@@ -48843,18 +48843,84 @@ language sql immutable set search_path = '' as $$
 $$;
 revoke all on function private.valid_fsc_notice(jsonb) from public, anon, authenticated;
 
+-- Shared ungrouped policy (20261225030000), schema only; singleton data is seeded by migration.
+create table public.branch_settings_defaults (
+ singleton boolean primary key default true check(singleton),
+ revision integer not null default 1 check(revision>0), settings jsonb not null,
+ updated_by uuid references public.profiles(id), updated_at timestamptz not null default now()
+);
+alter table public.branch_settings_defaults enable row level security;
+alter table public.branch_settings_defaults owner to postgres;
+revoke all on public.branch_settings_defaults from public,anon,authenticated;
+
+create function private.project_branch_settings(ids uuid[],policy jsonb,actor uuid) returns void
+language plpgsql security definer set search_path='' as $
+declare branch_id uuid; l public.locations; old_policy jsonb; purchase jsonb:=policy->'purchaseUi'; kip jsonb:=policy->'kipSettings'; fsc jsonb:=policy->'fscSettings'; new_rate numeric:=(kip->>'rate')::numeric;
+begin
+ foreach branch_id in array coalesce(ids,array[]::uuid[]) loop
+  perform pg_advisory_xact_lock(hashtextextended(branch_id::text,0));
+ end loop;
+ perform 1 from public.locations where id=any(ids) order by id for update;
+ foreach branch_id in array coalesce(ids,array[]::uuid[]) loop
+  select * into strict l from public.locations where id=branch_id;
+  old_policy:=private.branch_settings_values(l);
+  if old_policy->'purchaseUi' is distinct from policy->'purchaseUi' then
+   update public.locations set show_rubber_ui=(purchase->>'rubber')::boolean,show_cassava_ui=(purchase->>'cassava')::boolean,
+    show_dried_cassava_ui=(purchase->>'dried_cassava')::boolean,purchase_ui_revision=purchase_ui_revision+1 where id=branch_id;
+  end if;
+  if old_policy->'kipSettings' is distinct from policy->'kipSettings' then
+   update public.locations set show_kip_ui=(kip->>'visible')::boolean,kip_exchange_rate=nullif(new_rate,0),kip_ui_revision=kip_ui_revision+1
+    where id=branch_id returning * into l;
+   if new_rate>0 then insert into private.kip_rate_history(location_id,revision,rate,actor_id) values(branch_id,l.kip_ui_revision,new_rate,actor); end if;
+  end if;
+  if old_policy->'fscSettings' is distinct from policy->'fscSettings' then
+   update public.locations set show_fsc_coupon=(fsc->>'enabled')::boolean,rubber_bill_mode=fsc->>'mode',fsc_rate=(fsc->>'rate')::numeric,
+    fsc_notice=fsc->'notice',fsc_coupon_revision=fsc_coupon_revision+1 where id=branch_id;
+  end if;
+ end loop;
+end $;
+ALTER FUNCTION private.project_branch_settings(uuid[],jsonb,uuid) OWNER TO postgres;
+
+create function private.branch_settings_receipt(receipt jsonb) returns jsonb
+language sql stable set search_path='' as $
+ select case when receipt is null or receipt->'state' ? 'ungrouped' then receipt else
+  jsonb_set(receipt,'{state,ungrouped}',(select jsonb_build_object('revision',revision,'settings',settings) from public.branch_settings_defaults where singleton)) end
+$;
+ALTER FUNCTION private.branch_settings_receipt(jsonb) OWNER TO postgres;
+
+create function private.initialize_branch_settings() returns trigger
+language plpgsql security definer set search_path='' as $
+declare policy jsonb;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('branch-settings-groups',0));
+ select settings into strict policy from public.branch_settings_defaults where singleton;
+ if tg_when='BEFORE' then
+  new.show_rubber_ui:=(policy->'purchaseUi'->>'rubber')::boolean;
+  new.show_cassava_ui:=(policy->'purchaseUi'->>'cassava')::boolean;
+  new.show_dried_cassava_ui:=(policy->'purchaseUi'->>'dried_cassava')::boolean;
+  new.show_kip_ui:=(policy->'kipSettings'->>'visible')::boolean;
+  new.kip_exchange_rate:=nullif((policy->'kipSettings'->>'rate')::numeric,0);
+  new.show_fsc_coupon:=(policy->'fscSettings'->>'enabled')::boolean;
+  new.rubber_bill_mode:=policy->'fscSettings'->>'mode'; new.fsc_rate:=(policy->'fscSettings'->>'rate')::numeric;
+  new.fsc_notice:=policy->'fscSettings'->'notice';
+ elsif new.kip_exchange_rate>0 then
+  insert into private.kip_rate_history(location_id,revision,rate,actor_id) values(new.id,new.kip_ui_revision,new.kip_exchange_rate,auth.uid());
+ end if;
+ return new;
+end $;
+ALTER FUNCTION private.initialize_branch_settings() OWNER TO postgres;
+
 -- Branch settings groups (20261225010000), verified after a full migration reset.
-CREATE OR REPLACE FUNCTION "private"."assert_branch_settings_ungrouped"("p_location_id" "uuid") RETURNS "void"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
+create or replace function private.assert_branch_settings_ungrouped(p_location_id uuid) returns void
+language plpgsql security definer set search_path='' as $$
 begin
  perform 1 from public.profiles where id=auth.uid() for share;
  if not coalesce(private.is_active_user() and private.can_access_super_admin_features(),false) then
   raise exception 'BRANCH_SETTINGS_FORBIDDEN' using errcode='42501'; end if;
  perform pg_advisory_xact_lock(hashtextextended('branch-settings-groups',0));
  if exists(select 1 from public.branch_settings_group_locations where location_id=p_location_id) then
-  raise exception 'BRANCH_SETTINGS_GROUPED: กรุณาโหลดหน้าใหม่และตั้งค่าผ่านกลุ่ม' using errcode='40001'; end if;
+  raise exception 'BRANCH_SETTINGS_GROUPED' using errcode='40001'; end if;
+ raise exception 'BRANCH_SETTINGS_SHARED: กรุณาโหลดหน้าใหม่และตั้งค่าผ่านการ์ดยังไม่จัดกลุ่ม' using errcode='40001';
 end $$;
 
 ALTER FUNCTION "private"."assert_branch_settings_ungrouped"("p_location_id" "uuid") OWNER TO "postgres";
@@ -48885,15 +48951,14 @@ $$;
 
 ALTER FUNCTION "private"."branch_settings_values"("l" "public"."locations") OWNER TO "postgres";
 
-CREATE OR REPLACE FUNCTION "private"."guard_branch_settings_projection"() RETURNS "trigger"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
+create or replace function private.guard_branch_settings_projection() returns trigger
+language plpgsql security definer set search_path='' as $$
 declare policy jsonb;
 begin
  perform pg_advisory_xact_lock(hashtextextended('branch-settings-groups',0));
  select g.settings into policy from public.branch_settings_groups g
  join public.branch_settings_group_locations m on m.group_id=g.id where m.location_id=new.id;
+ if policy is null then select settings into policy from public.branch_settings_defaults where singleton; end if;
  if policy is not null and (
   (new.purchase_ui_revision is distinct from old.purchase_ui_revision and
    ((new.show_rubber_ui,new.show_cassava_ui,new.show_dried_cassava_ui) is not distinct from (old.show_rubber_ui,old.show_cassava_ui,old.show_dried_cassava_ui) or new.purchase_ui_revision<>old.purchase_ui_revision+1))
@@ -48915,10 +48980,8 @@ end $$;
 
 ALTER FUNCTION "private"."guard_branch_settings_projection"() OWNER TO "postgres";
 
-CREATE OR REPLACE FUNCTION "public"."get_branch_settings_group_command"("p_request_id" "uuid") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
+create or replace function public.get_branch_settings_group_command(p_request_id uuid) returns jsonb
+language plpgsql security definer set search_path='' as $$
 declare result jsonb;
 begin
  perform 1 from public.profiles where id=auth.uid() for share;
@@ -48926,19 +48989,18 @@ begin
   raise exception 'BRANCH_SETTINGS_FORBIDDEN' using errcode='42501'; end if;
  perform pg_advisory_xact_lock(hashtextextended('branch-settings-groups',0));
  select receipt into result from private.branch_settings_group_commands where request_id=p_request_id and actor_id=auth.uid();
- return result;
+ return private.branch_settings_receipt(result);
 end $$;
 
 ALTER FUNCTION "public"."get_branch_settings_group_command"("p_request_id" "uuid") OWNER TO "postgres";
 
-CREATE OR REPLACE FUNCTION "public"."get_branch_settings_groups"() RETURNS "jsonb"
-    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
+create or replace function public.get_branch_settings_groups() returns jsonb
+language plpgsql stable security definer set search_path='' as $$
 begin
  if not coalesce(private.is_active_user() and private.can_access_super_admin_features(),false) then
   raise exception 'BRANCH_SETTINGS_FORBIDDEN' using errcode='42501'; end if;
  return jsonb_build_object(
+ 'ungrouped',(select jsonb_build_object('revision',revision,'settings',settings) from public.branch_settings_defaults where singleton),
  'groups',coalesce((select jsonb_agg(jsonb_build_object('id',g.id,'number',g.group_number,'revision',g.revision,
   'settings',g.settings,'locationIds',(select jsonb_agg(m.location_id order by m.location_id)
    from public.branch_settings_group_locations m where m.group_id=g.id)) order by g.group_number)
@@ -48948,15 +49010,13 @@ end $$;
 
 ALTER FUNCTION "public"."get_branch_settings_groups"() OWNER TO "postgres";
 
-CREATE OR REPLACE FUNCTION "public"."save_branch_settings_group"("p_command" "jsonb") RETURNS "jsonb"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
+create or replace function public.save_branch_settings_group(p_command jsonb) returns jsonb
+language plpgsql security definer set search_path='' as $$
 declare
- command_id uuid; target uuid; actor uuid:=auth.uid(); action text; policy jsonb; old_policy jsonb;
- members uuid[]; affected uuid[]; previous uuid[]; source_groups uuid[]; branch_id uuid;
+ command_id uuid; target uuid; actor uuid:=auth.uid(); action text; policy jsonb;
+ members uuid[]; affected uuid[]; previous uuid[]; released uuid[]; branch_id uuid;
  group_row public.branch_settings_groups; l public.locations; e jsonb; receipt jsonb; cached private.branch_settings_group_commands;
- purchase jsonb; kip jsonb; fsc jsonb; new_rate numeric; dirty boolean:=false;
+ purchase jsonb; kip jsonb; fsc jsonb; new_rate numeric; dirty boolean:=false; is_default boolean; defaults public.branch_settings_defaults;
 begin
  perform 1 from public.profiles where id=actor for share;
  if not coalesce(private.is_active_user() and private.can_access_super_admin_features(),false) then
@@ -48973,20 +49033,38 @@ begin
  select * into cached from private.branch_settings_group_commands where request_id=command_id;
  if found then
   if cached.actor_id<>actor or cached.command<>p_command then raise exception 'BRANCH_SETTINGS_COMMAND_CONFLICT' using errcode='40001'; end if;
-  return cached.receipt;
+  return private.branch_settings_receipt(cached.receipt);
  end if;
- select * into group_row from public.branch_settings_groups where id=target;
- if found then
+ select * into defaults from public.branch_settings_defaults where singleton;
+ is_default:=target='00000000-0000-4000-8000-000000000000'::uuid;
+ if (p_command->'expectedGroups'->>'00000000-0000-4000-8000-000000000000')::integer is distinct from defaults.revision then
+  raise exception 'BRANCH_SETTINGS_CONFLICT' using errcode='40001'; end if;
+ if is_default then
+  if action<>'save' then raise exception 'BRANCH_SETTINGS_INVALID' using errcode='22023'; end if;
+  group_row.id:=target; group_row.revision:=defaults.revision; group_row.settings:=defaults.settings;
+ else
+  select * into group_row from public.branch_settings_groups where id=target;
+ end if;
+ if group_row.id is not null then
   if (p_command->>'revision')::integer is distinct from group_row.revision then raise exception 'BRANCH_SETTINGS_CONFLICT' using errcode='40001'; end if;
  elsif p_command->'revision' is distinct from 'null'::jsonb or action='delete' then
   raise exception 'BRANCH_SETTINGS_NOT_FOUND' using errcode='P0002';
  end if;
  select coalesce(array_agg((v#>>'{}')::uuid order by v#>>'{}'),array[]::uuid[]) into members from jsonb_array_elements(p_command->'locationIds') v;
  if exists(select 1 from unnest(members) id group by id having count(*)>1) or array_position(members,null) is not null
-  or (action='save' and cardinality(members)=0) or (action='delete' and (cardinality(members)>0 or p_command->'settings' is distinct from 'null'::jsonb)) then
+  or (action='save' and not is_default and cardinality(members)=0) or (action='delete' and (cardinality(members)>0 or p_command->'settings' is distinct from 'null'::jsonb)) then
   raise exception 'BRANCH_SETTINGS_INVALID' using errcode='22023'; end if;
- select coalesce(array_agg(location_id),array[]::uuid[]) into previous from public.branch_settings_group_locations where group_id=target;
+ if is_default then
+  select coalesce(array_agg(loc.id order by loc.id),array[]::uuid[]) into previous from public.locations loc
+  where not exists(select 1 from public.branch_settings_group_locations m where m.location_id=loc.id);
+  if not(previous @> members and members @> previous) then raise exception 'BRANCH_SETTINGS_CONFLICT' using errcode='40001'; end if;
+ else
+  select coalesce(array_agg(location_id),array[]::uuid[]) into previous from public.branch_settings_group_locations where group_id=target;
+ end if;
+ if exists(select 1 from public.branch_settings_group_locations m where m.location_id=any(members) and m.group_id<>target) then
+  raise exception 'BRANCH_SETTINGS_ALREADY_GROUPED' using errcode='40001'; end if;
  select array_agg(distinct id order by id) into affected from unnest(previous||members) id;
+ -- Follow the existing FSC writer's advisory-before-row order, sorted by UUID.
  foreach branch_id in array coalesce(affected,array[]::uuid[]) loop
   perform pg_advisory_xact_lock(hashtextextended(branch_id::text,0));
  end loop;
@@ -49005,12 +49083,9 @@ begin
    or (e->>'groupId')::uuid is distinct from (select group_id from public.branch_settings_group_locations where location_id=branch_id) then
    raise exception 'BRANCH_SETTINGS_CONFLICT' using errcode='40001'; end if;
  end loop;
- select coalesce(array_agg(distinct group_id),array[]::uuid[]) into source_groups
- from public.branch_settings_group_locations where location_id=any(affected);
- foreach branch_id in array source_groups loop
-  if (p_command->'expectedGroups'->>branch_id::text)::integer is distinct from (select revision from public.branch_settings_groups where id=branch_id) then
-   raise exception 'BRANCH_SETTINGS_CONFLICT' using errcode='40001'; end if;
- end loop;
+ if not is_default and group_row.id is not null and
+  (p_command->'expectedGroups'->>target::text)::integer is distinct from group_row.revision then
+  raise exception 'BRANCH_SETTINGS_CONFLICT' using errcode='40001'; end if;
  if action='save' then
   policy:=p_command->'settings'; purchase:=policy->'purchaseUi'; kip:=policy->'kipSettings'; fsc:=policy->'fscSettings';
   if jsonb_typeof(policy) is distinct from 'object' or jsonb_typeof(purchase) is distinct from 'object'
@@ -49025,41 +49100,33 @@ begin
   new_rate:=(kip->>'rate')::numeric;
   if new_rate<0 or new_rate>999999 or new_rate<>round(new_rate,4) or ((kip->>'visible')::boolean and new_rate=0) then
    raise exception 'BRANCH_SETTINGS_INVALID_RATE' using errcode='22023'; end if;
+  -- Store only validated keys; branch revisions are never group policy.
   policy:=jsonb_build_object('purchaseUi',jsonb_build_object('rubber',(purchase->>'rubber')::boolean,'cassava',(purchase->>'cassava')::boolean,
    'dried_cassava',(purchase->>'dried_cassava')::boolean,'revision',0),
    'kipSettings',jsonb_build_object('visible',(kip->>'visible')::boolean,'rate',new_rate,'revision',0),
    'fscSettings',jsonb_strip_nulls(jsonb_build_object('enabled',(fsc->>'enabled')::boolean,'mode',fsc->>'mode','rate',(fsc->>'rate')::numeric,'notice',fsc->'notice','revision',0)));
   dirty:=group_row.id is null or group_row.settings is distinct from policy or previous @> members is not true or members @> previous is not true;
-  if group_row.id is null then
+  if is_default then
+   if dirty then update public.branch_settings_defaults set settings=policy,revision=revision+1,updated_by=actor,updated_at=now() where singleton; end if;
+  elsif group_row.id is null then
    insert into public.branch_settings_groups(id,settings,updated_by) values(target,policy,actor);
   elsif dirty then
    update public.branch_settings_groups set settings=policy,revision=revision+1,updated_by=actor,updated_at=now() where id=target;
   end if;
+  if not is_default then
   delete from public.branch_settings_group_locations where group_id=target and not(location_id=any(members));
   insert into public.branch_settings_group_locations(location_id,group_id) select id,target from unnest(members) id
   on conflict(location_id) do update set group_id=excluded.group_id;
-  foreach branch_id in array members loop
-   select * into l from public.locations where id=branch_id; old_policy:=private.branch_settings_values(l);
-   if old_policy->'purchaseUi' is distinct from policy->'purchaseUi' then
-    update public.locations set show_rubber_ui=(purchase->>'rubber')::boolean,show_cassava_ui=(purchase->>'cassava')::boolean,
-     show_dried_cassava_ui=(purchase->>'dried_cassava')::boolean,purchase_ui_revision=purchase_ui_revision+1 where id=branch_id;
-   end if;
-   if old_policy->'kipSettings' is distinct from policy->'kipSettings' then
-    update public.locations set show_kip_ui=(kip->>'visible')::boolean,kip_exchange_rate=nullif(new_rate,0),kip_ui_revision=kip_ui_revision+1
-     where id=branch_id returning * into l;
-    if new_rate>0 then insert into private.kip_rate_history(location_id,revision,rate,actor_id) values(branch_id,l.kip_ui_revision,new_rate,actor); end if;
-   end if;
-   if old_policy->'fscSettings' is distinct from policy->'fscSettings' then
-    update public.locations set show_fsc_coupon=(fsc->>'enabled')::boolean,rubber_bill_mode=fsc->>'mode',fsc_rate=(fsc->>'rate')::numeric,
-     fsc_notice=fsc->'notice',fsc_coupon_revision=fsc_coupon_revision+1 where id=branch_id;
-   end if;
-  end loop;
+  end if;
+  perform private.project_branch_settings(members,policy,actor);
  else
   delete from public.branch_settings_groups where id=target;
  end if;
- update public.branch_settings_groups set revision=revision+1,updated_by=actor,updated_at=now()
- where id=any(source_groups) and id<>target and exists(select 1 from public.branch_settings_group_locations where group_id=id);
- delete from public.branch_settings_groups g where not exists(select 1 from public.branch_settings_group_locations m where m.group_id=g.id);
+ if not is_default then
+  select coalesce(array_agg(id),array[]::uuid[]) into released from unnest(previous) id
+   where action='delete' or not(id=any(members));
+  perform private.project_branch_settings(released,defaults.settings,actor);
+ end if;
  receipt:=jsonb_build_object('requestId',command_id,'state',public.get_branch_settings_groups());
  insert into private.branch_settings_group_commands(request_id,actor_id,command,receipt) values(command_id,actor,p_command,receipt);
  return receipt;
@@ -49121,7 +49188,7 @@ ALTER TABLE ONLY "public"."branch_settings_groups"
 
 CREATE INDEX "branch_settings_group_members" ON "public"."branch_settings_group_locations" USING "btree" ("group_id");
 
-CREATE OR REPLACE TRIGGER "guard_branch_settings_projection" BEFORE UPDATE OF "show_rubber_ui", "show_cassava_ui", "show_dried_cassava_ui", "show_kip_ui", "kip_exchange_rate", "show_fsc_coupon", "rubber_bill_mode", "fsc_rate", "fsc_notice", "purchase_ui_revision", "kip_ui_revision", "fsc_coupon_revision" ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_branch_settings_projection"();
+CREATE OR REPLACE TRIGGER "zz_guard_branch_settings_projection" BEFORE UPDATE OF "show_rubber_ui", "show_cassava_ui", "show_dried_cassava_ui", "show_kip_ui", "kip_exchange_rate", "show_fsc_coupon", "rubber_bill_mode", "fsc_rate", "fsc_notice", "purchase_ui_revision", "kip_ui_revision", "fsc_coupon_revision" ON "public"."locations" FOR EACH ROW EXECUTE FUNCTION "private"."guard_branch_settings_projection"();
 
 ALTER TABLE ONLY "private"."branch_settings_group_commands"
     ADD CONSTRAINT "branch_settings_group_commands_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "public"."profiles"("id");
@@ -49174,3 +49241,9 @@ GRANT ALL ON SEQUENCE "public"."branch_settings_groups_group_number_seq" TO "ano
 GRANT ALL ON SEQUENCE "public"."branch_settings_groups_group_number_seq" TO "authenticated";
 
 GRANT ALL ON SEQUENCE "public"."branch_settings_groups_group_number_seq" TO "service_role";
+
+-- New branches inherit the current ungrouped policy in the same transaction.
+alter table public.branch_settings_groups add constraint branch_settings_group_reserved_id check(id<>'00000000-0000-4000-8000-000000000000'::uuid);
+create trigger initialize_branch_settings before insert on public.locations for each row execute function private.initialize_branch_settings();
+create trigger initialize_branch_settings_history after insert on public.locations for each row execute function private.initialize_branch_settings();
+revoke all on function private.project_branch_settings(uuid[],jsonb,uuid),private.branch_settings_receipt(jsonb),private.initialize_branch_settings() from public,anon,authenticated;

@@ -5,7 +5,7 @@ import type { BranchSettingsState } from "../src/lib/lanflow/branch-settings-gro
 const domain = loadSourceModule<typeof import("../src/lib/lanflow/branch-settings-groups")>("src/lib/lanflow/branch-settings-groups.ts", {});
 const id = "a0000000-0000-4000-8000-000000000001", group = "b0000000-0000-4000-8000-000000000001";
 const settings = { purchaseUi: { rubber: true, cassava: false, dried_cassava: false, revision: 20 }, kipSettings: { visible: false, rate: 0, revision: 30 }, fscSettings: { enabled: false, mode: "legacy" as const, rate: 1.5, revision: 40 } };
-const state: BranchSettingsState = { groups: [], locations: [{ id, name: "สาขา", code: "A", active: true, groupId: null, ...settings }] };
+const state: BranchSettingsState = { groups: [], ungrouped: { revision: 1, settings }, locations: [{ id, name: "สาขา", code: "A", active: true, groupId: null, ...settings }] };
 
 test("group drafts copy settings values but retain expected branch revisions", () => {
   const command = domain.buildGroupCommand(state, group, [id], settings);
@@ -34,6 +34,14 @@ test("state validation rejects conflicting memberships and invalid revision rece
   expect(domain.parseBranchSettingsState(state)).toEqual(state);
   expect(domain.parseBranchSettingsState({ ...state, locations: [...state.locations, ...state.locations] })).toBeNull();
   expect(domain.parseBranchSettingsState({ ...state, groups: [{ id: group, number: 1, revision: 1, settings, locationIds: [id] }] })).toBeNull();
+});
+test("ungrouped policy remains editable without members and cannot be deleted", () => {
+  const empty = { ...state, locations: [] }, command = domain.buildGroupCommand(empty, domain.UNGROUPED_SETTINGS_ID, [], settings);
+  expect(command.revision).toBe(1);
+  expect(command.expectedGroups[domain.UNGROUPED_SETTINGS_ID]).toBe(1);
+  expect(domain.parseGroupCommand(command)).toEqual(command);
+  expect(domain.parseGroupCommand({ ...command, action: "delete", settings: null })).toBeNull();
+  expect(domain.parseBranchSettingsState({ ...state, ungrouped: null })).toBeNull();
 });
 function route(options: { denied?: boolean; code?: string; badReceipt?: boolean; missingReceipt?: boolean; requestId?: string } = {}) {
   let calls = 0;
