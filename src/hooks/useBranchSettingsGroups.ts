@@ -23,7 +23,12 @@ export function useBranchSettingsGroups(owner: string) {
     return state;
   }, []);
   const query = useQuery({ queryKey: ["branchSettingsGroups", owner], queryFn: read });
-  function clear() { localStorage.removeItem(key); pendingRef.current = null; setPending(null); }
+  function clear() {
+    // Cleanup is optional after a definite receipt or rejection. A storage
+    // failure must not turn a known server outcome back into an unknown write.
+    try { localStorage.removeItem(key); } catch { /* Retained receipts can be checked again on a later load. */ }
+    pendingRef.current = null; setPending(null);
+  }
   function accept(state: BranchSettingsState) {
     for (const location of state.locations) {
       rememberPurchaseUi(owner, location.id, location.purchaseUi);

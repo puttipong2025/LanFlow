@@ -25,4 +25,8 @@ export function ensureBranchSettingsDatabase(container: string, database: string
     input: functions.map(f => f.replace("create function", "create or replace function")).join("\n") + "\n" + source.match(/do \$\$[\s\S]*?end \$\$;/)![0] + "\ndrop trigger guard_branch_settings_projection on public.locations;\n" + trigger + "\n" + source.slice(source.indexOf("revoke all on function private.branch_settings_values")), windowsHide: true,
   });
   if (refreshed.status) throw Error(`Group test function refresh failed: ${refreshed.stderr}`);
+  const cleanup = spawnSync("docker", ["exec", "-i", container, "psql", "-Xq", "-1", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database], {
+    input: readFileSync("supabase/migrations/20261225020000_branch_settings_unused_declaration.sql"), windowsHide: true,
+  });
+  if (cleanup.status) throw Error(`Group declaration cleanup failed: ${cleanup.stderr}`);
 }

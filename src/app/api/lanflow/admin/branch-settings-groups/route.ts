@@ -12,7 +12,7 @@ async function handle(request: Request, save: boolean) {
   if (!auth.ok) return auth.response;
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
   try {
-    const requestId = new URL(request.url).searchParams.get("requestId");
+    const requestId = new URL(request.url).searchParams.get("requestId")?.toLowerCase() ?? null;
     if (!save && requestId !== null) {
       if (!isUuid(requestId)) return failure(400, "รหัสคำสั่งไม่ถูกต้อง");
       const { data, error } = await auth.supabase.rpc("get_branch_settings_group_command", { p_request_id: requestId }).abortSignal(signal);

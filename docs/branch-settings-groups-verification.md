@@ -53,3 +53,15 @@ Preflight: linked Cloud ค้างเฉพาะ `20261225010000` และ l
 แผนกู้คืน: ถอย UI ได้โดยคง migration, projection และประวัติอัตราไว้ API เก่าของสมาชิกยังต้องปฏิเสธการเขียนรายสาขา หากยกเลิกกลุ่มให้ลบผ่าน RPC ที่คงค่าล่าสุด ห้ามลด revision หรือลบอัตราที่บิลเดิมอ้างอิง การถอย schema ใช้ forward recovery ที่ทดสอบจาก backup แทนลบ migration history
 
 หลักฐาน ignored: `output/branch-settings-plan/{verify,sql-regression-final,group-database-final,browser-final,route-audit-final,strict-types,final-lint}.log` และ ledger; backup Cloud อยู่ `supabase/cloud-backups/20261225-branch-settings-groups/` ไม่ใส่ข้อมูลหรือ credentials ใน Git/vault
+
+## เผยแพร่ผล scrutiny ตามคำสั่ง push main / supabase db push
+
+หลังตรวจรอบ 1–3 ผู้ใช้สั่งเผยแพร่ แก้ action ผิดชนิดผ่าน parser, optional storage cleanup บังผล commit สำเร็จ และ UUID requestId ตัวใหญ่ทำให้ receipt ถูกปฏิเสธ รวมลบ declaration/export ที่ไม่ใช้ รายละเอียด reproduction อยู่ในรายงาน scrutiny ทั้งสองฉบับ
+
+ผลตรวจล่าสุดก่อนเผยแพร่: `npm run verify` ผ่าน isolated 2,953/ข้ามเดิม 2 พร้อม lint/types/build/PWA/SW/bundle; รอบตรวจซ้ำโดยไม่แก้ source ผ่าน Route/parser 14, browser integration 10, database/concurrency 6, strict noUnused และ ESLint
+
+Cloud preflight ค้างเฉพาะ `20261225020000_branch_settings_unused_declaration.sql` definition ก่อนติดตั้งตรงกับฟังก์ชันที่ทดสอบใน Local ต่างเพียง declaration ที่ลบ ติดตั้งด้วย `supabase db push --linked` สำเร็จแล้ว ตรวจหลังติดตั้งยืนยัน definition เปลี่ยนเฉพาะ declaration, owner/grants/security/search_path คงเดิม และ checksum ค่าตั้ง 36 สาขา/ประวัติอัตรา/กลุ่ม/สมาชิกกับจำนวน receipt ก่อนหลังตรงกัน
+
+สำรอง definition ฟังก์ชันที่ได้รับผลกระทบ, owner/grants และ migration history ผ่าน Management API พร้อม SHA-256 manifest ใน ignored `supabase/cloud-backups/20261225-branch-settings-scrutiny/` การ dump schema ทั้งหมดจาก Docker ค้างและถูกหยุด; ไฟล์ schema ขนาดศูนย์ไม่ถือเป็น backup และไม่รวมใน manifest งานนี้ไม่แก้ application data ส่วน full schema/data backup รอบเผยแพร่เดิมยังเก็บไว้
+
+หลักฐาน ignored อยู่ `output/branch-settings-plan/release-scrutiny-*` ผล commit/CI/deployment ที่ยืนยันภายหลังติดตามใน Daily และ atomic note กลุ่มตั้งค่าสาขาใน vault codingDO

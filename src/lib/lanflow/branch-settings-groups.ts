@@ -5,7 +5,7 @@ import { parseFscSettings, type FscSettings } from "@/lib/rubber-bills/fsc-setti
 import type { KipSettings } from "@/lib/currency/payment";
 
 export type BranchSettings = { purchaseUi: PurchaseUi; kipSettings: KipSettings; fscSettings: FscSettings };
-export type SettingsBranch = BranchSettings & { id: string; name: string; code: string; active: boolean; groupId: string | null };
+type SettingsBranch = BranchSettings & { id: string; name: string; code: string; active: boolean; groupId: string | null };
 export type BranchSettingsGroup = { id: string; number: number; revision: number; locationIds: string[]; settings: BranchSettings };
 export type BranchSettingsState = { groups: BranchSettingsGroup[]; locations: SettingsBranch[] };
 export type GroupCommand = {
@@ -23,7 +23,7 @@ export function parseBranchSettings(value: unknown): BranchSettings | null {
   return purchaseUi && typeof purchaseUi.dried_cassava === "boolean" && kipSettings && fscSettings
     ? { purchaseUi, kipSettings, fscSettings } : null;
 }
-export function settingsValues(settings: BranchSettings): BranchSettings {
+function settingsValues(settings: BranchSettings): BranchSettings {
   return { purchaseUi: { ...settings.purchaseUi, revision: 0 }, kipSettings: { ...settings.kipSettings, revision: 0 }, fscSettings: { ...settings.fscSettings, revision: 0 } };
 }
 export function parseBranchSettingsState(value: unknown): BranchSettingsState | null {
@@ -54,7 +54,7 @@ export function parseBranchSettingsState(value: unknown): BranchSettingsState | 
 }
 export function parseGroupCommand(value: unknown): GroupCommand | null {
   if (!object(value) || Object.keys(value).some(k => !["requestId", "groupId", "action", "revision", "locationIds", "settings", "expectedLocations", "expectedGroups"].includes(k))
-    || !isUuid(value.requestId) || !isUuid(value.groupId) || !["save", "delete"].includes(String(value.action))
+    || !isUuid(value.requestId) || !isUuid(value.groupId) || value.action !== "save" && value.action !== "delete"
     || value.revision !== null && !revision(value.revision) || !Array.isArray(value.locationIds)
     || value.locationIds.length > 1000 || value.locationIds.some(id => !isUuid(id)) || new Set(value.locationIds).size !== value.locationIds.length
     || !Array.isArray(value.expectedLocations) || value.expectedLocations.length > 1000 || !object(value.expectedGroups)) return null;
@@ -64,7 +64,8 @@ export function parseGroupCommand(value: unknown): GroupCommand | null {
   if (new Set(value.expectedLocations.map(l => l.id)).size !== value.expectedLocations.length) return null;
   const settings = parseBranchSettings(value.settings);
   if (value.action === "save" && (!value.locationIds.length || !settings) || value.action === "delete" && (value.revision === null || value.locationIds.length || value.settings !== null)) return null;
-  return { requestId: value.requestId, groupId: value.groupId, action: value.action as GroupCommand["action"], revision: value.revision as number | null,
+  // PostgreSQL serializes UUID receipts in lowercase, regardless of input case.
+  return { requestId: value.requestId.toLowerCase(), groupId: value.groupId, action: value.action as GroupCommand["action"], revision: value.revision as number | null,
     locationIds: value.locationIds as string[], settings: settings ? settingsValues(settings) : null,
     expectedLocations: value.expectedLocations as GroupCommand["expectedLocations"], expectedGroups: value.expectedGroups as Record<string, number> };
 }

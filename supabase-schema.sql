@@ -48956,7 +48956,7 @@ declare
  command_id uuid; target uuid; actor uuid:=auth.uid(); action text; policy jsonb; old_policy jsonb;
  members uuid[]; affected uuid[]; previous uuid[]; source_groups uuid[]; branch_id uuid;
  group_row public.branch_settings_groups; l public.locations; e jsonb; receipt jsonb; cached private.branch_settings_group_commands;
- purchase jsonb; kip jsonb; fsc jsonb; new_rate numeric; changed boolean; dirty boolean:=false;
+ purchase jsonb; kip jsonb; fsc jsonb; new_rate numeric; dirty boolean:=false;
 begin
  perform 1 from public.profiles where id=actor for share;
  if not coalesce(private.is_active_user() and private.can_access_super_admin_features(),false) then

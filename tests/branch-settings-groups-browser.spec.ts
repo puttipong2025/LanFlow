@@ -18,6 +18,18 @@ test("create uses a single draft for all settings; cancel never writes the sourc
   expect(await state(page)).toEqual(before);
   expect(await page.evaluate(() => localStorage.getItem("lanflow:branch-settings-command:f0250000-0000-4000-8000-000000000001"))).toBeNull();
 });
+test("uppercase request UUID acknowledges one committed command and supports receipt lookup", async ({ page }) => {
+  const before = await state(page), source = before.locations.find(l => l.id === a)!;
+  const command = buildGroupCommand(before, crypto.randomUUID(), [a,b], source);
+  command.requestId = command.requestId.toUpperCase();
+  const saved = await page.request.post(endpoint, { data: command });
+  expect((await state(page)).groups).toHaveLength(1);
+  expect((await page.request.get(`${endpoint}?requestId=${command.requestId.toLowerCase()}`)).status()).toBe(200);
+  expect.soft(saved.status()).toBe(200);
+  expect.soft((await page.request.get(`${endpoint}?requestId=${command.requestId}`)).status()).toBe(200);
+  expect.soft((await page.request.post(endpoint, { data: command })).status()).toBe(200);
+  expect((await state(page)).groups).toHaveLength(1);
+});
 test("create and update shared product, kip and every FSC setting against the real route and SQL", async ({ page }) => {
   const errors: string[] = []; page.on("pageerror", e => errors.push(e.message));
   const dialog = await draft(page);
@@ -127,4 +139,20 @@ test("a newly inactive draft member remains visible so the user can remove it af
   await dialog.getByRole("combobox", { name: "สาขาต้นแบบ" }).selectOption(b);
   await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click(); await expect(dialog).not.toBeVisible();
   expect((await state(page)).groups[0].locationIds).toEqual([b]);
+});
+test("a confirmed save remains successful if pending-command storage cleanup fails", async ({ page }) => {
+  await page.evaluate(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      if (key.startsWith("lanflow:branch-settings-command:")) throw new DOMException("Storage unavailable", "SecurityError");
+      return remove.call(this, key);
+    };
+  });
+  const dialog = await draft(page);
+  const receipt = page.waitForResponse(response => response.url().endsWith(endpoint) && response.request().method() === "POST");
+  await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click();
+  expect((await receipt).status()).toBe(200);
+  expect((await state(page)).groups).toHaveLength(1);
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "ตรวจผลคำสั่งค้าง", exact: true })).not.toBeVisible();
 });

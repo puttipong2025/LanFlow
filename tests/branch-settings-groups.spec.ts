@@ -21,14 +21,24 @@ test("malformed, duplicate or incomplete commands cannot reach a writer", () => 
     expect(domain.parseGroupCommand({ ...command, ...patch })).toBeNull();
   }
 });
+test("action arrays are invalid commands and are rejected before RPC", async () => {
+  const api = route();
+  for (const action of [["save"], ["delete"], { toString: "save" }, true, null, 0]) {
+    const malformed = { ...api.command, action };
+    expect(domain.parseGroupCommand(malformed)).toBeNull();
+    expect((await api.POST(new Request("http://localhost/", { method: "POST", body: JSON.stringify(malformed) }))).status).toBe(400);
+  }
+  expect(api.calls()).toBe(0);
+});
 test("state validation rejects conflicting memberships and invalid revision receipts", () => {
   expect(domain.parseBranchSettingsState(state)).toEqual(state);
   expect(domain.parseBranchSettingsState({ ...state, locations: [...state.locations, ...state.locations] })).toBeNull();
   expect(domain.parseBranchSettingsState({ ...state, groups: [{ id: group, number: 1, revision: 1, settings, locationIds: [id] }] })).toBeNull();
 });
-function route(options: { denied?: boolean; code?: string; badReceipt?: boolean; missingReceipt?: boolean } = {}) {
+function route(options: { denied?: boolean; code?: string; badReceipt?: boolean; missingReceipt?: boolean; requestId?: string } = {}) {
   let calls = 0;
   const command = domain.buildGroupCommand(state, group, [id], settings);
+  if (options.requestId) command.requestId = options.requestId;
   const rpc = (name: string) => ({ abortSignal: async () => {
     calls++;
     return { data: options.badReceipt ? {} : name === "get_branch_settings_groups" ? state : name === "get_branch_settings_group_command"
@@ -45,6 +55,19 @@ test("group read and write preserve a no-store boundary and validate receipts", 
   expect(read.status).toBe(200); expect(read.headers.get("cache-control")).toContain("no-store");
   expect((await api.POST(new Request("http://localhost/api/", { method: "POST", body: JSON.stringify(api.command) }))).status).toBe(200);
   expect((await route({ badReceipt: true }).GET(new Request("http://localhost/"))).status).toBe(503);
+});
+test("uppercase request UUIDs resolve the same canonical command receipt", async () => {
+  const requestId = "abcdef00-0000-4000-8000-000000000001", api = route({ requestId });
+  const command = { ...api.command, requestId: requestId.toUpperCase() };
+  expect.soft((await api.POST(new Request("http://localhost/api/", { method: "POST", body: JSON.stringify(command) }))).status).toBe(200);
+  expect.soft((await api.GET(new Request(`http://localhost/api/?requestId=${command.requestId}`))).status).toBe(200);
+  expect(domain.parseGroupCommand(command)?.requestId).toBe(requestId);
+});
+test("a different UUID still cannot acknowledge a command", async () => {
+  const api = route({ requestId: "abcdef00-0000-4000-8000-000000000001" });
+  const command = { ...api.command, requestId: "abcdef00-0000-4000-8000-000000000002" };
+  expect((await api.POST(new Request("http://localhost/api/", { method: "POST", body: JSON.stringify(command) }))).status).toBe(503);
+  expect((await api.GET(new Request(`http://localhost/api/?requestId=${command.requestId}`))).status).toBe(503);
 });
 test("invalid, oversized and invalid UTF-8 writes never call the RPC", async () => {
   const api = route();
