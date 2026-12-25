@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { GET, POST } from "../../src/app/api/lanflow/admin/branch-settings-groups/route";
-import { initialize, reset, rpc } from "./branch-settings-browser-database";
+import { initialize, reset, rpc, sql, branches } from "./branch-settings-browser-database";
 initialize();
 const html = '<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Branch settings integration</title><link rel="stylesheet" href="/test.css"><body class="bg-sand text-ink"><main id="root" class="mx-auto max-w-7xl p-4"></main><script src="/test.js"></script></body></html>';
 createServer(async (req, res) => {
@@ -12,6 +12,10 @@ createServer(async (req, res) => {
       res.end(readFileSync(`output/branch-settings-plan/browser${url.pathname.endsWith("js") ? ".js" : ".css"}`)); return;
     }
     if (url.pathname === "/__fixture/reset") { reset(); res.end("ok"); return; }
+    if (url.pathname === "/__fixture/deactivate") {
+      const id = url.searchParams.get("id"); if (!id || !branches.includes(id)) throw Error("Fixture branch required");
+      sql(`update public.locations set is_active=false where id='${id}'`); res.end("ok"); return;
+    }
     if (url.pathname === "/__fixture/state") { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(rpc("get_branch_settings_groups"))); return; }
     if (url.pathname === "/api/lanflow/admin/branch-settings-groups") {
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));

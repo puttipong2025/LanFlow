@@ -116,3 +116,15 @@ test("mobile form and card fit viewport and keyboard cancellation returns focus"
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: "output/branch-settings-plan/mobile-real.png", fullPage: true });
 });
+test("a newly inactive draft member remains visible so the user can remove it after refresh", async ({ page }) => {
+  const dialog = await draft(page);
+  await page.request.post(`/__fixture/deactivate?id=${a}`);
+  await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("ไม่พบกลุ่มหรือสาขา");
+  await dialog.getByRole("button", { name: "โหลดค่าปัจจุบัน" }).click();
+  const inactive = dialog.getByRole("checkbox", { name: /ป่ากุงใหญ่.*ปิดใช้งาน/ });
+  await expect(inactive).toBeVisible(); await inactive.uncheck();
+  await dialog.getByRole("combobox", { name: "สาขาต้นแบบ" }).selectOption(b);
+  await dialog.getByRole("button", { name: "ยืนยันสร้างกลุ่ม" }).click(); await expect(dialog).not.toBeVisible();
+  expect((await state(page)).groups[0].locationIds).toEqual([b]);
+});

@@ -12,7 +12,7 @@
 | SQL regression ทั้งโครงการ | 145 ไฟล์ 4,324 assertions ผ่าน |
 | Group database/concurrency | 6 tests ผ่าน รวม `sync_income_expense` จริงหลังเปลี่ยนอัตรา |
 | Group route/parser | 11 tests ผ่าน |
-| Group browser integration | 7 tests ผ่าน ใช้ production component/route/SQL แทนเฉพาะ identity boundary กับ browser auth transport |
+| Group browser integration | 8 tests ผ่าน ใช้ production component/route/SQL แทนเฉพาะ identity boundary กับ browser auth transport |
 | Regression หน้าต่างกีบ/FSC เดิม | 24 tests ผ่าน |
 | Anonymous/invalid-session route audit | 122 tests ผ่านบน production build ที่ชี้ Local |
 | `npm run verify` | ผ่าน; isolated 2,950 tests/ข้ามเดิม 2, lint/typecheck/source-size/build/PWA/SW/bundle |
@@ -28,6 +28,7 @@ Bundle แรก 318.1 kB ภายในงบ 323.0 kB; กลุ่มให�
 - ฐาน no-seed มี profile เริ่มต้นจาก migrations แต่ไม่มี auth user ทำให้ session fixture บางชุดล้ม เพิ่ม auth user คู่กันเฉพาะฐานทดสอบ ไม่เปลี่ยน app เพื่อรองรับ fixture ที่ไม่ครบ
 - Snapshot ที่ dump จากฐานใหม่มีรูปแบบ/รายละเอียดส่วนอื่นต่างจาก snapshot เดิม จึงคงวัตถุที่ไม่เกี่ยวข้องไว้ และเพิ่มเฉพาะวัตถุกลุ่มกับ guard ใน writer เดิมสี่ overload; ไม่รับการเปลี่ยน schema อื่นเข้าฟีเจอร์นี้
 - เพิ่มกรณีซ่อนสินค้าทั้งหมด พบ accessible name ของปุ่มยังบอกเปิดใช้งาน ทำซ้ำด้วย browser test และ attach Chromium debugger ที่จุด render ยืนยันว่า SQL/ค่าหน้าจอเป็น false ทั้งหมด แต่ prop enabled ถูกกำหนดคงที่ แก้ให้คำนวณ enabled/statusText แบบ UI รายสาขาเดิม แล้ว browser integration ทั้ง 7 tests ผ่าน ลบ debugger probe ออกจากโค้ดทดสอบแล้ว
+- ตรวจต่อกรณีสาขาต้นแบบถูกปิดขณะฟอร์มเปิด พบ reload ซ่อนสาขาที่ยังเลือกอยู่ทำให้แก้ร่างต่อไม่ได้ แก้ให้แสดงรายการที่เพิ่งปิดไว้จนผู้ใช้ถอดออก ล้าง source ที่ไม่ active และไม่ให้เพิ่มกลับ ขณะเดียวกันสมาชิก inactive เดิมยังคงค่า/สถานะตามสัญญา Browser regression กรณีใหม่และทั้งชุด 8 tests ผ่าน ไม่เปลี่ยน API/SQL หรือค่าตั้งจริงเพื่อแก้ UI
 
 ## Scrutinize ก่อนเผยแพร่
 
@@ -44,6 +45,8 @@ Bundle แรก 318.1 kB ภายในงบ 323.0 kB; กลุ่มให�
 RPC ทั้งสามผ่าน anonymous REST smoke ด้วย 401 การอ่านรายการด้วยบทบาท authenticated manager ใน transaction `READ ONLY` ที่ rollback คืน 36 สาขาที่ยังไม่จัดกลุ่ม โดยไม่สร้างกลุ่มหรือรายการการเงินจริงบน Production นี่เป็นการตรวจ RPC/สิทธิ์ฐานข้อมูล ไม่ใช่การ sign-in ผ่าน browser Production
 
 ผลเผยแพร่เว็บ, commit, CI และ deployment ที่ยืนยันจริงติดตามใน Daily `10_Daily/2026-12-25.md` และโน้ต `50_Wiki/LanFlow/LanFlow_Branch_Settings_Groups.md` ใน codingDO ตามสัญญาให้ Daily เป็นแหล่งสถานะ Phase ไม่ถือผล Local หรือการติดตั้ง DB เพียงอย่างเดียวเป็นหลักฐานว่าเว็บพร้อมแล้ว
+
+รอบเผยแพร่แรก commit `aeea7cafad7f48b258d168c30885adae3a09672e` CI [51727103472](https://github.com/puttipong2025/LanFlow/actions/runs/51727103472) ผ่านทั้ง web/database gates รวม UI smoke 428, isolated 2,950/ข้ามเดิม 2, SQL 4,324 assertions, DB concurrency 74/ข้าม 12 และ routes 122; [Vercel](https://vercel.com/dodo2026-s-projects/lan-flow/6wNq7n8bQmPSwLc7B3KpmsXWBipv) สำเร็จ ตรวจผ่าน browser session ที่มีอยู่บนเว็บจริงพบหน้ากลุ่ม สถานะยังไม่มีกลุ่ม เปิดสร้างกลุ่มได้โดยปุ่มยืนยัน disabled ก่อนกรอก และยกเลิกกลับโดยไม่เขียนข้อมูล การแก้ร่าง inactive เป็น follow-up หลังรอบนี้; ผลเผยแพร่ล่าสุดอยู่ใน Daily
 
 Preflight: linked Cloud ค้างเฉพาะ `20261225010000` และ legacy writer ทั้งสี่เป็น owner postgres สำรอง schema/data/migration history สำเร็จครบ 3 ไฟล์ รวม 210,716,454 bytes พร้อม SHA-256 manifest ใน ignored backup directory การเรียก CLI dump พร้อมกันทำให้ temporary login role ชนกัน จึงสำรอง history ซ้ำแบบเรียงลำดับและใช้ผลที่สำเร็จเท่านั้น Data dump แจ้ง circular FK เดิม ต้องจัดการ trigger/constraints เมื่อซ้อม restore ในฐานแยก
 

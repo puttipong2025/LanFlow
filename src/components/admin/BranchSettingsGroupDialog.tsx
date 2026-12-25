@@ -14,6 +14,7 @@ export function BranchSettingsGroupDialog({ editor, control, online, onClose }: 
   const [baseline, setBaseline] = useState(editor.state);
   const group = baseline.groups.find(g => g.id === editor.groupId), creating = editor.kind === "create";
   const [members, setMembers] = useState(group?.locationIds ?? []);
+  const [inactiveDraftIds, setInactiveDraftIds] = useState<string[]>([]);
   const [sourceId, setSourceId] = useState("");
   const [settings, setSettings] = useState<BranchSettings | null>(group?.settings ?? null);
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -32,9 +33,11 @@ export function BranchSettingsGroupDialog({ editor, control, online, onClose }: 
       const result = await control.refetch();
       if (!result.data || result.error) { setFieldError("โหลดค่าปัจจุบันไม่สำเร็จ ร่างเดิมยังอยู่"); return; }
       setBaseline(result.data);
+      setInactiveDraftIds(members.filter(id => result.data.locations.some(l => l.id === id && !l.active)));
       if (creating) {
         const source = result.data.locations.find(l => l.id === sourceId);
-        setSettings(source ? structuredClone(source) : null);
+        setSettings(source?.active ? structuredClone(source) : null);
+        if (!source?.active) setSourceId("");
       } else {
         const current = result.data.groups.find(g => g.id === editor.groupId);
         setMembers(current?.locationIds ?? []); setSettings(current?.settings ?? null);
@@ -44,6 +47,9 @@ export function BranchSettingsGroupDialog({ editor, control, online, onClose }: 
   }
   async function save() {
     if (disabled) return;
+    if (members.some(id => !baseline.locations.some(l => l.id === id && (l.active || group?.locationIds.includes(id))))) {
+      setFieldError("กรุณาถอดสาขาที่ปิดใช้งานออกจากร่างก่อนยืนยัน"); return;
+    }
     if (editor.kind !== "delete" && (!settings || !parseBranchSettings(settings) || !members.length || creating && !members.includes(sourceId))) {
       setFieldError("เลือกสมาชิก สาขาต้นแบบ และตรวจค่าตั้งให้ครบถ้วน"); return;
     }
@@ -54,10 +60,10 @@ export function BranchSettingsGroupDialog({ editor, control, online, onClose }: 
     <form className="space-y-4" aria-busy={locked} onSubmit={event => { event.preventDefault(); void save(); }}>
       {editor.kind === "delete" ? <p className="text-pretty">สมาชิกทุกสาขาจะกลับไปอยู่ในส่วนยังไม่จัดกลุ่ม และคงค่าล่าสุดที่ใช้ในกลุ่ม ยืนยันลบ {label} หรือไม่?</p> : <>
         {selecting && <fieldset disabled={disabled} className="space-y-2"><legend className="mb-2 font-semibold">สาขาในกลุ่ม</legend>
-          {baseline.locations.filter(l => l.active || group?.locationIds.includes(l.id)).map(location => {
+          {baseline.locations.filter(l => l.active || inactiveDraftIds.includes(l.id) || group?.locationIds.includes(l.id)).map(location => {
             const other = baseline.groups.find(g => g.id === location.groupId && g.id !== editor.groupId);
             return <label key={location.id} className="flex min-h-11 items-center gap-3 rounded-md border border-black/10 p-3 text-sm">
-              <input type="checkbox" className="size-5 accent-leaf" checked={members.includes(location.id)} disabled={!location.active} onChange={event => {
+              <input type="checkbox" className="size-5 accent-leaf" checked={members.includes(location.id)} disabled={!location.active && (!members.includes(location.id) || group?.locationIds.includes(location.id))} onChange={event => {
                 setMembers(ids => event.target.checked ? [...ids, location.id] : ids.filter(id => id !== location.id));
                 if (!event.target.checked && sourceId === location.id) { setSourceId(""); setSettings(null); }
               }} />
@@ -66,7 +72,7 @@ export function BranchSettingsGroupDialog({ editor, control, online, onClose }: 
           })}
         </fieldset>}
         {creating && <label className="block text-sm font-semibold">สาขาต้นแบบ<select required value={sourceId} disabled={disabled} onChange={event => selectSource(event.target.value)} className="focus-ring mt-1 min-h-11 w-full rounded-md border border-black/15 bg-white px-3">
-          <option value="">เลือกสาขาต้นแบบ</option>{baseline.locations.filter(l => members.includes(l.id)).map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+          <option value="">เลือกสาขาต้นแบบ</option>{baseline.locations.filter(l => l.active && members.includes(l.id)).map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
         </select></label>}
         {(creating || editor.kind === "members") && <div className="rounded-md border border-black/10 bg-field p-3 text-sm">
           <p className="text-pretty">{creating ? "ตรวจและปรับค่าทั้งสามส่วนด้านล่างก่อนสร้างกลุ่ม ร่างนี้ยังไม่เปลี่ยนค่าของสาขาต้นแบบ" : "สาขาที่เพิ่มหรือย้ายเข้าจะใช้ค่าของกลุ่มนี้ สาขาที่ถอดออกจะคงค่าล่าสุด"}</p>
