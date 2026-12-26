@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { seedBranchSettingsPolicy } from "./support/branch-settings-policy-fixture";
 
-const container = "supabase_db_webapp";
+const container = process.env.LANFLOW_DATABASE_TEST_CONTAINER ?? "supabase_db_webapp";
+if (!/^supabase_db_[a-z0-9_-]+$/.test(container)) throw Error("Local database container required");
 const actor = "a1010000-0000-4000-8000-000000000001";
 const branch = "a1020000-0000-4000-8000-000000000001";
 const exportId = "a1030000-0000-4000-8000-000000000008";
@@ -46,6 +48,7 @@ test("weight contention cannot deadlock a concurrent sale and succeeds after rel
     { encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });
     const restored = spawnSync("docker", psql(db), { input: schema, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });
     expect(restored.status, restored.stderr).toBe(0);
+    seedBranchSettingsPolicy(statement => sql(db,statement));
     const fixture = readFileSync("supabase/tests/rubber_export_weight_adjustment_test.sql", "utf8");
     const seeded = spawnSync("docker", psql(db), {
       input: fixture.slice(0, fixture.indexOf("set constraints all immediate;")) + "\nset constraints all immediate; commit;",

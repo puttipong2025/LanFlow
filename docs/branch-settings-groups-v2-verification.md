@@ -53,3 +53,5 @@
 CI ของ commit `116667df` พบว่า normal seed ล้าง singleton `branch_settings_defaults` ผ่าน `TRUNCATE profiles CASCADE` เพราะมี FK `updated_by` ทำให้ trigger เพิ่มสาขาเจอ `query returned no rows` การตรวจ Local ก่อนหน้านี้ใช้ no-seed จึงไม่ครอบคลุมขั้นตอนนี้
 
 ทำซ้ำด้วย seed จริงในโครงการแยกแล้วได้ singleton 0 แถว ตัวควบคุมยืนยันว่าล้างตารางประวัติที่ไม่เกี่ยวข้องยังเหลือ 1 แถว แต่ profile cascade ทำให้เหลือ 0 แก้เฉพาะท้าย `supabase/seed.sql` ให้สร้าง singleton กลับและ project สาขาที่ยังไม่จัดกลุ่มหลังคืน trigger behavior ในธุรกรรมเดียว เพิ่ม `supabase/tests/branch_settings_seed_test.sql` ตรวจ singleton และความสอดคล้องของค่าตั้ง หลังแก้ seed จริงและ regression 2 assertions ผ่าน Migration บน Cloud ไม่ถูกแก้จากปัญหา fixture นี้
+
+ชุด SQL ที่ลง seed จริงผ่าน 146 ไฟล์ / 4,326 assertions แล้ว CI รอบถัดมาฝั่งเว็บผ่าน แต่ concurrency fixtures ที่ clone เฉพาะ schema ยังไม่มี singleton เช่นกัน เพิ่ม `tests/support/branch-settings-policy-fixture.ts` อ่านค่า seed จาก migration จริง และเรียกก่อนลงข้อมูลในชุด clone ของโบนัส/การส่งออก/สินค้า โดยคงการตรวจ concurrency และสิทธิ์เดิมไว้ รองรับฐาน Local แยกสำหรับทดสอบ schema ล่าสุด

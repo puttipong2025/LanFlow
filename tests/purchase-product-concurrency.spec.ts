@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { seedBranchSettingsPolicy } from "./support/branch-settings-policy-fixture";
 
 const container = "supabase_db_lanflow-purchase-product-test";
 const actor = "ba010000-0000-4000-8000-000000000001", employee = "ba010000-0000-4000-8000-000000000002";
@@ -33,6 +34,7 @@ test.describe.serial("two-product database races", () => {
       "--exclude-extension=pg_cron", "--exclude-extension=pg_net", "--exclude-schema=cron", "--exclude-schema=net"], { maxBuffer: 32 * 1024 * 1024, windowsHide: true });
     const restored = spawnSync("docker", args(), { input: schema, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
     expect(restored.status, restored.stderr.toString()).toBe(0);
+    seedBranchSettingsPolicy(sql);
     sql(`insert into public.rubber_bill_approval_settings(id,product_type,product_ready,central_price,configured_price,max_price_allowance)
       values(true,'rubber',true,40,40,0),(true,'cassava',false,0,0,0);`);
     const fixture = readFileSync("supabase/tests/purchase_product_integration_test.sql", "utf8").split("create temp table product_bonus_input")[0];

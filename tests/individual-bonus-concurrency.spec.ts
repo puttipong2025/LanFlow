@@ -2,8 +2,10 @@ import { expect, test } from "@playwright/test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { individualActor, individualEmployee, individualFixture, individualInput, individualOther } from "./support/individual-bonus-fixture";
+import { seedBranchSettingsPolicy } from "./support/branch-settings-policy-fixture";
 
-const container = "supabase_db_webapp";
+const container = process.env.LANFLOW_DATABASE_TEST_CONTAINER ?? "supabase_db_webapp";
+if (!/^supabase_db_[a-z0-9_-]+$/.test(container)) throw Error("Local database container required");
 let database = "";
 const args = () => ["exec", "-i", container, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-U", "supabase_admin", "-d", database];
 const query = (statement: string) => execFileSync("docker", args(), { input: statement, encoding: "utf8", windowsHide: true }).trim();
@@ -27,6 +29,7 @@ test.describe.serial("individual bonus real database races", () => {
     const schema = execFileSync("docker", ["exec", container, "pg_dump", "-U", "postgres", "-d", "postgres", "--schema-only", "--no-owner", "--no-privileges", "--exclude-extension=pg_cron", "--exclude-extension=pg_net"], { maxBuffer: 30 * 1024 * 1024, windowsHide: true });
     const restored = spawnSync("docker", args(), { input: schema, windowsHide: true, maxBuffer: 30 * 1024 * 1024 });
     expect(restored.status, restored.stderr.toString()).toBe(0);
+    seedBranchSettingsPolicy(query);
     if (query("select to_regclass('public.individual_bonuses') is null") === "t") {
       for (const file of ["20261130030000_individual_bonus_model.sql", "20261130031000_individual_bonus_calculation.sql", "20261130032000_individual_bonus_commands.sql"]) query(readFileSync(`supabase/migrations/${file}`, "utf8"));
     }

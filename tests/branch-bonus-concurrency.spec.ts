@@ -3,8 +3,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { ensureBonusBatchSchema } from "./support/branch-bonus-test-schema";
 import { newBonusSettings } from "../src/lib/branch-bonus/input";
+import { seedBranchSettingsPolicy } from "./support/branch-settings-policy-fixture";
 
-const container = "supabase_db_webapp", branch = "b0020000-0000-4000-8000-000000000001";
+const container = process.env.LANFLOW_DATABASE_TEST_CONTAINER ?? "supabase_db_webapp", branch = "b0020000-0000-4000-8000-000000000001";
+if (!/^supabase_db_[a-z0-9_-]+$/.test(container)) throw Error("Local database container required");
 const actor = "b0010000-0000-4000-8000-000000000001", rex = "b0030000-0000-4000-8000-000000000001";
 const auth = `select set_config('request.jwt.claim.sub','${actor}',true);`;
 const args = (db: string) => ["exec", "-i", container, "psql", "-X", "-q", "-At", "-U", "supabase_admin", "-d", db, "-v", "ON_ERROR_STOP=1"];
@@ -41,6 +43,7 @@ test.describe.serial('branch bonus batch database contention and upgrade',()=>{
     execFileSync('docker',['exec',container,'createdb','-U','postgres',db],{windowsHide:true});
     const schema=execFileSync('docker',['exec',container,'pg_dump','-U','postgres','-d','postgres','--schema-only','--no-owner','--no-privileges','--exclude-extension=pg_cron','--exclude-extension=pg_net'],{maxBuffer:25*1024*1024,windowsHide:true});
     const restored=spawnSync('docker',args(db),{input:schema,maxBuffer:25*1024*1024,windowsHide:true});expect(restored.status,restored.stderr.toString()).toBe(0);
+    seedBranchSettingsPolicy(statement => sql(db,statement));
     // The ordinary Local schema may already include batches. Downgrade only
     // this disposable clone before proving an upgrade from the real old writer.
     sql(db,`drop function if exists public.review_branch_bonus(uuid),public.preview_branch_bonus_batch(uuid,text,jsonb),
