@@ -47,3 +47,9 @@
 - Scrutiny รอบอิสระผ่าน Route/hook 23, database 10 และ browser integration 12 รวม 45 tests พร้อม strict noUnused/types และ targeted ESLint ไม่พบข้อบกพร่องหรือ dead code เพิ่ม
 - ผู้ใช้สั่ง `push main supabase db push` หลังผลตรวจข้างต้น การเผยแพร่ต้องตรวจ CI ของ commit ใหม่ สำรองสถานะ Cloud ปัจจุบันก่อน migration และตรวจกลุ่มเดิม/ประวัติอัตราหลังติดตั้ง ผลสำเร็จของการเผยแพร่ตรวจจาก GitHub Actions/Vercel ของ commit และ `supabase_migrations.schema_migrations` ไม่ใช้ผล Local แทน
 - `npm audit --omit=dev` ก่อนเผยแพร่รายงาน 12 records (high 4, moderate 8, critical 0) ในสาย CSS/source-map/PWA build tooling ตามขอบเขตข้อยกเว้นใน `docs/dependency-security-review-2026-11-01.md` ไม่ได้หมายความว่า audit ไม่มีรายการค้าง ไม่มีการเปลี่ยน dependency หรือเปิดให้ request ส่ง CSS/template/build configuration ในงานนี้
+
+## แก้ seed จาก CI ก่อนเผยแพร่
+
+CI ของ commit `116667df` พบว่า normal seed ล้าง singleton `branch_settings_defaults` ผ่าน `TRUNCATE profiles CASCADE` เพราะมี FK `updated_by` ทำให้ trigger เพิ่มสาขาเจอ `query returned no rows` การตรวจ Local ก่อนหน้านี้ใช้ no-seed จึงไม่ครอบคลุมขั้นตอนนี้
+
+ทำซ้ำด้วย seed จริงในโครงการแยกแล้วได้ singleton 0 แถว ตัวควบคุมยืนยันว่าล้างตารางประวัติที่ไม่เกี่ยวข้องยังเหลือ 1 แถว แต่ profile cascade ทำให้เหลือ 0 แก้เฉพาะท้าย `supabase/seed.sql` ให้สร้าง singleton กลับและ project สาขาที่ยังไม่จัดกลุ่มหลังคืน trigger behavior ในธุรกรรมเดียว เพิ่ม `supabase/tests/branch_settings_seed_test.sql` ตรวจ singleton และความสอดคล้องของค่าตั้ง หลังแก้ seed จริงและ regression 2 assertions ผ่าน Migration บน Cloud ไม่ถูกแก้จากปัญหา fixture นี้

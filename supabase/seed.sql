@@ -2593,6 +2593,20 @@ ON CONFLICT ("singleton") DO NOTHING;
 
 RESET ALL;
 
+-- TRUNCATE profiles CASCADE removes this policy through updated_by. Seeded
+-- locations were loaded with triggers disabled; restore the policy and bring
+-- their projections into agreement before any normal branch insert can run.
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtextextended('branch-settings-groups',0));
+INSERT INTO public.branch_settings_defaults(singleton,settings)
+VALUES (true,'{"purchaseUi":{"rubber":true,"cassava":false,"dried_cassava":false,"revision":0},"kipSettings":{"visible":false,"rate":0,"revision":0},"fscSettings":{"enabled":false,"mode":"legacy","rate":1.5,"revision":0}}')
+ON CONFLICT (singleton) DO NOTHING;
+SELECT private.project_branch_settings(
+ ARRAY(SELECT l.id FROM public.locations l WHERE NOT EXISTS (
+  SELECT 1 FROM public.branch_settings_group_locations m WHERE m.location_id=l.id) ORDER BY l.id),
+ (SELECT settings FROM public.branch_settings_defaults WHERE singleton),NULL);
+COMMIT;
+
 -- The profile/location truncates above cascade into Dashboard singleton and
 -- derived rows that migrations created before seeding. Rebuild them only after
 -- all seed data exists and normal trigger behavior has been restored.
