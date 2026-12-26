@@ -1,5 +1,7 @@
 # Production warning hardening — 2026-12-24
 
+The HIBP enablement below is historical. On 2026-12-26 the user approved simple passwords for all Thai/Lao employee accounts; [ADR 0152](adr/0152-allow-simple-passwords-for-thai-and-lao-accounts.md) records the applied replacement policy of eight-character minimum, no required character classes and HIBP disabled.
+
 This release addresses Daily `2026-12-24 4`. It keeps the receipt/queue changes and the badge index from the earlier releases. UI layout, refresh frequency, business mutations and the global statement timeout are unchanged.
 
 ## Changes and contract
