@@ -5,7 +5,8 @@ export const individualOther = "ba010000-0000-4000-8000-000000000003";
 export const individualA = "ba020000-0000-4000-8000-000000000001";
 export const individualB = "ba020000-0000-4000-8000-000000000002";
 export function individualFixture() {
-  return readFileSync("supabase/tests/individual_bonus_test.sql", "utf8").split("-- BEGIN INDIVIDUAL FIXTURE\n")[1].split("-- END INDIVIDUAL FIXTURE")[0];
+  const fixture = readFileSync("supabase/tests/individual_bonus_test.sql", "utf8").split("-- BEGIN INDIVIDUAL FIXTURE\n")[1].split("-- END INDIVIDUAL FIXTURE")[0];
+  return `begin;\n${fixture}\ncommit;`;
 }
 export function individualInput(profileId = individualEmployee) {
   return { profileId, days: [{ date: "2020-01-01", locationId: individualA }, { date: "2020-01-02", locationId: individualB }],

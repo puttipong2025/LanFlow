@@ -14,12 +14,14 @@ jobs:
       NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:55421
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-publishable-key
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Reject critical dependency vulnerabilities
+        run: npm audit --audit-level=critical
       - name: Install Chromium for UI smoke tests
         run: npx playwright install --with-deps --only-shell chromium
       - name: Run browser UI smoke tests
@@ -29,13 +31,13 @@ jobs:
   database-gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - uses: supabase/setup-cli@v1
+      - uses: supabase/setup-cli@v2
         with:
           version: 2.118.0
       - name: Start local Supabase without printing local credentials

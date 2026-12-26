@@ -57,8 +57,8 @@ async function prepare(page: Page) {
   await page.getByRole("button", { name: "ถัดไป: ตั้งค่ารายสาขา", exact: true }).click();
   const sections = page.locator('fieldset section');
   for (const [name, settings] of [["Individual A", individualInput().branches[0]], ["Individual B", individualInput().branches[1]]] as const) {
-    const section = sections.filter({ has: page.getByRole("heading", { name, exact: true }) });
-    for (const [label, value] of [["อัตราโบนัสต่อกิโลกรัม (บาท)", settings.rate], ["เงินนับครบต่อวัน (บาท)", settings.countRate], ["เป้าน้ำหนักลดลง (%)", settings.lossTarget], ["เป้าอายุยาง (วัน)", settings.ageTarget], ["สัดส่วนน้ำหนักลดลง (%)", settings.lossWeight], ["สัดส่วนอายุยาง (%)", settings.ageWeight]] as const) {
+    const section = sections.filter({ has: page.getByRole("heading", { name: `${name} · ยางพารา`, exact: true }) });
+    for (const [label, value] of [["อัตราโบนัสต่อกิโลกรัม (บาท)", settings.rate], ["เงินนับครบต่อวัน (บาท)", settings.countRate], ["เป้าน้ำหนักลดลง (%)", settings.lossTarget], ["เป้าอายุสินค้า (วัน)", settings.ageTarget], ["สัดส่วนน้ำหนักลดลง (%)", settings.lossWeight], ["สัดส่วนอายุสินค้า (%)", settings.ageWeight]] as const) {
       await section.getByLabel(label, { exact: true }).fill(String(value)); await section.getByLabel(label, { exact: true }).blur();
     }
   }
@@ -108,7 +108,7 @@ test("opens source in its own branch and restores the assessment when returning"
   await second.getByText("บิลรับซื้อและผลส่งออก (1)", { exact: true }).click();
   await second.getByRole("button", { name: "เปิด REX-IND-2", exact: true }).click();
   await page.getByRole("alertdialog", { name: "ออกจากการประเมินโบนัส" }).getByRole("button", { name: "ออกจากหน้านี้", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "โบนัสรายบุคคล", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "โบนัสรายบุคคล", exact: true })).toHaveCount(0); await page.getByRole("dialog", { name: "REX-IND-2", exact: true }).getByRole("button", { name: "ปิด", exact: true }).click();
   await page.getByRole("button", { name: "โบนัสรายบุคคล", exact: true }).click();
   await expect(page.getByRole("button", { name: "2020-01-02 Individual B", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "ถัดไป: ตั้งค่ารายสาขา", exact: true }).click();
@@ -147,11 +147,11 @@ test("keyboard selection and recipient change clear days and expose linked field
   await expect(first).toHaveAttribute("aria-pressed", "false");
   await expect(first).toBeEnabled(); await first.focus(); await page.keyboard.press("Space");
   await page.getByRole("button", { name: "ถัดไป: ตั้งค่ารายสาขา", exact: true }).click();
-  const loss = page.getByLabel("เป้าน้ำหนักลดลง (%)", { exact: true });
+  const loss = page.locator("fieldset section").filter({ has: page.getByRole("heading", { name: "Individual A · ยางพารา", exact: true }) }).getByLabel("เป้าน้ำหนักลดลง (%)", { exact: true });
   await expect(loss).toHaveAttribute("aria-invalid", "true");
   await expect(loss).toHaveAttribute("aria-describedby", /individual-settings-/);
   await loss.fill("2"); await loss.blur();
-  const age = page.getByLabel("เป้าอายุยาง (วัน)", { exact: true });
+  const age = page.locator("fieldset section").filter({ has: page.getByRole("heading", { name: "Individual A · ยางพารา", exact: true }) }).getByLabel("เป้าอายุสินค้า (วัน)", { exact: true });
   await age.fill("4"); await age.blur();
   await expect(age).toHaveAttribute("aria-invalid", "false");
   await page.getByRole("button", { name: "ถัดไป: คำนวณและตรวจยอด", exact: true }).click();
@@ -407,7 +407,7 @@ test("draft write failure is actionable and never leaves the assessment without 
     await branch.getByRole("button", { name: "เปิด REX-IND-2", exact: true }).click();
     await expect(page.getByText("ไม่สามารถเก็บแบบประเมินชั่วคราวได้ กรุณาลองใหม่ก่อนเปิดข้อมูลต้นทาง", { exact: true })).toHaveCount(0);
     await page.getByRole("alertdialog", { name: "ออกจากการประเมินโบนัส" }).getByRole("button", { name: "ออกจากหน้านี้", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "โบนัสรายบุคคล", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "โบนัสรายบุคคล", exact: true })).toHaveCount(0); await page.getByRole("dialog", { name: "REX-IND-2", exact: true }).getByRole("button", { name: "ปิด", exact: true }).click();
     await page.getByRole("button", { name: "โบนัสรายบุคคล", exact: true }).click();
     await expect(page.getByRole("button", { name: "2020-01-02 Individual B", exact: true })).toHaveAttribute("aria-pressed", "true");
   } finally { await context.close(); }
@@ -482,7 +482,7 @@ test("decimal input rounds the entered rate before a click preview and saves tha
   try {
     await prepare(page);
     await page.getByRole("button", { name: "ย้อนกลับ", exact: true }).click();
-    const branch = page.locator("fieldset section").filter({ has: page.getByRole("heading", { name: "Individual B", exact: true }) });
+    const branch = page.locator("fieldset section").filter({ has: page.getByRole("heading", { name: "Individual B · ยางพารา", exact: true }) });
     await branch.getByLabel("อัตราโบนัสต่อกิโลกรัม (บาท)", { exact: true }).fill("10.075");
     const [request] = await Promise.all([
       page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === "/api/lanflow/branch-bonuses" && request.postDataJSON().action === "previewIndividual"),
