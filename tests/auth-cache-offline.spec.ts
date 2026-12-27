@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
+import { assertSafeIntegrationTarget } from './support/integration-target';
 
 async function waitForServiceWorkerControl(page: Page) {
   await page.evaluate(async () => {
@@ -111,10 +112,11 @@ test.describe('Offline Auth Cache Clearance', () => {
     expect(hasCache).toBe(true);
 
     // Logout
-    await page.click('button:has-text("ออกจากระบบ")');
+    await page.getByRole('button', { name: 'เมนูบัญชี', exact: true }).click();
+    await page.getByRole('button', { name: 'ออกจากระบบ', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'ยืนยันออกจากระบบ?' })).toBeVisible();
     await page.getByRole('button', { name: 'ออกจากระบบ', exact: true }).last().click();
-    await expect(page.locator('text=เข้าสู่ระบบ')).toBeVisible({ timeout: 10000 });
+    await expect(page).toHaveURL('/login');
 
     // Verify localStorage cleared
     const hasCacheAfter = await page.evaluate(() => {
@@ -184,7 +186,7 @@ test.describe('Offline Auth Cache Clearance', () => {
 for (const downgrade of [false, true]) {
 test(`SMS revocation on reconnect preserves a pending queue${downgrade ? ' after role downgrade and new login' : ''}`, async ({ browser }) => {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-  expect(url).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):55421\/?$/);
+  assertSafeIntegrationTarget(url);
   const service = createClient(url, process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false, autoRefreshToken: false } });
   const context = await browser.newContext();
   const page = await context.newPage();

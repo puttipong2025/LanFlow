@@ -125,9 +125,9 @@ test.describe('Income/Expense PWA Offline Reload', () => {
     await page.fill('input[type="tel"]', phone);
     await page.fill('input[type="password"]', password);
     await page.click('button:has-text("เข้าสู่ระบบ")');
-    await expect(page.getByRole('button', { name: 'ออกจากระบบ', exact: true }).first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: 'ภาพรวม', exact: true })).toBeVisible({ timeout: 30000 });
 
-    await page.click('button:has-text("รับ-จ่าย")');
+    await page.getByRole('button', { name: 'รับ-จ่าย', exact: true }).click();
     await expect(page.locator('button:has-text("เพิ่มรายรับ")')).toBeVisible({ timeout: 10000 });
     await waitForBillIssuer(page);
 
@@ -164,8 +164,8 @@ test.describe('Income/Expense PWA Offline Reload', () => {
 
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 });
 
-    await expect(page.getByRole('button', { name: /^ออกจากระบบ/ }).first()).toBeVisible({ timeout: 15000 });
-    await page.click('button:has-text("รับ-จ่าย")');
+    await expect(page.getByRole('button', { name: 'ภาพรวม', exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'รับ-จ่าย', exact: true }).click();
     await expect(page.locator('button:has-text("เพิ่มรายรับ")')).toBeVisible({ timeout: 10000 });
 
     const queueAfterReload = await readQueue(page);
@@ -180,7 +180,7 @@ test.describe('Income/Expense PWA Offline Reload', () => {
     await expect(offlineReloadRow.locator('span:has-text("รอซิงก์")')).toBeVisible();
 
     await context.setOffline(false);
-    await page.click('button:has-text("รับ-จ่าย")');
+    await page.getByRole('button', { name: 'รับ-จ่าย', exact: true }).click();
     const syncedRow = page.locator('table tbody tr', { hasText: marker }).first();
     await expect(syncedRow).toBeVisible({ timeout: 10000 });
     await expect(syncedRow.locator('span:has-text("ซิงก์แล้ว")')).toBeVisible({ timeout: 20000 });
@@ -198,7 +198,7 @@ test.describe('Income/Expense PWA Offline Reload', () => {
     // A confirmed row survives a second offline reload after its outbox is gone.
     await context.setOffline(true);
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 });
-    await page.click('button:has-text("รับ-จ่าย")');
+    await page.getByRole('button', { name: 'รับ-จ่าย', exact: true }).click();
     const historyRow = page.locator('table tbody tr', { hasText: marker }).first();
     await expect(historyRow).toBeVisible({ timeout: 15000 });
     const historyTable = historyRow.locator('xpath=ancestor::table');
@@ -243,8 +243,8 @@ test.describe('Income/Expense PWA Offline Reload', () => {
       await page.fill('input[type="tel"]', phone);
       await page.fill('input[type="password"]', password);
       await page.click('button:has-text("เข้าสู่ระบบ")');
-      await expect(page.getByRole('button', { name: 'ออกจากระบบ', exact: true }).first()).toBeVisible({ timeout: 30000 });
-      await page.click('button:has-text("รับ-จ่าย")');
+      await expect(page.getByRole('button', { name: 'ภาพรวม', exact: true })).toBeVisible({ timeout: 30000 });
+      await page.getByRole('button', { name: 'รับ-จ่าย', exact: true }).click();
       await expect(page.locator('button:has-text("เพิ่มรายรับ")')).toBeVisible({ timeout: 10000 });
       await expect.poll(() => page.evaluate(() => {
         const value = localStorage.getItem('lanflow:income-expense-approval-settings:v1');

@@ -1,5 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 
 const publicDirectory = resolve("public");
 const serviceWorkerPath = resolve(publicDirectory, "sw.js");
@@ -87,4 +89,20 @@ if (unprotectedWorkerNearMisses.length > 0) {
   );
 }
 
-console.log("Service worker checks passed.");
+// Parse the complete generated precache array independently from the manifest writer.
+const precacheArray = source.match(/\.precacheAndRoute\((\[[\s\S]*?\]),\{/);
+assert.ok(precacheArray, "Generated worker precache array is missing");
+const precache = JSON.parse(JSON.stringify(runInNewContext(precacheArray[1], {}, { timeout: 1000 })));
+const readiness = JSON.parse(await readFile(resolve(publicDirectory, "offline-assets.json"), "utf8"));
+const buildId = (await readFile(resolve(".next", "BUILD_ID"), "utf8")).trim();
+assert.equal(readiness.buildId, buildId, "Offline manifest belongs to another build");
+assert.deepEqual(readiness.assets, precache, "Offline manifest must contain every precached asset");
+assert.ok(precache.some(({ url }) => url.startsWith("/_next/static/chunks/app/page-")));
+for (const { url } of precache) {
+  const pathname = decodeURIComponent(url);
+  const file = pathname.startsWith("/_next/static/")
+    ? resolve(".next/static", pathname.slice("/_next/static/".length))
+    : resolve(publicDirectory, pathname.replace(/^\//, ""));
+  await readFile(file);
+}
+console.log(`Service worker checks passed; complete offline manifest: ${precache.length} assets.`);

@@ -18,6 +18,9 @@ if (fs.existsSync(envPath)) {
 }
 
 const isPwa = process.env.PW_PROJECT === 'pwa';
+const pwaBuildCommand = process.env.PW_PWA_PREBUILT === '1'
+  ? 'node scripts/check-service-worker.mjs'
+  : 'node --env-file=.env.local node_modules/next/dist/bin/next build && node scripts/write-offline-assets.mjs';
 
 export default defineConfig({
   testDir: './tests',
@@ -53,6 +56,7 @@ export default defineConfig({
         '**/rubber-bills-pwa.spec.ts',
         '**/income-expense-pwa.spec.ts',
         '**/auth-cache-offline.spec.ts',
+        '**/pwa-account-partition.spec.ts',
         '**/landscape-ui.spec.ts',
         '**/weighing-queue-ui.spec.ts',
         '**/pwa-connectivity-matrix.spec.ts',
@@ -79,13 +83,15 @@ export default defineConfig({
         '**/rubber-bills-pwa.spec.ts',
         '**/income-expense-pwa.spec.ts',
         '**/pwa-connectivity-matrix.spec.ts',
+        '**/pwa-version-upgrade.spec.ts',
+        '**/pwa-account-partition.spec.ts',
         '**/seed-*.spec.ts',
       ],
     }
   ],
   webServer: isPwa
     ? {
-        command: 'node --env-file=.env.local node_modules/next/dist/bin/next build && node scripts/write-offline-assets.mjs && node --env-file=.env.local node_modules/next/dist/bin/next start -p 3001',
+        command: `${pwaBuildCommand} && node --env-file=.env.local node_modules/next/dist/bin/next start -p 3001`,
         url: 'http://127.0.0.1:3001',
         reuseExistingServer: false,
         gracefulShutdown: { signal: 'SIGINT', timeout: 1000 },

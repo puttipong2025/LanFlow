@@ -1,10 +1,11 @@
 import { test, expect, Page } from '@playwright/test';
 import { installThresholdAlertHandler } from './helpers/dismiss-threshold-alert';
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createClient } from '@supabase/supabase-js';
 import { bangkokDateString } from '../src/lib/bangkok-date';
 import { confirmCurrentBranchIfRequired, selectedAppLocationId } from './helpers/select-app-location';
+import { captureReceiptPdfs } from './helpers/capture-receipt-pdfs';
 
 const localSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'http://127.0.0.1:54321';
 const localServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -149,6 +150,7 @@ test.describe('PWA Offline Reload', () => {
 
   test('should preserve IDB queue across offline page reload and sync after reconnect', async ({ page, context }) => {
     test.setTimeout(150000);
+    const sharedPdfs = await captureReceiptPdfs(context);
 
     page.on('dialog', dialog => dialog.accept());
     await page.addInitScript(() => {
@@ -164,7 +166,7 @@ test.describe('PWA Offline Reload', () => {
     await page.fill('input[type="tel"]', phone);
     await page.fill('input[type="password"]', password);
     await page.click('button:has-text("เข้าสู่ระบบ")');
-    await expect(page.getByRole('button', { name: 'ออกจากระบบ', exact: true }).first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: 'ภาพรวม', exact: true })).toBeVisible({ timeout: 30000 });
 
     // Visit rubber bills tab to trigger SW precaching of this view
     await page.click('button:has-text("บิลยาง")');
@@ -210,7 +212,7 @@ test.describe('PWA Offline Reload', () => {
     const pwaMarker = `PWA-${Date.now()}`;
     await page.click('button:has-text("เพิ่มบิลยาง")');
     await confirmCurrentBranchIfRequired(page);
-    await expect(page.locator('h2:has-text("บิลเครื่องชั่งเล็ก")')).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'บิลปกติ', exact: true })).toBeVisible();
     await page.locator('input[placeholder*="ค้นหาชื่อ หรือ รหัสสมาชิก"]').fill(pwaMarker);
     await page.keyboard.press('Escape');
     const modal = page.locator('.fixed.inset-0').last();
@@ -227,7 +229,7 @@ test.describe('PWA Offline Reload', () => {
     await weighRow.locator('input[type="number"]').nth(1).fill('200');
     await weighRow.locator('input[type="number"]').nth(3).fill('25.5');
     await modal.getByRole('button', { name: 'บันทึกบิล', exact: true }).click();
-    await expect(page.locator('h2:has-text("บิลเครื่องชั่งเล็ก")')).toBeHidden({ timeout: 10000 });
+    await expect(page.getByRole('dialog', { name: 'บิลปกติ', exact: true })).toBeHidden({ timeout: 10000 });
 
     // Verify bill is in IDB queue before reload
     const queueBeforeReload = await readQueue(page);
@@ -236,12 +238,11 @@ test.describe('PWA Offline Reload', () => {
 
     // === Phase 3: RELOAD WHILE OFFLINE ===
     // The service worker serves cached HTML/JS so the page loads.
-    // However, server-side auth validation fails offline → app shows "no access" screen.
-    // Key assertion: IndexedDB data SURVIVES the reload.
+    // The valid cached profile must restore the authenticated app and its queue.
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 });
 
-    // The SW-cached page loaded (we can see "ออกจากระบบ" which is rendered client-side)
-    await expect(page.getByRole('button', { name: /^ออกจากระบบ/ }).first()).toBeVisible({ timeout: 15000 });
+    // The SW-cached page loaded and the authenticated navigation rendered.
+    await expect(page.getByRole('button', { name: 'ภาพรวม', exact: true })).toBeVisible({ timeout: 15000 });
 
     // In full offline mode with bootstrap cache, we should be able to click tabs
     await page.click('button:has-text("บิลยาง")');
@@ -262,7 +263,7 @@ test.describe('PWA Offline Reload', () => {
     expect(eventAfterReload.operation).toBe('create');
     expect(eventAfterReload.status).toBe('pending');
 
-    // Both offline PDF downloads must work without rubber-bill network work or queue mutation.
+    // Both offline PDF shares must work without rubber-bill network work or queue mutation.
     await page.waitForTimeout(1000);
     const printRequests: string[] = [];
     let capturePrintRequests = false;
@@ -272,19 +273,20 @@ test.describe('PWA Offline Reload', () => {
       }
     });
     capturePrintRequests = true;
-    const offlineDownloadPromise = page.waitForEvent("download");
+    const beforeOfflineShare = sharedPdfs.length;
     await offlineRow.locator('button[title="แชร์ PDF ใบรับซื้อยาง"]').click();
-    const offlineDownload = await offlineDownloadPromise;
-    expect(offlineDownload.suggestedFilename()).toMatch(/^LanFlow-rubber-bill-.*-80mm\.pdf$/);
+    await expect.poll(() => sharedPdfs.length).toBe(beforeOfflineShare + 1);
+    const offlinePdf = sharedPdfs[beforeOfflineShare];
+    expect(offlinePdf.name).toMatch(/^LanFlow-rubber-bill-.*-80mm\.pdf$/);
     const pdfOutputDir = join(process.cwd(), "output", "pdf");
     await mkdir(pdfOutputDir, { recursive: true });
-    await offlineDownload.saveAs(join(pdfOutputDir, "rubber-bill-offline-80mm.pdf"));
+    await writeFile(join(pdfOutputDir, "rubber-bill-offline-80mm.pdf"), offlinePdf.bytes);
     await expect(page.locator('iframe[aria-hidden="true"]')).toHaveCount(0);
-    const syncedDownloadPromise = page.waitForEvent("download");
     await cachedSyncedRow.locator('button[title="แชร์ PDF ใบรับซื้อยาง"]').click();
-    const syncedDownload = await syncedDownloadPromise;
-    expect(syncedDownload.suggestedFilename()).toMatch(/^LanFlow-rubber-bill-.*-80mm\.pdf$/);
-    await syncedDownload.saveAs(join(pdfOutputDir, "rubber-bill-synced-80mm.pdf"));
+    await expect.poll(() => sharedPdfs.length).toBe(beforeOfflineShare + 2);
+    const syncedPdf = sharedPdfs[beforeOfflineShare + 1];
+    expect(syncedPdf.name).toMatch(/^LanFlow-rubber-bill-.*-80mm\.pdf$/);
+    await writeFile(join(pdfOutputDir, "rubber-bill-synced-80mm.pdf"), syncedPdf.bytes);
     await expect(page.locator('iframe[aria-hidden="true"]')).toHaveCount(0);
     await page.waitForTimeout(200);
     capturePrintRequests = false;
@@ -322,7 +324,7 @@ test.describe('PWA Offline Reload', () => {
     // Workaround for Playwright ERR_ABORTED after offline state: navigate away then back
     await page.goto('about:blank');
     await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 15000 });
-    await expect(page.getByRole('button', { name: 'ออกจากระบบ', exact: true }).first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'ภาพรวม', exact: true })).toBeVisible({ timeout: 15000 });
     await page.click('button:has-text("บิลยาง")');
 
     // Bill from queue should be visible and eventually sync
@@ -382,7 +384,7 @@ test.describe('PWA Offline Reload', () => {
       await page.fill('input[type="tel"]', phone);
       await page.fill('input[type="password"]', password);
       await page.click('button:has-text("เข้าสู่ระบบ")');
-      await expect(page.getByRole('button', { name: 'ออกจากระบบ', exact: true }).first()).toBeVisible({ timeout: 30000 });
+      await expect(page.getByRole('button', { name: 'ภาพรวม', exact: true })).toBeVisible({ timeout: 30000 });
       await page.click('button:has-text("บิลยาง")');
       await expect(page.locator('button:has-text("เพิ่มบิลยาง")')).toBeVisible();
       const locationId = await selectedAppLocationId(page);
